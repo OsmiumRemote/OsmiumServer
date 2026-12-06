@@ -2,12 +2,14 @@ import { createDecipheriv, createHash, createHmac, randomBytes, randomUUID, timi
 import { chmodSync, readFileSync, mkdirSync, writeFileSync, renameSync } from "node:fs";
 import http from "node:http";
 import https from "node:https";
+import { createRequire } from "node:module";
 import { isIP } from "node:net";
 import { cpus, freemem, totalmem } from "node:os";
 import { dirname, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
-import { WebSocket, WebSocketServer } from "ws";
+const require = createRequire(import.meta.url.startsWith("data:") ? resolve(process.argv[1]) : import.meta.url);
+const { WebSocket, WebSocketServer } = require("ws");
 
 const sha256 = value => createHash("sha256").update(value).digest("hex");
 const hex = value => typeof value === "string" && /^[a-f0-9]{64}$/.test(value);
@@ -61,6 +63,9 @@ const peerSoftBufferBytes = 1024 * 1024;
 const peerResumeBufferBytes = 512 * 1024;
 const peerHardBufferBytes = 4 * 1024 * 1024;
 const peerStallTimeoutMs = 4_000;
+const audioQueueMaxAgeMs = 120;
+const audioQueueMaxBytes = 16 * 1024;
+const audioPeerBufferBytes = 4 * 1024;
 const browserRelayProtocol = "osmium-relay-v2";
 
 export function createDataPlane({ ready, metrics, paired, unpaired, requireQuota = false, maxFailedUpgradesPerIp = 30 }) {
@@ -165,7 +170,15 @@ export function createDataPlane({ ready, metrics, paired, unpaired, requireQuota
         continue;
       }
       
-      if (flow.peer.bufferedAmount > peerSoftBufferBytes) {
+      if (flow.liveAudio && packet.binary && packet.offset === 0 && now - packet.queuedAt >= audioQueueMaxAgeMs) {
+        flow.packets.shift();
+        pendingBytes -= packet.data.length;
+        flow.pendingBytes -= packet.data.length;
+        if (!flow.packets.length) outgoing.delete(ws);
+        continue;
+      }
+      const softLimit = flow.liveAudio ? audioPeerBufferBytes : peerSoftBufferBytes;
+      if (flow.peer.bufferedAmount > softLimit && !(flow.liveAudio && packet.offset > 0)) {
         if (!flow.stalledSince) flow.stalledSince = now;
         else if (now - flow.stalledSince >= peerStallTimeoutMs) {
           revoke(flow.routeId);
@@ -177,7 +190,7 @@ export function createDataPlane({ ready, metrics, paired, unpaired, requireQuota
         nextDelayMs = Math.min(nextDelayMs, 4);
         continue;
       }
-      if (flow.stalledSince && flow.peer.bufferedAmount <= peerResumeBufferBytes) {
+      if (flow.stalledSince && flow.peer.bufferedAmount <= (flow.liveAudio ? audioPeerBufferBytes : peerResumeBufferBytes)) {
         flow.stalledSince = 0;
       }
       const quota = packet.binary ? roomQuota : null;
@@ -260,7 +273,8 @@ export function createDataPlane({ ready, metrics, paired, unpaired, requireQuota
     const quota = binary ? room.quota : null;
     
     
-    if (!outgoing.has(ws) && peer.bufferedAmount <= peerSoftBufferBytes) {
+    const liveAudio = room.channel === "audio" && room.peers.host === ws;
+    if (!outgoing.has(ws) && peer.bufferedAmount <= (liveAudio ? audioPeerBufferBytes : peerSoftBufferBytes)) {
       const nodeAvail = Math.min(refillNode(ingress, now), refillNode(egress, now));
       const quotaAvail = refillQuota(quota, now);
       if (data.length <= nodeAvail && data.length <= quotaAvail) {
@@ -268,15 +282,16 @@ export function createDataPlane({ ready, metrics, paired, unpaired, requireQuota
         return forward(peer, data, binary, true);
       }
     }
-    const flow = outgoing.get(ws) ?? { peer, room, routeId: room.routeId, packets: [], pendingBytes: 0, stalledSince: 0 };
+    const flow = outgoing.get(ws) ?? { peer, room, routeId: room.routeId, packets: [], pendingBytes: 0, stalledSince: 0, liveAudio };
+    if (liveAudio && binary && flow.pendingBytes + data.length > audioQueueMaxBytes) return;
     if (pendingBytes + data.length > maxTotalPendingBytes || flow.pendingBytes + data.length > maxFlowPendingBytes) {
       return revoke(room.routeId);
     }
-    flow.packets.push({ data, binary, offset: 0 });
+    flow.packets.push({ data, binary, offset: 0, queuedAt: now });
     flow.pendingBytes += data.length;
     pendingBytes += data.length;
     outgoing.set(ws, flow);
-    ws.pause();
+    if (!liveAudio) ws.pause();
     if (!timer) flush();
   }
 
@@ -478,6 +493,17 @@ function controlOriginKey(credential, purpose, { id, stamp, nonce, version = "1"
     .update(context).digest();
 }
 
+function cdnEndpoint(value) {
+  const origin = new URL(value);
+  if (origin.protocol !== "https:" || origin.username || origin.password ||
+      origin.pathname !== "/" || origin.search || origin.hash || isIP(origin.hostname.replace(/^\[|\]$/g, ""))) {
+    throw new Error("Invalid CDN control endpoint");
+  }
+  const endpoint = new URL("/internal/community-relay", origin);
+  endpoint.protocol = "wss:";
+  return endpoint;
+}
+
 function openControlOrigin(credential, request, reply) {
   if (typeof reply?.iv !== "string" || reply.iv.length !== 16 ||
       typeof reply.tag !== "string" || reply.tag.length !== 24 ||
@@ -490,6 +516,7 @@ function openControlOrigin(credential, request, reply) {
       !Number.isInteger(route.port) || route.port < 1 || route.port > 65535 ||
       typeof route.ca !== "string" || route.ca.length > 12_000 ||
       !Number.isSafeInteger(route.expiresAt) || route.expiresAt <= Date.now()) throw new Error("Invalid relay origin route");
+  if (route.endpoint !== undefined) cdnEndpoint(route.endpoint);
   return route;
 }
 
@@ -532,7 +559,7 @@ function cpuTicks() {
 
 const percent = fraction => Math.round(Math.max(0, Math.min(1, fraction)) * 1000) / 10;
 
-function startNode(env) {
+export function startNode(env, update) {
   const main = new URL("/internal/community-relay", env.RELAY_MAIN_ORIGIN);
   if (main.protocol !== "https:" || main.username || main.password) throw new Error("RELAY_MAIN_ORIGIN must use HTTPS");
   if (isIP(main.hostname.replace(/^\[|\]$/g, ""))) throw new Error("RELAY_MAIN_ORIGIN must use a hostname");
@@ -540,6 +567,7 @@ function startNode(env) {
   main.protocol = "wss:";
   const config = env.RELAY_CONFIG_FILE
     ? JSON.parse(readFileSync(env.RELAY_CONFIG_FILE, "utf8").replace(/^\uFEFF/, "")) : {};
+  const assignedCdn = config.controlEndpoint === undefined ? null : cdnEndpoint(config.controlEndpoint);
   const node = {
     id: env.RELAY_NODE_ID ?? config.id, name: env.RELAY_NODE_NAME ?? config.name,
     ip: env.RELAY_PUBLIC_IP ?? config.ip,
@@ -563,10 +591,12 @@ function startNode(env) {
   if (!hex(password)) throw new Error("A 64-character node password is required");
   const originCache = resolve(data, "control-origin.json");
   let controlOrigin;
-  try {
-    const { request, reply } = JSON.parse(readFileSync(originCache, "utf8"));
-    if (request.id === node.id) controlOrigin = openControlOrigin(password, request, reply);
-  } catch {}
+  if (!assignedCdn) {
+    try {
+      const { request, reply } = JSON.parse(readFileSync(originCache, "utf8"));
+      if (request.id === node.id) controlOrigin = openControlOrigin(password, request, reply);
+    } catch {}
+  }
   const managementSecret = randomBytes(32).toString("hex");
   const bootId = randomUUID();
 
@@ -598,6 +628,11 @@ function startNode(env) {
     res.setHeader("X-Content-Type-Options", "nosniff");
     res.setHeader("Cache-Control", "no-store");
     res.setHeader("Connection", "close");
+    const ping = req.method === "HEAD" && /^\/relay-ping\?n=([a-f0-9]{16})$/.exec(req.url ?? "");
+    if (ping) {
+      if (!verified || Date.now() - lastAck >= 10_000) return res.writeHead(503).end();
+      return res.writeHead(204, { "X-Osmium-Pong": ping[1] }).end();
+    }
     if (req.method === "GET" && nonce && req.url === `/community-probe/${nonce}`) {
       res.writeHead(204, { "X-Osmium-Proof": proof }).end();
     } else res.writeHead(404).end();
@@ -620,7 +655,28 @@ function startNode(env) {
       else activeSocketsPerIp.delete(ip);
     });
   });
-  user.on("upgrade", plane.upgrade);
+  const probeSockets = new WebSocketServer({ noServer: true, maxPayload: 16, perMessageDeflate: false });
+  user.on("upgrade", (req, socket, head) => {
+    if (req.url !== "/relay-ping") return plane.upgrade(req, socket, head);
+    socket.on("error", () => {});
+    if (!verified || Date.now() - lastAck >= 10_000 || probeSockets.clients.size >= 96) {
+      return socket.end("HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
+    }
+    probeSockets.handleUpgrade(req, socket, head, ws => {
+      let remaining = 2;
+      const timer = setTimeout(() => ws.terminate(), 4000).unref();
+      ws.on("error", () => ws.terminate());
+      ws.once("close", () => clearTimeout(timer));
+      ws.on("message", (data, binary) => {
+        const nonce = data.toString();
+        if (binary || remaining <= 0 || !/^[a-f0-9]{16}$/.test(nonce) ||
+            !verified || Date.now() - lastAck >= 10_000) return ws.terminate();
+        remaining--;
+        ws.send(nonce);
+        if (remaining === 0) ws.close(1000);
+      });
+    });
+  });
   const management = http.createServer(async (req, res) => {
     res.setHeader("X-Content-Type-Options", "nosniff");
     res.setHeader("Cache-Control", "no-store");
@@ -669,7 +725,7 @@ function startNode(env) {
     server.maxHeadersCount = 48;
     server.on("error", err => {
       console.error("[community-relay] Listener failed:", err.code);
-      stop(1);
+      stop(1, "listener_error", err.code);
     });
   }
   function listen(server, port, address) {
@@ -682,16 +738,20 @@ function startNode(env) {
   }
 
   let refreshOrigin = false;
+  let preferPinnedCdn = false;
   let lastDiscoveryWarning = 0;
   let reconnectAttempts = 0;
   function retryConnect(delay = 1000) {
-    if (node.ddns) delay = Math.max(delay, Math.min(30_000, 1000 * 2 ** Math.min(5, reconnectAttempts++)));
+    if (node.ddns || assignedCdn || controlOrigin?.endpoint) {
+      delay = Math.max(delay, Math.min(30_000, 1000 * 2 ** Math.min(5, reconnectAttempts++)));
+    }
     if (!stopping) setTimeout(() => void connect(), delay + Math.random() * 1000);
   }
 
   async function connect() {
     if (stopping) return;
-    if (refreshOrigin || !controlOrigin || controlOrigin.expiresAt <= Date.now()) {
+    const needsDiscovery = !assignedCdn || preferPinnedCdn;
+    if (needsDiscovery && (refreshOrigin || !controlOrigin || controlOrigin.expiresAt <= Date.now())) {
       try {
         const { route, request, reply } = await discoverControlOrigin(discoveryUrl, node.id, password);
         if (stopping) return;
@@ -710,33 +770,43 @@ function startNode(env) {
       }
     }
     if (stopping) return;
-    if (!controlOrigin || controlOrigin.expiresAt <= Date.now()) return retryConnect(3000);
-    const { address, port, ca } = controlOrigin;
-    const endpoint = new URL(main);
-    endpoint.port = String(port);
+    if (!assignedCdn && (!controlOrigin || controlOrigin.expiresAt <= Date.now())) return retryConnect(3000);
+    const discoveredCdn = controlOrigin?.endpoint ? cdnEndpoint(controlOrigin.endpoint) : null;
+    const cdn = assignedCdn ?? discoveredCdn;
+    const endpoint = cdn ?? new URL(main);
+    const options = { family: 4 };
+    const usePinnedAddress = !cdn || preferPinnedCdn && controlOrigin?.expiresAt > Date.now() &&
+      discoveredCdn?.origin === cdn.origin;
+    if (usePinnedAddress) {
+      const { address, port, ca } = controlOrigin;
+      endpoint.port = String(port);
+      options.ca = ca || undefined;
+      options.lookup = (_hostname, lookupOptions, callback) => {
+        if (lookupOptions.all) callback(null, [{ address, family: 4 }]);
+        else callback(null, address, 4);
+      };
+    }
     let ws;
     try {
       ws = new WebSocket(endpoint, { handshakeTimeout: 5000, maxPayload: 128 * 1024, perMessageDeflate: false,
-        ca: ca || undefined,
-        lookup(_hostname, options, callback) {
-          if (options.all) callback(null, [{ address, family: 4 }]);
-          else callback(null, address, 4);
-        },
+        ...options,
         headers: {
           Authorization: `Bearer ${password}`, "X-Osmium-Node-Id": node.id,
           ...(node.hostname ? { "X-Osmium-Node-Host": node.hostname } : { "X-Osmium-Node-IP": node.ip }),
           "X-Osmium-Node-Name": Buffer.from(node.name.normalize("NFC").trim()).toString("base64url"),
           "X-Osmium-Management-Port": node.managementPort.toString(), "X-Osmium-User-Port": node.userPort.toString(),
           "X-Osmium-Bandwidth-Limit": "2", "X-Osmium-Account-Quota": "1", "X-Osmium-Browser-Relay": "1",
-          "X-Osmium-Origin-Version": "2", "X-Osmium-Browser-Proof": "1"
+          "X-Osmium-Origin-Version": "2", "X-Osmium-Browser-Proof": "1", "X-Osmium-Browser-Probe": "1"
         }
       });
     } catch {
+      if (cdn) preferPinnedCdn = true;
       refreshOrigin = true;
       return retryConnect(3000);
     }
     control = ws;
     let sequence = 0, lastAckSeq = 0, pingMs = 0, heartbeat, speedRetry, byteIn = 0, byteOut = 0, probes;
+    let healthyAcks = 0;
     const heartbeatSentAt = new Map();
     let lastSample = performance.now(), lastPrune = "", lastCpu = cpuTicks();
     const beat = () => {
@@ -752,6 +822,8 @@ function startNode(env) {
       lastCpu = cpu;
       const memory = totalmem();
       send(ws, { type: "heartbeat", seq: sequence, bootId, pingMs, ...metrics, ...plane.bandwidthLimits(),
+        relayRevision: update?.revision,
+        updateFloor: update?.floor(),
         cpuPercent, memoryPercent: memory > 0 ? percent(1 - freemem() / memory) : null,
         inBps: Math.round((metrics.inBytes - byteIn) * 8000 / elapsed),
         outBps: Math.round((metrics.outBytes - byteOut) * 8000 / elapsed),
@@ -767,7 +839,8 @@ function startNode(env) {
     const handshake = setTimeout(() => ws.terminate(), 18_000);
     ws.on("error", () => {});
     ws.on("close", () => {
-      refreshOrigin = !verified && (!node.ddns || reconnectAttempts % 3 === 2);
+      if (cdn && !verified) preferPinnedCdn = true;
+      refreshOrigin = !verified && (preferPinnedCdn || !assignedCdn && (!node.ddns || reconnectAttempts % 3 === 2));
       verified = false;
       publicIp = undefined;
       for (const id of plane.rooms.keys()) plane.revoke(id);
@@ -788,7 +861,7 @@ function startNode(env) {
             publicIp = msg.publicIp;
             nonce = msg.nonce;
             proof = msg.proof;
-            probes = readProbes(msg.probes, main.hostname, publicIp);
+            probes = readProbes(msg.probes, endpoint.hostname, publicIp);
             listenersReady ??= Promise.all([
               listen(management, node.managementPort, "127.0.0.1"),
               listen(user, node.userPort, "0.0.0.0")
@@ -809,12 +882,17 @@ function startNode(env) {
             console.log("[community-relay] Public endpoint verified");
             break;
           case "heartbeat_ack":
-            if (heartbeatSentAt.has(msg.seq) && msg.seq > lastAckSeq) {
+            if (verified && heartbeatSentAt.has(msg.seq) && msg.seq > lastAckSeq) {
+              if (msg.seq !== lastAckSeq + 1 || Date.now() - lastAck > 2500) healthyAcks = 0;
               lastAckSeq = msg.seq;
               lastAck = Date.now();
               pingMs = Math.round(performance.now() - heartbeatSentAt.get(msg.seq));
               plane.renewQuotas(msg.quotas, heartbeatSentAt.get(msg.seq) + quotaLeaseMs);
+              if (++healthyAcks === 8) update?.healthy();
             }
+            break;
+          case "relay_update":
+            if (verified && Date.now() - lastAck < 2500) update?.offer(msg);
             break;
           case "bandwidth_limit":
             if (!plane.setBandwidth(msg.uploadLimitMbps, msg.downloadLimitMbps)) return ws.terminate();
@@ -856,26 +934,33 @@ function startNode(env) {
       if (Date.now() - lastAck >= 10_000 || room.quota?.until <= performance.now() ||
           (!room.paired && Date.now() >= room.expires)) plane.revoke(id);
     }
+    if (verified && Date.now() - lastAck < 2500 && plane.rooms.size === 0 && update?.restartPending()) {
+      stop(update.replaceExitCode);
+    }
   }, 500);
   setInterval(() => {
     try { user.setSecureContext(tls()); } catch { console.error("[community-relay] TLS reload failed"); }
   }, 60_000).unref();
-  function stop(code) {
+  function stop(code, reason, errorCode) {
+    if (stopping) return;
     stopping = true;
     clearInterval(maintenance);
     control?.terminate();
     plane.close();
+    for (const ws of probeSockets.clients) ws.terminate();
+    probeSockets.close();
     management.close();
     user.close();
     db.close();
-    process.exit(code);
+    if (reason && update?.reportExit) update.reportExit(reason, errorCode, () => process.exit(code));
+    else process.exit(code);
   }
   process.once("SIGINT", () => stop(0));
   process.once("SIGTERM", () => stop(0));
   void connect();
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  try { startNode(process.env); }
-  catch (err) { console.error("[community-relay] Cannot start:", err.message); process.exitCode = 1; }
+if (import.meta.url.startsWith("file:") && process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  const { runRelay } = await import("./relay-updater.mjs");
+  runRelay(fileURLToPath(import.meta.url), startNode, process.env);
 }
