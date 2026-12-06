@@ -17,7 +17,7 @@ export function releaseVersion(value) {
   return value;
 }
 
-function compare(left, right) {
+export function compareReleaseVersions(left, right) {
   const a = left.split(".").map(Number);
   const b = right.split(".").map(Number);
   for (let i = 0; i < 4; i++) {
@@ -84,7 +84,7 @@ function route(value) {
     (arch === "any" || (platform === "windows" && ["x64", "arm64"].includes(arch))));
   const from = value.from ? releaseVersion(value.from) : "";
   const through = value.through ? releaseVersion(value.through) : "";
-  requireRelease(!from || !through || compare(from, through) <= 0);
+  requireRelease(!from || !through || compareReleaseVersions(from, through) <= 0);
   return { platform, arch, from, through, release: manifest(platform, value.release) };
 }
 
@@ -93,7 +93,8 @@ export function routeRelease(routes, platform, arch, clientVersion) {
   const core = clientVersion.trim().replace(/^[vV]/, "").split(/[+-]/)[0];
   if (!versionPattern.test(core)) return null;
   return routes.find(item => item.platform === platform && (item.arch === "any" || item.arch === arch) &&
-    (!item.from || compare(core, item.from) >= 0) && (!item.through || compare(core, item.through) <= 0))?.release ?? null;
+    (!item.from || compareReleaseVersions(core, item.from) >= 0) &&
+    (!item.through || compareReleaseVersions(core, item.through) <= 0))?.release ?? null;
 }
 
 function announcement(input) {

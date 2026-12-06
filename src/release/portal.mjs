@@ -9,6 +9,7 @@ import { checkFileSize, openReleaseObjects, releaseChunkLimit } from "./objects.
 import { digestPattern } from "./processor-protocol.mjs";
 import { openRemoteReleaseObjects } from "./remote-objects.mjs";
 import { openReleaseVersions, releaseKinds, validateReleaseChange } from "./versions.mjs";
+import { openDownloadPage } from "./download-page.mjs";
 import { openWindowsUpdates } from "./windows-updates.mjs";
 
 const base = "/release";
@@ -103,12 +104,26 @@ export function openReleasePortal(db, env, { origin, secure, peerIp, host,
   const auth = openReleaseAuth(store, env, helpers);
   const releases = openReleaseVersions(store, env);
   const windows = openWindowsUpdates(store, env);
+  const downloadPage = openDownloadPage(env, windows);
   const objects = env.OSMIUM_RELEASE_PROCESSOR_ORIGIN
     ? openRemoteReleaseObjects(store, env, windows, processorFetch)
     : openReleaseObjects(store, env, origin, { clientFactory });
   const tickets = new Map();
   let closing = false;
   let mailJob;
+  let downloadPageFailed = false;
+
+  function syncDownloadPage() {
+    try {
+      downloadPage?.(env.RELEASE_UPDATES.manifests);
+      downloadPageFailed = false;
+    } catch {
+      if (!downloadPageFailed) console.error("[Release] Failed to refresh public downloads");
+      downloadPageFailed = true;
+    }
+  }
+
+  syncDownloadPage();
 
   store.transaction(() => {
     if (objects.remote) {
@@ -204,6 +219,7 @@ export function openReleasePortal(db, env, { origin, secure, peerIp, host,
     if (kind === "upload") advanceUploads();
     else {
       releases.refresh();
+      if (kind === "version") syncDownloadPage();
       if (kind === "announcement") env.BROADCAST_ANNOUNCEMENTS?.();
     }
     wakeMail();
@@ -560,6 +576,7 @@ export function openReleasePortal(db, env, { origin, secure, peerIp, host,
   }
 
   const maintenance = setInterval(() => {
+    syncDownloadPage();
     try {
       const now = Date.now();
       for (const [id, ticket] of tickets) {

@@ -133,6 +133,19 @@ export function openWindowsUpdates(store, env) {
     return { arch: input.arch, version, name: input.name };
   }
 
+  function publishedPackage(arch, version) {
+    const setting = version ? versionSetting(arch, version) : buildSetting(arch);
+    const release = store.getSetting(setting, null).value;
+    return signer && release?.keyId === signer.id ? release : null;
+  }
+
+  function publishedArchive(arch) {
+    const release = publishedPackage(arch);
+    if (!release) return null;
+    const manifest = JSON.parse(Buffer.from(release.envelope.payload, "base64url").toString("utf8"));
+    return { version: release.version, urls: manifest.archive?.urls };
+  }
+
   function response(req, res, secure) {
     const send = (status, data) => {
       res.writeHead(status, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "private, no-store",
@@ -147,8 +160,8 @@ export function openWindowsUpdates(store, env) {
     if (!windowsArchitectures.includes(arch)) return send(400, { ok: false, code: "RP-400" });
     const route = routeRelease(env.RELEASE_UPDATES?.routes, "windows", arch, req.headers["x-client-version"]);
     const setting = route ? versionSetting(arch, route.version) : buildSetting(arch);
-    const release = store.getSetting(setting, null).value;
-    if (!release || release.keyId !== signer?.id) return send(200, { ok: true, data: null });
+    const release = publishedPackage(arch, route?.version);
+    if (!release) return send(200, { ok: true, data: null });
     const now = Math.floor(Date.now() / 1000);
     const current = renewed.get(setting);
     let envelope = release.envelope;
@@ -201,6 +214,6 @@ export function openWindowsUpdates(store, env) {
     finally { working.delete(arch); }
   }
 
-  return { expectPackage, packagePath: windowsPackagePath, response, processPackage, finishPackage, available: Boolean(signer),
+  return { expectPackage, packagePath: windowsPackagePath, response, processPackage, finishPackage, publishedArchive, available: Boolean(signer),
     busy: arch => working.has(arch) };
 }

@@ -27,7 +27,7 @@ export function releasePassword(value, email) {
   return password;
 }
 
-export function openReleaseStore(db, masterKey) {
+export function openReleaseStore(db, masterKey, { initializeSchema = true } = {}) {
   if (masterKey.length !== 32) throw new Error("Invalid release portal key");
   const encryption = Buffer.from(hkdfSync("sha256", masterKey, "", "osmium-release-encryption", 32));
   const identity = Buffer.from(hkdfSync("sha256", masterKey, "", "osmium-release-identity", 32));
@@ -49,7 +49,7 @@ export function openReleaseStore(db, masterKey) {
     return JSON.parse(Buffer.concat([cipher.update(bytes.subarray(28)), cipher.final()]).toString("utf8"));
   }
 
-  db.exec(`
+  if (initializeSchema) db.exec(`
     CREATE TABLE IF NOT EXISTS release_users (
       id TEXT PRIMARY KEY, email_hash TEXT UNIQUE NOT NULL, email TEXT NOT NULL,
       role TEXT NOT NULL CHECK (role IN ('admin','collaborator')), password TEXT, totp TEXT,
