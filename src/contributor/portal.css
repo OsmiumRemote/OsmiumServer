@@ -15,6 +15,7 @@
 .node ul { padding-left: 18px; margin: 5px 0; }
 .scroll { max-width: 100%; overflow: auto; }
 table { width: 100%; text-align: left; border-collapse: separate; border-spacing: 0; font-size: 13px; }
+.global-node-name { display: inline-block; max-inline-size: 18rem; overflow-wrap: anywhere; white-space: normal; }
 th, td { padding: 8px 10px; white-space: nowrap; text-align: left; border-bottom: 1px solid var(--border); }
 th { background: var(--card-subtle); font-weight: 600; }
 thead th:first-child { border-radius: 5px 0 0; }
@@ -25,6 +26,17 @@ tbody tr:last-child td { border-bottom: 0; }
   color: var(--muted); background: var(--pressed); font-weight: 600;
 }
 .mark.online { color: var(--success); background: var(--success-bg); }
+.observation-select { display: flex; align-items: center; flex-wrap: wrap; }
+.observation-select select {
+  min-height: 34px; min-width: min(180px, 100%); max-width: 100%; padding: 5px 10px;
+  font: inherit; color: inherit; background: var(--card); border: 1px solid var(--border); border-radius: 5px;
+}
+.observation-chart { display: block; width: 100%; height: 160px; color: var(--muted); accent-color: var(--accent); }
+.chart-legend { display: flex; gap: 14px; color: var(--muted); font-size: 13px; }
+.chart-legend span { display: inline-flex; align-items: center; gap: 5px; }
+.chart-legend span::before { content: ""; width: 13px; border-top: 2px solid; }
+.chart-ingress::before { color: light-dark(#0067c0, #60cdff); }
+.chart-legend .chart-egress::before { color: light-dark(#934b08, #ffc682); border-top-style: dashed; }
 .ports { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
 .form-stack .check-row { display: flex; align-items: center; gap: 8px; }
 .check-row input { width: auto; min-height: auto; accent-color: var(--accent); }

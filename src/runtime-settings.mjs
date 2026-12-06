@@ -28,6 +28,7 @@ const fields = [
   ["CONTRIBUTOR_TURNSTILE_SECRET_KEY", "Turnstile 私钥", "secret"]
 ];
 const allowed = new Map(fields.map(([key, , kind]) => [key, kind]));
+const releaseR2Key = "OSMIUM_RELEASE_R2_ENC";
 const begin = "# BEGIN OSMIUM ADMIN SETTINGS";
 const end = "# END OSMIUM ADMIN SETTINGS";
 const managedBlock = /^# BEGIN OSMIUM ADMIN SETTINGS[ \t]*\r?\n([\s\S]*?)^# END OSMIUM ADMIN SETTINGS[ \t]*(?:\r?\n|$)/gm;
@@ -44,7 +45,7 @@ function extractManagedSettings(text) {
   const settings = new Map();
   const source = text.replace(managedBlock, (_, content) => {
     for (const [key, value] of Object.entries(parse(content))) {
-      if (allowed.has(key)) settings.set(key, value);
+      if (allowed.has(key) || key === releaseR2Key) settings.set(key, value);
     }
     return "";
   });
@@ -87,6 +88,10 @@ export function createRuntimeSettings(env, { file = env.DOTENV_CONFIG_PATH || ".
       }
       if (String(value) !== (env[key] ?? "")) entries.push([key, String(value)]);
     }
+    return persist(entries);
+  }
+
+  function persist(entries) {
     if (!entries.length) return 200;
     const incoming = Object.fromEntries(entries);
     const { source, settings } = extractManagedSettings(readSettingsFile(filename));
@@ -114,9 +119,14 @@ export function createRuntimeSettings(env, { file = env.DOTENV_CONFIG_PATH || ".
     const previous = policy;
     Object.assign(env, incoming);
     policy = next;
-    changed(previous, policy);
+    if (entries.some(([key]) => allowed.has(key))) changed(previous, policy);
     return 200;
   }
 
-  return { get policy() { return policy; }, snapshot, update };
+  function writeReleaseR2(value) {
+    if (typeof value !== "string" || !/^[A-Za-z0-9_-]{40,12000}$/.test(value)) return 400;
+    return persist([[releaseR2Key, value]]);
+  }
+
+  return { get policy() { return policy; }, snapshot, update, writeReleaseR2 };
 }

@@ -25,10 +25,15 @@ export class WebSocketRequestResponsePair {
     }
 }
 
+function pendingRegistrationIp(attachment) {
+    return attachment?.deviceId ? "" : attachment?.observedIp || "unknown";
+}
+
 export class NodeWebSocketAdapter {
     constructor() {
         this._rawWs = null;
         this._attachment = null;
+        this._context = null;
         this._tags = [];
         this._autoRespTimestamp = null;
         this._closing = false;
@@ -100,7 +105,9 @@ export class NodeWebSocketAdapter {
     }
 
     serializeAttachment(obj) {
+        const previousIp = pendingRegistrationIp(this._attachment);
         this._attachment = obj === undefined ? null : structuredClone(obj);
+        this._context?._updatePendingRegistration(this, previousIp, pendingRegistrationIp(this._attachment));
     }
 
     deserializeAttachment() {
@@ -156,6 +163,7 @@ export class DurableObject {
 export class NodeDurableObjectCtx {
     constructor(stateStore) {
         this._sockets = new Set();
+        this._pendingRegistrations = new Map();
         this._autoResponsePair = null;
         this._alarmAt = null;
         this._alarmTimer = null;
@@ -227,10 +235,35 @@ export class NodeDurableObjectCtx {
     acceptWebSocket(ws, tags = []) {
         ws._tags = Array.isArray(tags) ? [...tags] : [];
         this._sockets.add(ws);
+        ws._context = this;
+        this._updatePendingRegistration(ws, "", pendingRegistrationIp(ws._attachment));
     }
 
     _removeSocket(ws) {
         this._sockets.delete(ws);
+        this._updatePendingRegistration(ws, pendingRegistrationIp(ws._attachment), "");
+        ws._context = null;
+    }
+
+    _updatePendingRegistration(ws, previousIp, nextIp) {
+        if (previousIp === nextIp) return;
+        const previous = this._pendingRegistrations.get(previousIp);
+        if (previous) {
+            previous.delete(ws);
+            if (!previous.size) this._pendingRegistrations.delete(previousIp);
+        }
+        if (!nextIp) return;
+        let pending = this._pendingRegistrations.get(nextIp);
+        if (!pending) this._pendingRegistrations.set(nextIp, pending = new Set());
+        pending.add(ws);
+    }
+
+    pendingRegistrationCount(ip) {
+        return this._pendingRegistrations.get(ip)?.size ?? 0;
+    }
+
+    *pendingRegistrationSockets() {
+        for (const pending of this._pendingRegistrations.values()) yield* pending;
     }
 
     getWebSockets(tag) {
@@ -252,7 +285,9 @@ export class NodeDurableObjectCtx {
         for (const ws of Array.from(this._sockets)) {
             try { ws.close(1001, "Server shutting down"); } catch {}
         }
+        for (const ws of this._sockets) ws._context = null;
         this._sockets.clear();
+        this._pendingRegistrations.clear();
     }
 }
 

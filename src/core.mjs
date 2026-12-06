@@ -1,6 +1,10 @@
 import { readServicePolicy } from "./service-policy.mjs";
+import { minimumClientVersion, routeRelease } from "./release/versions.mjs";
 import { createCoreSecurity } from "./security/core-security.mjs";
 import { REGISTRATION_LIMIT_MESSAGE } from "./registration-quota.mjs";
+import { encodeTouchLayouts, validTouchLayoutId, TOUCH_LAYOUTS_MAX_BYTES } from "./touch-layouts.mjs";
+import { LayoutExchangeError, readLayoutSubmission, readListingCursor, readListingId, submissionBodyLimit } from "./layout-exchange/store.mjs";
+import { readStoragePage, STORAGE_LAYOUT_PAGE_LIMIT, STORAGE_PAGE_LIMIT } from "./storage-protocol.mjs";
 import { isIP } from "node:net";
 var __defProp = Object.defineProperty;
 var __name = (target, value) => __defProp(target, "name", { value, configurable: true });
@@ -208,6 +212,10 @@ function evaluateVersionCompatibility(cfg, clientVersionRaw, hostVersionRaw) {
   }
   const cStr = clientVer.normalized;
   const hStr = hostVer.normalized;
+  if ((compareSemver(clientVer, REMOTE_PROTOCOL_VERSION) < 0) !== (compareSemver(hostVer, REMOTE_PROTOCOL_VERSION) < 0)) {
+    return { compatible: false, code: "VERSION_INCOMPATIBLE", clientVersion: cStr, hostVersion: hStr,
+      reason: "VERSION_INCOMPATIBLE" };
+  }
   if (matchesAnyExpr(clientVer, cfg.blockedVersions)) {
     return {
       compatible: false,
@@ -452,6 +460,10 @@ var ERR = Object.freeze({
   DEVICE_ID_CONFLICT: 4024,
   RECOVERY_EMAIL_CHANGE_COOLDOWN: 4025,
   REGISTRATION_DAILY_LIMIT: 4026,
+  TOUCH_LAYOUT_LIMIT_EXCEEDED: 4027,
+  REVERSE_SESSION: 4028,
+  LAYOUT_SHARE_DAILY_LIMIT: 4029,
+  LAYOUT_MARKET_DAILY_LIMIT: 4030,
   INTERNAL_ERROR: 5001,
   SERVER_MISCONFIGURED: 5002,
   GEETEST_NOT_CONFIGURED: 5003,
@@ -477,12 +489,17 @@ var AppError = class extends Error {
   }
 };
 
-var MIN_SUPPORTED_CLIENT_VERSION = "1.3.0.0";
+var MIN_SUPPORTED_CLIENT_VERSION = minimumClientVersion;
 var MIN_SUPPORTED_CLIENT_SEMVER = parseSemver(MIN_SUPPORTED_CLIENT_VERSION);
-function isSupportedClientVersion(raw) {
+var REMOTE_PROTOCOL_VERSION = parseSemver("1.3.1.0");
+var BLOCKED_CLIENT_VERSION_RANGE = `<${MIN_SUPPORTED_CLIENT_VERSION}`;
+var SUPPORTED_CLIENT_VERSION_RANGE = `>=${MIN_SUPPORTED_CLIENT_VERSION}`;
+function isSupportedClientVersion(raw, limits) {
   const v = parseSemver(raw);
   if (!v) return false;
-  return compareSemver(v, MIN_SUPPORTED_CLIENT_SEMVER) >= 0;
+  const configured = limits ? parseSemver(limits.minimum) : MIN_SUPPORTED_CLIENT_SEMVER;
+  return compareSemver(v, MIN_SUPPORTED_CLIENT_SEMVER) >= 0 && compareSemver(v, configured) >= 0 &&
+    !matchesAnyExpr(v, limits?.blocked);
 }
 
 
@@ -596,14 +613,14 @@ var APP_LOGO_URL = "https://osmium.fufu.skin/assets/logo.png?v=2";
 var OSMIUM_LOGO_PNG_B64 = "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";
 var version_compatibility_default = {
   defaultPolicy: "allow",
-  globalMinVersion: "1.3.0.0",
-  blockedVersions: ["<1.3.0.0"],
+  globalMinVersion: MIN_SUPPORTED_CLIENT_VERSION,
+  blockedVersions: [BLOCKED_CLIENT_VERSION_RANGE],
   rules: [{
-    version: ">=1.3.0.0",
-    allow: [">=1.3.0.0"],
-    deny: ["<1.3.0.0"],
+    version: SUPPORTED_CLIENT_VERSION_RANGE,
+    allow: [SUPPORTED_CLIENT_VERSION_RANGE],
+    deny: [BLOCKED_CLIENT_VERSION_RANGE],
     bidirectional: true,
-    reason: "Osmium >=1.3.0.0 uses the unified fast synchronized P2P protocol; older versions <1.3.0.0 are no longer supported"
+    reason: `Osmium ${MIN_SUPPORTED_CLIENT_VERSION} or later is required`
   }]
 };
 var decoder3 = new TextDecoder();
@@ -620,14 +637,19 @@ var DEFAULT_STUN_SERVERS = Object.freeze([
 var DEFAULT_HEARTBEAT_INTERVAL_MS = 15 * 1e3;
 var DEFAULT_HEARTBEAT_MAX_MISSED = 3;
 var DEFAULT_OFFLINE_EVICT_MS = 10 * 60 * 1e3;
-var MAX_USER_DEVICES = 1e3;
+var MAX_USER_DEVICES = 10000;
+var ACCOUNT_DEVICE_PAGE_SIZE = 100;
+const accountStorageReads = new Map([
+  ["/api/account/devices", "acct_devs"],
+  ["/api/account/login-history", "acct_hist"],
+  ["/api/account/remote-history", "acct_rhist"],
+  ["/api/account/touch-layouts", "acct_touch_layouts"],
+  ["/api/account/shell-credentials", "acct_shell_credentials"],
+  ["/api/account/quick-launch/apps", "acct_ql_list"]
+]);
 var PENDING_TTL_MS = 90 * 1e3;
 var BRIDGE_READY_REPLAY_WINDOW_MS = 30 * 1e3;
 var MAX_BRIDGE_CANDIDATES = 24;
-var LOGIN_HISTORY_RETENTION_MS = 30 * 24 * 3600 * 1e3;
-var LOGIN_HISTORY_MAX_ROWS = 100;
-var REMOTE_HISTORY_RETENTION_MS = 30 * 24 * 3600 * 1e3;
-var REMOTE_HISTORY_MAX_ROWS = 100;
 var QUICK_LAUNCH_MAX_APPS = 100;
 var QUICK_LAUNCH_MAX_ICON_CHARS = 96e3;
 var QUICK_LAUNCH_EXE_PATH_RE = /^[A-Za-z]:\\[^\u0000-\u001F\u007F<>:"|?*]{1,500}\.exe$/i;
@@ -684,14 +706,16 @@ function formatUpdateVersionForClient(version, request) {
 __name(formatUpdateVersionForClient, "formatUpdateVersionForClient");
 __name2(formatUpdateVersionForClient, "formatUpdateVersionForClient");
 
-function updateManifestResponse(request, url, config) {
+function updateManifestResponse(request, url, config, updates) {
   const platform = url.searchParams.get("platform");
   if (platform !== "windows" && platform !== "android" && platform !== "macos") {
     return errJson(400, ERR.INVALID_INPUT);
   }
 
   try {
-    const release = config?.trim() ? JSON.parse(config)?.[platform] : null;
+    const arch = url.searchParams.get("arch") === "arm64" ? "arm64" : "x64";
+    const routed = routeRelease(updates?.routes, platform, arch, request.headers.get("X-Client-Version"));
+    const release = routed ?? (updates ? updates.manifests[platform] : config?.trim() ? JSON.parse(config)?.[platform] : null);
     const version = release?.version;
     if (typeof version !== "string" || !/^(0|[1-9]\d{0,8})(\.(0|[1-9]\d{0,8})){2,3}$/.test(version)) {
       return okJson(ERR.OK, null, 200, { Vary: "X-Client-Version" });
@@ -1012,7 +1036,8 @@ function parseStunServerList(rawJson, primaryHost, primaryPort) {
 function normalizeTransportCaps(raw) {
   if (!Array.isArray(raw)) return [];
   const allowed =   new Set(["kcp-v1", "audio-sep-v2", "community-relay-v2", "community-relay-queue",
-    "community-relay-recovery", "chat-v1"]);
+    "community-relay-recovery", "community-relay-quality-v1", "community-relay-path-v1",
+    "community-relay-overlap-v1", "chat-v1"]);
   const out = [];
   const seen =   new Set();
   for (const item of raw) {
@@ -1293,6 +1318,8 @@ var WEB_ALLOWED_WS_TYPES =   new Set([
   "relay_fallback",
   "relay_auth_verify",
   "relay_route_status",
+  "relay_path_request",
+  "relay_path_result",
   "session_confirm",
   "session_end",
   "connect_reject"
@@ -1319,9 +1346,9 @@ function sanitizeExtendedDisplaySpec(raw) {
     if (!Number.isFinite(n)) return def;
     return Math.max(min, Math.min(max, Math.round(n)));
   };
-  const width = clampInt(raw.width, 320, 7680, 1920) & ~1;
+  const width = clampInt(raw.width, 320, 8192, 1920) & ~1;
   const height = clampInt(raw.height, 320, 4320, 1080) & ~1;
-  const refreshRate = clampInt(raw.refreshRate ?? raw.refreshHz, 30, 240, 60);
+  const refreshRate = clampInt(raw.refreshRate ?? raw.refreshHz, 30, 460, 60);
   const physicalWidthMm = raw.physicalWidthMm ? clampInt(raw.physicalWidthMm, 40, 1500, 0) : 0;
   const physicalHeightMm = raw.physicalHeightMm ? clampInt(raw.physicalHeightMm, 40, 1000, 0) : 0;
   const inviteId = typeof raw.inviteId === "string" ? raw.inviteId.trim().slice(0, 64) : "";
@@ -1455,6 +1482,9 @@ var OsmiumSignalingHub = class extends DurableObject {
     this.d1SchemaReady = false;
     this.pendingSessions =   new Map();
     this.activeSessions =   new Map();
+    this.restoredSessionIds = new Set();
+    this.restoredSessionsDeadline = 0;
+    this.sessionHistoryStarts = new WeakMap();
     this.controllerCooldowns =   new Map();
     this.powerCooldowns =   new Map();
     this.deviceBlacklist =   new Map();
@@ -1474,6 +1504,7 @@ var OsmiumSignalingHub = class extends DurableObject {
     const rawOfflineEvict = Number.parseInt(env?.OSMIUM_OFFLINE_EVICT_MS ?? String(DEFAULT_OFFLINE_EVICT_MS), 10);
     this.offlineEvictMs = Number.isFinite(rawOfflineEvict) && rawOfflineEvict >= 1e3 ? Math.floor(rawOfflineEvict) : DEFAULT_OFFLINE_EVICT_MS;
     this.nextHeartbeatAlarmAt = 0;
+    this.heartbeatAlarmSync = null;
     this.nextOnlineHeartbeatCheckAt = 0;
     let rawVersionCfg = version_compatibility_default;
     if (typeof env?.OSMIUM_VERSION_COMPAT_JSON === "string" && env.OSMIUM_VERSION_COMPAT_JSON.trim()) {
@@ -1483,11 +1514,12 @@ var OsmiumSignalingHub = class extends DurableObject {
       }
     }
     this.versionConfig = normalizeVersionConfig(rawVersionCfg);
+    this.releaseVersionRules = rawVersionCfg === version_compatibility_default ? [] : this.versionConfig.rules;
     if (!this.versionConfig.globalMinVersion || compareSemver(this.versionConfig.globalMinVersion, MIN_SUPPORTED_CLIENT_SEMVER) < 0) {
       this.versionConfig.globalMinVersion = MIN_SUPPORTED_CLIENT_SEMVER;
     }
-    if (!this.versionConfig.blockedVersions.includes("<1.3.0.0")) {
-      this.versionConfig.blockedVersions.push("<1.3.0.0");
+    if (!this.versionConfig.blockedVersions.includes(BLOCKED_CLIENT_VERSION_RANGE)) {
+      this.versionConfig.blockedVersions.push(BLOCKED_CLIENT_VERSION_RANGE);
     }
     this.loginKeyFailMap = new Map();
     this.confirmEmailFailMap = new Map();
@@ -1504,6 +1536,17 @@ var OsmiumSignalingHub = class extends DurableObject {
       }
     });
   }
+  _peerVersionCompatibility(client, host) {
+    const limits = this.env.RELEASE_UPDATES?.limits;
+    const clientVersion = client?.clientVersion;
+    const hostVersion = host?.clientVersion;
+    const policy = limits ? { ...this.versionConfig, globalMinVersion: parseSemver(limits.minimum),
+      blockedVersions: limits.blocked, rules: this.releaseVersionRules } : this.versionConfig;
+    if (!isSupportedClientVersion(clientVersion, limits) || !isSupportedClientVersion(hostVersion, limits)) {
+      return { compatible: false, code: "VERSION_UNSUPPORTED", reason: "VERSION_UNSUPPORTED" };
+    }
+    return evaluateVersionCompatibility(policy, clientVersion, hostVersion);
+  }
   _initDoSqliteSchema() {
     
   }
@@ -1514,7 +1557,7 @@ var OsmiumSignalingHub = class extends DurableObject {
       try {
         const meta = ws.deserializeAttachment();
         if (meta && meta.deviceId) {
-          if (!isSupportedClientVersion(typeof meta.clientVersion === "string" ? meta.clientVersion : "")) {
+          if (!isSupportedClientVersion(typeof meta.clientVersion === "string" ? meta.clientVersion : "", this.env.RELEASE_UPDATES?.limits)) {
             try {
               this._sendError(ws, ERR.VERSION_UNSUPPORTED);
               ws.close(4023, "Client version unsupported");
@@ -1591,10 +1634,12 @@ var OsmiumSignalingHub = class extends DurableObject {
             continue;
           }
           this.activeSessions.set(String(row.session_id), parsed);
+          this.restoredSessionIds.add(String(row.session_id));
         }
       } catch {
       }
     }
+    if (this.restoredSessionIds.size) this.restoredSessionsDeadline = now + 30_000;
     for (const row of this.ctx.storage.sql.exec("SELECT host_device_id, target_key FROM device_blacklist").toArray()) {
       const hostId = String(row.host_device_id);
       let set = this.deviceBlacklist.get(hostId);
@@ -1726,19 +1771,16 @@ var OsmiumSignalingHub = class extends DurableObject {
       finalRawIp,
       finalAllowQuickLaunch
     );
-    this.ctx.storage.sql.exec(
-      `DELETE FROM user_seen_devices
-             WHERE user_id = ?
-               AND device_id NOT IN (
-                   SELECT device_id FROM user_seen_devices
-                   WHERE user_id = ?
-                   ORDER BY last_active_at DESC
-                   LIMIT ?
-               )`,
-      userId,
-      userId,
-      MAX_USER_DEVICES
-    );
+    if (!existing) {
+      this.ctx.storage.sql.exec(
+        `DELETE FROM user_seen_devices WHERE user_id = ? AND device_id NOT IN (
+           SELECT device_id FROM user_seen_devices WHERE user_id = ? ORDER BY last_active_at DESC LIMIT ?
+         )`,
+        userId,
+        userId,
+        MAX_USER_DEVICES
+      );
+    }
   }
   _getSeenUserDevices(userId) {
     if (!userId) return [];
@@ -2121,6 +2163,14 @@ var OsmiumSignalingHub = class extends DurableObject {
     }
     return null;
   }
+  _hasReverseSession(clientId, hostId) {
+    for (const sessions of [this.pendingSessions, this.activeSessions]) {
+      for (const session of sessions.values()) {
+        if (session.clientId === hostId && session.hostId === clientId) return true;
+      }
+    }
+    return false;
+  }
   async _buildAccountDevicesList(tracker, keys, userId, forceDbRefresh = false) {
     const pruneNow = Date.now();
     this._purgeStaleBridgingSessions(pruneNow);
@@ -2326,7 +2376,7 @@ var OsmiumSignalingHub = class extends DurableObject {
     const payload = {
       type: "account_devices_sync",
       userId,
-      devices: list
+      devices: list.slice(0, ACCOUNT_DEVICE_PAGE_SIZE)
     };
     for (const devId of onlineIds) {
       const entry = this.devices.get(devId);
@@ -2335,30 +2385,23 @@ var OsmiumSignalingHub = class extends DurableObject {
       }
     }
   }
-  async _recordLoginHistory(tracker, keys, userId, deviceId, deviceName, osVersion, ip, eventType) {
+  async _recordLoginHistory(keys, userId, deviceId, deviceName, osVersion, ip, eventType) {
     const now = Date.now();
-    const cutoff = now - LOGIN_HISTORY_RETENTION_MS;
     const devNameEnc = await encryptField(keys.dataAesKey, String(deviceName || "Osmium PC").slice(0, 64), userId);
     const ipEnc = await encryptField(keys.dataAesKey, String(ip || "unknown").slice(0, 64), userId);
     const id = crypto.randomUUID();
-    await this._execD1(
-      tracker,
-      async () => tracker.recordBatch(
-        await this.env.DB.batch([
-          this.env.DB.prepare(
-            "INSERT INTO login_history (id, user_id, device_id, device_name_enc, os_version, ip_enc, event_type, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)"
-          ).bind(id, userId, String(deviceId || "000000"), devNameEnc, String(osVersion || "Windows").slice(0, 64), ipEnc, eventType, now),
-          this.env.DB.prepare(
-            "DELETE FROM login_history WHERE user_id = ? AND (created_at < ? OR id NOT IN (SELECT id FROM login_history WHERE user_id = ? ORDER BY created_at DESC LIMIT ?))"
-          ).bind(userId, cutoff, userId, LOGIN_HISTORY_MAX_ROWS)
-        ])
-      )
-    );
+    try {
+      this.env.ACCOUNT_STORAGE.appendHistory([{ kind: "login", uid: userId, id, at: now, value: {
+        id, device_id: String(deviceId || "000000"), device_name_enc: devNameEnc, ip_enc: ipEnc,
+        os_version: String(osVersion || "Windows").slice(0, 64), event_type: eventType, created_at: now
+      } }]);
+    } catch (error) {
+      console.warn("[AccountStorage] Login history write failed", error.code || error.name);
+    }
   }
-  async _recordRemoteHistoryStart(tracker, active) {
+  async _recordRemoteHistoryStart(active) {
     if (!active || !active.sessionId) return;
     const startedAt = Number(active.startedAt || Date.now());
-    const cutoff = startedAt - REMOTE_HISTORY_RETENTION_MS;
     const sameAccount = Boolean(active.clientUserId && active.hostUserId && active.clientUserId === active.hostUserId);
     const viewOnly = active.viewOnly ? 1 : 0;
     const entries = [];
@@ -2387,61 +2430,118 @@ var OsmiumSignalingHub = class extends DurableObject {
       });
     }
     if (entries.length === 0) return;
-    await this._ensureD1Initialized(tracker);
     const cfg = getConfig(this.env);
     const keys = await getKeyRing(cfg.appSecret);
-    const stmts = [];
+    const records = [];
     for (const e of entries) {
       const id = `${active.sessionId}:${e.role}`;
       const localNameEnc = await encryptField(keys.dataAesKey, e.localDeviceName, e.userId);
       const peerNameEnc = await encryptField(keys.dataAesKey, e.peerDeviceName, e.userId);
       const peerUserEnc = await encryptField(keys.dataAesKey, e.peerUserName, e.userId);
-      stmts.push(
-        this.env.DB.prepare(
-          "INSERT OR IGNORE INTO remote_history (id, user_id, session_id, role, local_device_id, local_device_name_enc, peer_device_id, peer_device_name_enc, peer_user_name_enc, same_account, view_only, started_at, ended_at, duration_sec) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0)"
-        ).bind(
-          id,
-          e.userId,
-          String(active.sessionId),
-          e.role,
-          e.localDeviceId,
-          localNameEnc,
-          e.peerDeviceId,
-          peerNameEnc,
-          peerUserEnc,
-          e.sameAccount,
-          viewOnly,
-          startedAt
-        ),
-        this.env.DB.prepare(
-          "DELETE FROM remote_history WHERE user_id = ? AND (started_at < ? OR id NOT IN (SELECT id FROM remote_history WHERE user_id = ? ORDER BY started_at DESC LIMIT ?))"
-        ).bind(e.userId, cutoff, e.userId, REMOTE_HISTORY_MAX_ROWS)
-      );
+      records.push({ kind: "remote", uid: e.userId, id, at: startedAt, ref: active.sessionId, value: {
+        id, session_id: active.sessionId, role: e.role, local_device_id: e.localDeviceId,
+        local_device_name_enc: localNameEnc, peer_device_id: e.peerDeviceId, peer_device_name_enc: peerNameEnc,
+        peer_user_name_enc: peerUserEnc, same_account: e.sameAccount, view_only: viewOnly, started_at: startedAt
+      } });
     }
-    await this._execD1(
-      tracker,
-      async () => tracker.recordBatch(await this.env.DB.batch(stmts))
-    );
+    try {
+      this.env.ACCOUNT_STORAGE.appendHistory(records);
+    } catch (error) {
+      console.warn("[AccountStorage] Remote history write failed", error.code || error.name);
+    }
   }
   async _finalizeRemoteHistory(active, endedAt = Date.now()) {
     if (!active || !active.sessionId || active.established !== true) return;
-    const tracker = new D1UsageTracker();
     try {
-      await this._ensureD1Initialized(tracker);
+      await this.sessionHistoryStarts.get(active);
       const startedAt = Number(active.startedAt || endedAt);
       const endTs = Math.max(startedAt, Number(endedAt || Date.now()));
       const durationSec = Math.max(0, Math.round((endTs - startedAt) / 1e3));
-      await this._execD1(
-        tracker,
-        async () => tracker.recordResult(
-          await this.env.DB.prepare(
-            "UPDATE remote_history SET ended_at = ?, duration_sec = ? WHERE session_id = ? AND ended_at = 0"
-          ).bind(endTs, durationSec, String(active.sessionId)).run()
-        )
-      );
-    } catch {
-    } finally {
-      this._recordTracker(tracker, false);
+      this.env.ACCOUNT_STORAGE.finishHistory(String(active.sessionId), endTs, durationSec);
+    } catch (error) {
+      console.warn("[AccountStorage] Remote history update failed", error.code || error.name);
+    }
+  }
+
+  async _historyDeviceNames(tracker, keys, userId, ids) {
+    const names = new Map();
+    if (!ids.size) return names;
+    const params = [...ids];
+    const placeholders = params.map(() => "?").join(",");
+    const seen = this.ctx.storage.sql.exec(
+      `SELECT device_id,custom_name FROM user_seen_devices WHERE user_id=? AND custom_name IS NOT NULL AND device_id IN (${placeholders})`,
+      userId, ...params
+    ).toArray();
+    for (const row of seen) if (row.custom_name) names.set(row.device_id, row.custom_name);
+    const bound = await this._execD1(tracker, async () => tracker.recordResult(await this.env.DB.prepare(
+      `SELECT device_id,custom_name_enc FROM user_devices WHERE user_id=? AND custom_name_enc IS NOT NULL AND device_id IN (${placeholders})`
+    ).bind(userId, ...params).all()));
+    for (const row of bound.results) {
+      try {
+        const name = await decryptField(keys.dataAesKey, row.custom_name_enc, userId);
+        if (name) names.set(row.device_id, name);
+      } catch {
+      }
+    }
+    return names;
+  }
+
+  async _handleLayoutExchange({ request, url, pathname, method, clientIp, cfg, keys }) {
+    const exchange = this.env.LAYOUT_EXCHANGE;
+    if (!exchange) return errJson(404, ERR.NOT_FOUND);
+    try {
+      if (pathname === "/api/account/layout-exchange" && method === "GET") {
+        const { userId } = this._authorizeAccountOperation(request, cfg, "acct_layout_exchange", clientIp);
+        const view = url.searchParams.get("view") ?? "market";
+        if (!["inbox", "market", "mine", "games"].includes(view)) return errJson(400, ERR.INVALID_INPUT);
+        const id = url.searchParams.get("id");
+        const cursor = url.searchParams.get("cursor");
+        const search = url.searchParams.get("q");
+        const now = Date.now();
+        if (view === "games") {
+          if (id !== null) return errJson(400, ERR.INVALID_INPUT);
+          return okJson(ERR.OK, exchange.games(search, cursor), 200, { "Cache-Control": "private, no-store" });
+        }
+        const result = id === null
+          ? view === "market" ? exchange.marketPage(search, url.searchParams.get("game"), cursor) :
+            exchange.page(view, userId, readListingCursor(cursor), now)
+          : exchange.detail(view, userId, readListingId(id), now);
+        return okJson(ERR.OK, result, 200, { "Cache-Control": "private, no-store" });
+      }
+      if (method !== "POST" || pathname === "/api/account/layout-exchange") return errJson(405, ERR.INVALID_INPUT);
+      const auth = this._authorizeAccountOperation(request, cfg, "acct_layout_exchange", clientIp);
+      if (pathname.endsWith("/import")) {
+        const { parsed } = await readJsonBody(request, 512);
+        validateAuthBody(parsed, ["view", "id"]);
+        const id = readListingId(parsed.id);
+        if (!this._hasActiveLtokenSession(auth.userId, auth.deviceId, Date.now(), auth.scope)) {
+          return errJson(401, ERR.ACCOUNT_AUTH_REQUIRED);
+        }
+        return okJson(ERR.OK, exchange.importLayout(parsed.view, auth.userId, id, Date.now()));
+      }
+      const { parsed, bytes } = await readJsonBody(request, submissionBodyLimit);
+      const input = readLayoutSubmission(parsed, bytes, validateEmail);
+      const now = Date.now();
+      const check = exchange.checkSubmission(auth, input, now);
+      if (check.result) return okJson(ERR.OK, check.result);
+      if (!check.allowed) {
+        if (!cfg.geetestId || !cfg.geetestKey) return errJson(503, ERR.GEETEST_NOT_CONFIGURED);
+        const { requestId, digest } = input;
+        const challenge = await this._createEncryptedChallenge(url.origin, cfg, keys, "layout_exchange_submit", {
+          userId: auth.userId, deviceId: auth.deviceId, scope: auth.scope, requestId, digest
+        }, clientIp, now);
+        return okJson(ERR.CAPTCHA_REQUIRED, challenge, 202);
+      }
+      const emailHash = input.kind === "share" ? await hmacHex(keys.emailHmacKey, input.email) : null;
+      if (!this._hasActiveLtokenSession(auth.userId, auth.deviceId, Date.now(), auth.scope)) {
+        return errJson(401, ERR.ACCOUNT_AUTH_REQUIRED);
+      }
+      return okJson(ERR.OK, exchange.submit(auth, input, emailHash, Date.now()));
+    } catch (error) {
+      if (error instanceof LayoutExchangeError) return errJson(error.status, ERR[error.code]);
+      if (error.storageLimit) return errJson(409, ERR.TOUCH_LAYOUT_LIMIT_EXCEEDED);
+      if (error.status === 503) return errJson(503, ERR.SERVICE_QUOTA_EXCEEDED);
+      throw error;
     }
   }
 
@@ -2452,13 +2552,121 @@ var OsmiumSignalingHub = class extends DurableObject {
     if (restricted) return restricted;
     const { pathname, method, clientIp, cfg, keys, now } = context;
     if (pathname.startsWith("/api/account/")) {
+      const store = this.env.ACCOUNT_STORAGE;
+      const readOperation = method === "GET" ? accountStorageReads.get(pathname) : null;
+      let readAuth;
+      if (readOperation) {
+        readAuth = this._authorizeAccountOperation(request, cfg, readOperation, clientIp);
+        const allowance = this._checkIpRate(`storage_read:${readAuth.userId}`, 24, 60_000, now);
+        if (!allowance.ok && !store.consumeReadGrant(readAuth.userId, readAuth.deviceId, now)) {
+          if (!cfg.geetestId || !cfg.geetestKey) return errJson(503, ERR.GEETEST_NOT_CONFIGURED);
+          const challenge = await this._createEncryptedChallenge(url.origin, cfg, keys, "account_storage_read", {
+            userId: readAuth.userId, deviceId: readAuth.deviceId, scope: readAuth.scope
+          }, clientIp, now);
+          return okJson(ERR.CAPTCHA_REQUIRED, challenge, 202);
+        }
+      }
+      const exchangePath = "/api/account/layout-exchange";
+      if (pathname === exchangePath || pathname === exchangePath + "/submit" || pathname === exchangePath + "/import") {
+        return this._handleLayoutExchange(context);
+      }
+      if (pathname === "/api/account/touch-layouts" || pathname === "/api/account/touch-layouts/use") {
+        const auth = readAuth ?? this._authorizeAccountOperation(request, cfg, "acct_touch_layouts", clientIp);
+        if (pathname.endsWith("/use")) {
+          if (method !== "POST") return errJson(405, ERR.INVALID_INPUT);
+          const { parsed } = await readJsonBody(request, 512);
+          validateAuthBody(parsed, ["id", "record_usage"]);
+          if (!validTouchLayoutId(parsed.id) || (parsed.record_usage !== undefined && typeof parsed.record_usage !== "boolean")) {
+            return errJson(400, ERR.INVALID_INPUT);
+          }
+          const preset = await store.getItem("layout", auth.userId, parsed.id, true);
+          if (preset && parsed.record_usage === true) this.env.LAYOUT_EXCHANGE?.markUsed(auth.userId, parsed.id, preset);
+          return okJson(ERR.OK, { preset });
+        }
+        if (method === "GET") {
+          const id = url.searchParams.get("id");
+          if (id !== null) {
+            if (!validTouchLayoutId(id)) return errJson(400, ERR.INVALID_INPUT);
+            const preset = await store.getItem("layout", auth.userId, id);
+            return okJson(ERR.OK, { preset });
+          }
+          const pageVersion = url.searchParams.get("version") === "2";
+          const page = readStoragePage(url.searchParams, pageVersion ? STORAGE_LAYOUT_PAGE_LIMIT : STORAGE_PAGE_LIMIT);
+          if (!page) return errJson(400, ERR.INVALID_INPUT);
+          const result = await store.readLayouts(auth.userId, page);
+          return okJson(ERR.OK, {
+            revision: !pageVersion && result.total > result.values.length ? Number.MAX_SAFE_INTEGER : result.revision,
+            presets: result.values,
+            total: result.total,
+            degraded: result.degraded,
+            next_cursor: result.next
+          });
+        }
+        if (method !== "POST") return errJson(405, ERR.INVALID_INPUT);
+        const { parsed } = await readJsonBody(request, TOUCH_LAYOUTS_MAX_BYTES);
+        const legacy = parsed && Object.hasOwn(parsed, "presets");
+        validateAuthBody(parsed, legacy ? ["revision", "presets"] : ["revision", "upserts", "removes"]);
+        const { revision } = parsed;
+        const upserts = legacy ? parsed.presets : parsed.upserts;
+        const removes = legacy ? [] : parsed.removes;
+        if (!Number.isSafeInteger(revision) || revision < 0 || !Array.isArray(upserts) ||
+            !Array.isArray(removes) || removes.length > STORAGE_PAGE_LIMIT ||
+            removes.some(id => !validTouchLayoutId(id)) || new Set(removes).size !== removes.length) {
+          return errJson(400, ERR.INVALID_INPUT);
+        }
+        const encoded = encodeTouchLayouts(upserts);
+        if (encoded.error === "limit") return errJson(409, ERR.TOUCH_LAYOUT_LIMIT_EXCEEDED);
+        if (encoded.error === "size") return errJson(413, ERR.PAYLOAD_TOO_LARGE);
+        const removed = new Set(removes);
+        if (encoded.error || upserts.some(preset => removed.has(preset.id))) return errJson(400, ERR.INVALID_INPUT);
+        try {
+          const result = store.changeLayouts(auth.userId, revision, upserts, removes, legacy);
+          return result.error ? errJson(409, ERR.CONCURRENT_OPERATION) : okJson(ERR.OK, result);
+        } catch (error) {
+          if (error.storageLimit) return errJson(409, ERR.TOUCH_LAYOUT_LIMIT_EXCEEDED);
+          if (error.status === 503) return errJson(503, ERR.SERVICE_QUOTA_EXCEEDED);
+          throw error;
+        }
+      }
+      if (pathname === "/api/account/shell-credentials" || pathname === "/api/account/shell-credentials/delete") {
+        const auth = readAuth ?? this._authorizeAccountOperation(request, cfg, "acct_shell_credentials", clientIp);
+        const deleting = pathname.endsWith("/delete");
+        if (method === "GET" && !deleting) {
+          const rawId = url.searchParams.get("device_id");
+          if (rawId === null) {
+            const found = await store.read("shell", auth.userId, { limit: 100, before: null });
+            return okJson(ERR.OK, { devices: found.values.map(row => row.device_id).sort(), degraded: found.degraded });
+          }
+          const row = await store.getItem("shell", auth.userId, requireValidDeviceId(rawId));
+          return okJson(ERR.OK, { envelope: row?.envelope ?? null });
+        }
+        if (method !== "POST") return errJson(405, ERR.INVALID_INPUT);
+        const { parsed } = await readJsonBody(request, deleting ? 512 : 22500);
+        validateAuthBody(parsed, deleting ? ["device_id"] : ["device_id", "envelope"]);
+        const id = requireValidDeviceId(parsed.device_id);
+        if (deleting) {
+          store.deleteItem("shell", auth.userId, id);
+          return okJson(ERR.OK);
+        }
+        const value = parsed.envelope;
+        if (typeof value !== "string" || value.length > 21848) return errJson(400, ERR.INVALID_INPUT);
+        const blob = Buffer.from(value, "base64");
+        if (blob.length < 46 || blob.length > 16384 || blob[0] !== 1 || blob.toString("base64") !== value) {
+          return errJson(400, ERR.INVALID_INPUT);
+        }
+        return store.setItem("shell", auth.userId, id, { device_id: id, envelope: value })
+          ? okJson(ERR.OK) : errJson(409, ERR.INVALID_INPUT);
+      }
       if (pathname === "/api/account/status" && method === "GET") {
         const auth = this._authorizeAccountOperation(request, cfg, "acct_status", clientIp);
         const tracker = new D1UsageTracker();
         try {
           const profile = await this._getCachedUserProfile(tracker, keys, auth.userId, false);
           if (!profile) return errJson(403, ERR.FORBIDDEN);
-          const devices = await this._buildAccountDevicesList(tracker, keys, auth.userId, false);
+          const deviceCount = await this._execD1(tracker, async () => tracker.recordResult(
+            await this.env.DB.prepare("SELECT count(*) AS count FROM user_devices WHERE user_id=? AND stoken_expires_at>?")
+              .bind(auth.userId, Math.floor(now / 1000)).first()
+          ));
           return okJson(ERR.OK, {
             user_id: profile.id,
             email: profile.maskedEmail,
@@ -2473,7 +2681,7 @@ var OsmiumSignalingHub = class extends DurableObject {
             has_password: profile.hasPassword,
             two_fa_enabled: Boolean(profile.twoFaEnabled),
             profile_complete: profile.profileComplete,
-            device_count: devices.length,
+            device_count: deviceCount.count,
             max_devices: MAX_USER_DEVICES
           });
         } finally {
@@ -2594,12 +2802,16 @@ var OsmiumSignalingHub = class extends DurableObject {
         });
       }
       if (pathname === "/api/account/devices" && method === "GET") {
-        const auth = this._authorizeAccountOperation(request, cfg, "acct_devs", clientIp);
+        const auth = readAuth;
+        const offset = Number(url.searchParams.get("offset") || 0);
+        if (!Number.isSafeInteger(offset) || offset < 0 || offset >= MAX_USER_DEVICES) return errJson(400, ERR.INVALID_INPUT);
         const tracker = new D1UsageTracker();
         try {
           const devices = await this._buildAccountDevicesList(tracker, keys, auth.userId, false);
           return okJson(ERR.OK, {
-            devices,
+            devices: devices.slice(offset, offset + ACCOUNT_DEVICE_PAGE_SIZE),
+            total_devices: devices.length,
+            next_offset: offset + ACCOUNT_DEVICE_PAGE_SIZE < devices.length ? offset + ACCOUNT_DEVICE_PAGE_SIZE : null,
             max_devices: MAX_USER_DEVICES
           });
         } finally {
@@ -2632,7 +2844,9 @@ var OsmiumSignalingHub = class extends DurableObject {
             this.ctx.waitUntil(this._broadcastAccountDevicesSync(auth.userId));
             this._broadcastQuickLaunchSync(auth.userId);
             return okJson(ERR.OK, {
-              devices
+              devices: devices.slice(0, ACCOUNT_DEVICE_PAGE_SIZE),
+              total_devices: devices.length,
+              max_devices: MAX_USER_DEVICES
             });
           } finally {
             this._recordTracker(tracker, false);
@@ -2697,7 +2911,9 @@ var OsmiumSignalingHub = class extends DurableObject {
             }
             this.ctx.waitUntil(this._broadcastAccountDevicesSync(auth.userId));
             return okJson(ERR.OK, {
-              devices
+              devices: devices.slice(0, ACCOUNT_DEVICE_PAGE_SIZE),
+              total_devices: devices.length,
+              max_devices: MAX_USER_DEVICES
             });
           } finally {
             this._recordTracker(tracker, false);
@@ -2872,28 +3088,16 @@ var OsmiumSignalingHub = class extends DurableObject {
         }
       }
       if (pathname === "/api/account/login-history" && method === "GET") {
-        const auth = this._authorizeAccountOperation(request, cfg, "acct_hist", clientIp);
-        const cutoff = now - LOGIN_HISTORY_RETENTION_MS;
+        const auth = readAuth;
+        const page = readStoragePage(url.searchParams, STORAGE_PAGE_LIMIT);
+        if (!page) return errJson(400, ERR.INVALID_INPUT);
         const tracker = new D1UsageTracker();
         try {
-          const cachedDevs = await this._getCachedUserDevicesRows(tracker, keys, auth.userId, false);
-          const customNameMap =   new Map();
-          for (const d of this._getSeenUserDevices(auth.userId)) {
-            if (d.custom_name) customNameMap.set(d.device_id, d.custom_name);
-          }
-          for (const d of cachedDevs) {
-            if (d.custom_name) customNameMap.set(d.device_id, d.custom_name);
-          }
-          const res = await this._execD1(
-            tracker,
-            async () => tracker.recordResult(
-              await this.env.DB.prepare(
-                "SELECT id, device_id, device_name_enc, os_version, ip_enc, event_type, created_at FROM login_history WHERE user_id = ? AND created_at >= ? ORDER BY created_at DESC LIMIT ?"
-              ).bind(auth.userId, cutoff, LOGIN_HISTORY_MAX_ROWS).all()
-            )
-          );
+          const results = await store.read("login", auth.userId, page);
+          const customNameMap = await this._historyDeviceNames(tracker, keys, auth.userId,
+            new Set(results.values.map(row => row.device_id)));
           const records = [];
-          for (const r of res?.results || []) {
+          for (const r of results.values) {
             let devName = "Osmium PC";
             let ip = "";
             try {
@@ -2916,36 +3120,24 @@ var OsmiumSignalingHub = class extends DurableObject {
             });
           }
           return okJson(ERR.OK, {
-            records
+            records, next_cursor: results.next, degraded: results.degraded
           });
         } finally {
           this._recordTracker(tracker, false);
         }
       }
       if (pathname === "/api/account/remote-history" && method === "GET") {
-        const auth = this._authorizeAccountOperation(request, cfg, "acct_rhist", clientIp);
-        const cutoff = now - REMOTE_HISTORY_RETENTION_MS;
+        const auth = readAuth;
+        const page = readStoragePage(url.searchParams, STORAGE_PAGE_LIMIT);
+        if (!page) return errJson(400, ERR.INVALID_INPUT);
         const tracker = new D1UsageTracker();
         try {
-          await this._ensureD1Initialized(tracker);
-          const cachedDevs = await this._getCachedUserDevicesRows(tracker, keys, auth.userId, false);
-          const customNameMap =   new Map();
-          for (const d of this._getSeenUserDevices(auth.userId)) {
-            if (d.custom_name) customNameMap.set(d.device_id, d.custom_name);
-          }
-          for (const d of cachedDevs) {
-            if (d.custom_name) customNameMap.set(d.device_id, d.custom_name);
-          }
-          const res = await this._execD1(
-            tracker,
-            async () => tracker.recordResult(
-              await this.env.DB.prepare(
-                "SELECT id, session_id, role, local_device_id, local_device_name_enc, peer_device_id, peer_device_name_enc, peer_user_name_enc, same_account, view_only, started_at, ended_at, duration_sec FROM remote_history WHERE user_id = ? AND started_at >= ? ORDER BY started_at DESC LIMIT ?"
-              ).bind(auth.userId, cutoff, REMOTE_HISTORY_MAX_ROWS).all()
-            )
-          );
+          const results = await store.read("remote", auth.userId, page);
+          const customNameMap = await this._historyDeviceNames(tracker, keys, auth.userId,
+            new Set(results.values.flatMap(row => Number(row.same_account) === 1
+              ? [row.local_device_id, row.peer_device_id] : [row.local_device_id])));
           const records = [];
-          for (const r of res?.results || []) {
+          for (const r of results.values) {
             let localName = "Osmium";
             let peerName = "Osmium";
             let peerUserName = "";
@@ -2985,14 +3177,14 @@ var OsmiumSignalingHub = class extends DurableObject {
             });
           }
           return okJson(ERR.OK, {
-            records
+            records, next_cursor: results.next, degraded: results.degraded
           });
         } finally {
           this._recordTracker(tracker, false);
         }
       }
       if (pathname === "/api/account/quick-launch/apps" && method === "GET") {
-        const auth = this._authorizeAccountOperation(request, cfg, "acct_ql_list", clientIp);
+        const auth = readAuth;
         const tracker = new D1UsageTracker();
         try {
           await this._ensureD1Initialized(tracker);
@@ -3001,16 +3193,9 @@ var OsmiumSignalingHub = class extends DurableObject {
           for (const d of devices) {
             devMap.set(d.device_id, d);
           }
-          const res = await this._execD1(
-            tracker,
-            async () => tracker.recordResult(
-              await this.env.DB.prepare(
-                "SELECT id, device_id, name_enc, exe_path_enc, icon_data_enc, created_at, updated_at FROM quick_launch_apps WHERE user_id = ? ORDER BY created_at ASC LIMIT ?"
-              ).bind(auth.userId, QUICK_LAUNCH_MAX_APPS).all()
-            )
-          );
+          const stored = await store.read("quick", auth.userId, { limit: QUICK_LAUNCH_MAX_APPS, before: null });
           const apps = [];
-          for (const r of res?.results || []) {
+          for (const r of stored.values.reverse()) {
             let appName = "";
             let exePath = "";
             let iconData = null;
@@ -3046,7 +3231,8 @@ var OsmiumSignalingHub = class extends DurableObject {
           }
           return okJson(ERR.OK, {
             apps,
-            max_apps: QUICK_LAUNCH_MAX_APPS
+            max_apps: QUICK_LAUNCH_MAX_APPS,
+            degraded: stored.degraded
           });
         } finally {
           this._recordTracker(tracker, false);
@@ -3100,15 +3286,7 @@ var OsmiumSignalingHub = class extends DurableObject {
             if (!targetDev.allow_quick_launch) {
               return errJson(403, ERR.QUICK_LAUNCH_DISABLED);
             }
-            const countRes = await this._execD1(
-              tracker,
-              async () => tracker.recordResult(
-                await this.env.DB.prepare(
-                  "SELECT COUNT(*) AS cnt FROM quick_launch_apps WHERE user_id = ?"
-                ).bind(auth.userId).first()
-              )
-            );
-            if (Number(countRes?.cnt || 0) >= QUICK_LAUNCH_MAX_APPS) {
+            if (store.total("quick", auth.userId) >= QUICK_LAUNCH_MAX_APPS) {
               return errJson(409, ERR.QUICK_LAUNCH_LIMIT_EXCEEDED);
             }
             const appId = generateToken("ql_", 12);
@@ -3116,14 +3294,10 @@ var OsmiumSignalingHub = class extends DurableObject {
             const nameEnc = await encryptField(keys.dataAesKey, appName, auth.userId);
             const pathEnc = await encryptField(keys.dataAesKey, exePath, auth.userId);
             const iconEnc = iconData ? await encryptField(keys.dataAesKey, iconData, auth.userId) : null;
-            await this._execD1(
-              tracker,
-              async () => tracker.recordResult(
-                await this.env.DB.prepare(
-                  "INSERT INTO quick_launch_apps (id, user_id, device_id, name_enc, exe_path_enc, icon_data_enc, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)"
-                ).bind(appId, auth.userId, targetDevId, nameEnc, pathEnc, iconEnc, tsNow, tsNow).run()
-              )
-            );
+            if (!store.setItem("quick", auth.userId, appId, {
+              id: appId, device_id: targetDevId, name_enc: nameEnc, exe_path_enc: pathEnc,
+              icon_data_enc: iconEnc, created_at: tsNow, updated_at: tsNow
+            }, tsNow)) return errJson(409, ERR.QUICK_LAUNCH_LIMIT_EXCEEDED);
             this._broadcastQuickLaunchSync(auth.userId);
             return okJson(ERR.OK, {
               app: {
@@ -3156,22 +3330,9 @@ var OsmiumSignalingHub = class extends DurableObject {
           return errJson(400, ERR.INVALID_INPUT);
         }
         return await this._withUserWriteLock(auth.userId, async () => {
-          const tracker = new D1UsageTracker();
-          try {
-            await this._ensureD1Initialized(tracker);
-            await this._execD1(
-              tracker,
-              async () => tracker.recordResult(
-                await this.env.DB.prepare(
-                  "DELETE FROM quick_launch_apps WHERE id = ? AND user_id = ?"
-                ).bind(appId, auth.userId).run()
-              )
-            );
-            this._broadcastQuickLaunchSync(auth.userId);
-            return okJson(ERR.OK);
-          } finally {
-            this._recordTracker(tracker, false);
-          }
+          store.deleteItem("quick", auth.userId, appId);
+          this._broadcastQuickLaunchSync(auth.userId);
+          return okJson(ERR.OK);
         });
       }
       if (pathname === "/api/account/blacklist" && method === "GET") {
@@ -3353,9 +3514,35 @@ var OsmiumSignalingHub = class extends DurableObject {
     );
   }
   _deleteActiveSession(sid) {
+    const session = this.activeSessions.get(sid);
     if (this.activeSessions.delete(sid)) {
+      this.restoredSessionIds.delete(sid);
       this.ctx.storage.sql.exec("DELETE FROM active_sessions WHERE session_id = ?", sid);
+      if (session.hostUserId) this._invalidateUserPresenceSnapshot(session.hostUserId);
+      if (session.clientUserId) this._invalidateUserPresenceSnapshot(session.clientUserId);
     }
+  }
+  _expireRestoredSessions(now) {
+    if (!this.restoredSessionsDeadline || now < this.restoredSessionsDeadline) return;
+    this.restoredSessionsDeadline = 0;
+    const affectedUsers = new Set();
+    for (const sid of this.restoredSessionIds) {
+      const session = this.activeSessions.get(sid);
+      const client = this.devices.get(session.clientId);
+      const host = this.devices.get(session.hostId);
+      const clientReturned = client && (!session.clientInstanceId || client.info.instanceId === session.clientInstanceId);
+      const hostReturned = host && (!session.hostInstanceId || host.info.instanceId === session.hostInstanceId);
+      if (clientReturned && hostReturned) continue;
+      this._deleteActiveSession(sid);
+      this._closeRelaySession(sid);
+      if (client) sendJson(client.ws, { type: "session_end", sessionId: sid, fromDeviceId: session.hostId });
+      if (host) sendJson(host.ws, { type: "session_end", sessionId: sid, fromDeviceId: session.clientId });
+      if (session.established === true) this.ctx.waitUntil(this._finalizeRemoteHistory(session, now));
+      if (session.clientUserId) affectedUsers.add(session.clientUserId);
+      if (session.hostUserId) affectedUsers.add(session.hostUserId);
+    }
+    this.restoredSessionIds.clear();
+    for (const uid of affectedUsers) this.ctx.waitUntil(this._broadcastAccountDevicesSync(uid));
   }
   _purgeExpiredCooldowns(now = Date.now()) {
     let removed = false;
@@ -3577,6 +3764,14 @@ var OsmiumSignalingHub = class extends DurableObject {
       }
       return false;
     }
+    if (!this._peerVersionCompatibility(client.info, hostEntry.info).compatible) {
+      this._deletePendingSession(session.sessionId);
+      for (const entry of [client, hostEntry]) {
+        sendJson(entry.ws, { type: "connect_reject", sessionId: session.sessionId,
+          hostDeviceId: session.hostId, code: ERR.VERSION_UNSUPPORTED });
+      }
+      return false;
+    }
     const mergeCandidates = this.policy.direct && !session.relayOnly ? mergeOptimizedBridgeCandidates : () => [];
     const finalClientCandidates = mergeCandidates(session.clientCandidates);
     const finalHostCandidates = mergeCandidates(session.hostCandidates);
@@ -3603,10 +3798,12 @@ var OsmiumSignalingHub = class extends DurableObject {
     this._saveActiveSession({
       sessionId: session.sessionId,
       clientId: session.clientId,
+      clientInstanceId: client.info.instanceId,
       clientUserId: session.clientUserId,
       clientUserName: session.clientUserName,
       clientDeviceName: session.clientDeviceName,
       hostId: session.hostId,
+      hostInstanceId: hostEntry.info.instanceId,
       hostUserId: session.hostUserId,
       hostUserName: session.hostUserName,
       hostAccountUserName: session.hostAccountUserName || "",
@@ -3710,7 +3907,7 @@ var OsmiumSignalingHub = class extends DurableObject {
       if (request.method !== "GET") {
         return errJson(405, ERR.INVALID_INPUT, { Allow: "GET" });
       }
-      return updateManifestResponse(request, url, this.env?.OSMIUM_UPDATE_MANIFEST_JSON);
+      return updateManifestResponse(request, url, this.env?.OSMIUM_UPDATE_MANIFEST_JSON, this.env?.RELEASE_UPDATES);
     }
     if (url.pathname.startsWith("/captcha/") || url.pathname.startsWith("/api/") || url.pathname === "/qr/login") {
       try {
@@ -3756,17 +3953,7 @@ var OsmiumSignalingHub = class extends DurableObject {
           "Retry-After": String(wsOpenRl.retryAfterSec)
         });
       }
-      let unauthForIp = 0;
-      for (const sock of this.ctx.getWebSockets()) {
-        try {
-          const m = sock.deserializeAttachment();
-          if ((!m || !m.deviceId) && (m?.observedIp || "unknown") === wsClientIp) {
-            unauthForIp++;
-          }
-        } catch {
-        }
-      }
-      if (unauthForIp >= 16) {
+      if (this.ctx.pendingRegistrationCount(wsClientIp) >= 16) {
         return errJson(429, ERR.RATE_LIMITED, {
           "Retry-After": "10"
         });
@@ -3852,7 +4039,7 @@ var OsmiumSignalingHub = class extends DurableObject {
       if (!currentEntry || currentEntry.ws !== ws) {
         return;
       }
-      if (!isSupportedClientVersion(typeof currentEntry.info?.clientVersion === "string" ? currentEntry.info.clientVersion : "")) {
+      if (!isSupportedClientVersion(typeof currentEntry.info?.clientVersion === "string" ? currentEntry.info.clientVersion : "", this.env.RELEASE_UPDATES?.limits)) {
         this._sendError(ws, ERR.VERSION_UNSUPPORTED, typeof msg.sessionId === "string" ? msg.sessionId : null);
         this._handleSocketClosed(ws);
         try {
@@ -3897,6 +4084,14 @@ var OsmiumSignalingHub = class extends DurableObject {
               ws.serializeAttachment(entry.info);
             } catch {
             }
+            if (Array.isArray(msg.sessionIds)) {
+              for (const sid of new Set(msg.sessionIds.slice(0, 64))) {
+                if (typeof sid !== "string" || !/^[0-9a-fA-F]{32}$/.test(sid)) continue;
+                const session = this.activeSessions.get(sid) ?? this.pendingSessions.get(sid);
+                if (session?.clientId === deviceId || session?.hostId === deviceId) continue;
+                sendJson(ws, { type: "session_end", sessionId: sid });
+              }
+            }
           } else {
             meta.lastHeartbeatAt = now;
             try {
@@ -3919,7 +4114,7 @@ var OsmiumSignalingHub = class extends DurableObject {
             return;
           }
           const clientVerStr = typeof msg.clientVersion === "string" ? msg.clientVersion.trim() : "";
-          if (!isSupportedClientVersion(clientVerStr)) {
+          if (!isSupportedClientVersion(clientVerStr, this.env.RELEASE_UPDATES?.limits)) {
             this._sendError(ws, ERR.VERSION_UNSUPPORTED);
             try {
               ws.close(4023, "Client version unsupported");
@@ -4079,6 +4274,11 @@ var OsmiumSignalingHub = class extends DurableObject {
             }
           }
           if (existing && existing.ws !== ws) {
+            if (existing.info.instanceId && instanceId && existing.info.instanceId !== instanceId) {
+              const affected = new Set();
+              this._teardownOfflineDeviceSessions(newDeviceId, existing.info.userId, affected);
+              for (const uid of affected) this.ctx.waitUntil(this._broadcastAccountDevicesSync(uid));
+            }
             if (existing.info.userId) {
               this._unindexUserOnlineDevice(existing.info.userId, newDeviceId);
               this._invalidateUserPresenceSnapshot(existing.info.userId);
@@ -4106,12 +4306,13 @@ var OsmiumSignalingHub = class extends DurableObject {
           if (existingOffline) {
             this.offlineDevices.delete(newDeviceId);
             const previous = existingOffline.info;
-            if (previous.relayRecoveryUntil && (previous.relayRecoveryUntil <= regNow ||
+            const differentInstance = previous.instanceId && instanceId && previous.instanceId !== instanceId;
+            if (differentInstance || previous.relayRecoveryUntil && (previous.relayRecoveryUntil <= regNow ||
                 previous.instanceId !== instanceId || !effectiveSecretHmac ||
                 !timingSafeEqualStr(previous.secretHmac, effectiveSecretHmac) ||
                 (authUser && previous.userId !== authUser.id))) {
               const affected = new Set();
-              this._teardownOfflineDeviceSessions(newDeviceId, previous.userId, affected, true);
+              this._teardownOfflineDeviceSessions(newDeviceId, previous.userId, affected, !differentInstance);
               for (const uid of affected) this.ctx.waitUntil(this._broadcastAccountDevicesSync(uid));
             }
             if (existingOffline.ws !== ws) {
@@ -4213,6 +4414,7 @@ var OsmiumSignalingHub = class extends DurableObject {
           const cooldownRemainingMs = this._getControllerCooldownRemainingMs(newDeviceId);
           sendJson(ws, {
             type: "registered",
+            sessionEndAck: true,
             guestControllerEnabled: this.policy.guestControllers && this.policy.direct,
             encryptionRequired: Boolean(this.env.COMMUNITY_RELAY),
             deviceId: newDeviceId,
@@ -4445,6 +4647,12 @@ var OsmiumSignalingHub = class extends DurableObject {
             this._sendError(ws, ERR.REMOTE_DISABLED, msg.sessionId);
             return;
           }
+          const verCheck = this._peerVersionCompatibility(meta, target.info);
+          if (!verCheck.compatible) {
+            sendJson(ws, { type: "connect_reject", sessionId: msg.sessionId, hostDeviceId: targetId,
+              code: ERR.VERSION_UNSUPPORTED, reason: verCheck.reason });
+            return;
+          }
           if (await this._isBlacklisted(tracker, target.info.userId, targetId, authUser.id, deviceId)) {
             sendJson(ws, {
               type: "connect_reject",
@@ -4452,6 +4660,16 @@ var OsmiumSignalingHub = class extends DurableObject {
               hostDeviceId: targetId,
               code: ERR.BLACKLISTED_BY_HOST
             });
+            return;
+          }
+          const rejectReverseSession = () => sendJson(ws, {
+            type: "connect_reject",
+            sessionId: msg.sessionId,
+            hostDeviceId: targetId,
+            code: ERR.REVERSE_SESSION
+          });
+          if (this._hasReverseSession(deviceId, targetId)) {
+            rejectReverseSession();
             return;
           }
           const usage = this.policy.captcha && authUser.id ? await this._getDailyUsage(tracker, authUser.id) : { remoteCount: 0, verifiedBatches: 0 };
@@ -4517,22 +4735,11 @@ var OsmiumSignalingHub = class extends DurableObject {
             }
           } catch {
           }
-          const verCheck = evaluateVersionCompatibility(
-            this.versionConfig,
-            typeof meta.clientVersion === "string" ? meta.clientVersion : "",
-            typeof target.info.clientVersion === "string" ? target.info.clientVersion : ""
-          );
-          if (!verCheck.compatible) {
-            sendJson(ws, {
-              type: "connect_reject",
-              sessionId: msg.sessionId,
-              hostDeviceId: targetId,
-              code: ERR.VERSION_UNSUPPORTED,
-              reason: verCheck.reason || "Incompatible client/host version"
-            });
+          const hostDisplayName = sameOwner ? resolvedHostDevName : target.info.userName ? `${target.info.userName} \xB7 ${resolvedHostDevName}` : resolvedHostDevName;
+          if (this._hasReverseSession(deviceId, targetId)) {
+            rejectReverseSession();
             return;
           }
-          const hostDisplayName = sameOwner ? resolvedHostDevName : target.info.userName ? `${target.info.userName} \xB7 ${resolvedHostDevName}` : resolvedHostDevName;
           this._savePendingSession({
             sessionId: msg.sessionId,
             clientId: deviceId,
@@ -4691,6 +4898,14 @@ var OsmiumSignalingHub = class extends DurableObject {
         case "connect_auth_verified": {
           const session = this.pendingSessions.get(msg.sessionId);
           if (!session || session.hostId !== deviceId) return;
+          const client = this.devices.get(session.clientId);
+          if (!client || !this._peerVersionCompatibility(client.info, meta).compatible) {
+            this._deletePendingSession(msg.sessionId);
+            this._sendError(ws, ERR.VERSION_UNSUPPORTED, msg.sessionId);
+            if (client) sendJson(client.ws, { type: "connect_reject", sessionId: msg.sessionId,
+              hostDeviceId: deviceId, code: ERR.VERSION_UNSUPPORTED });
+            return;
+          }
           session.authVerified = true;
           const mergeCandidates = this.policy.direct && !session.relayOnly ? mergeOptimizedBridgeCandidates : () => [];
           if (Array.isArray(msg.candidates)) {
@@ -4705,7 +4920,6 @@ var OsmiumSignalingHub = class extends DurableObject {
             session.hostTransportCaps = normalizeTransportCaps([...session.hostTransportCaps || [], ...hostAuthCaps]);
           }
           const isWebRtc = Boolean(session.webrtcRequested && session.hostWebRtcSupported);
-          const client = this.devices.get(session.clientId);
           if (client) {
             sendJson(client.ws, {
               type: "connect_auth_verified",
@@ -4725,10 +4939,12 @@ var OsmiumSignalingHub = class extends DurableObject {
             this._saveActiveSession({
               sessionId: session.sessionId,
               clientId: session.clientId,
+              clientInstanceId: client?.info.instanceId,
               clientUserId: session.clientUserId,
               clientUserName: session.clientUserName,
               clientDeviceName: session.clientDeviceName,
               hostId: session.hostId,
+              hostInstanceId: meta.instanceId,
               hostUserId: session.hostUserId,
               hostUserName: session.hostUserName,
               hostAccountUserName: session.hostAccountUserName || "",
@@ -5035,18 +5251,14 @@ var OsmiumSignalingHub = class extends DurableObject {
           }
           const capabilities = negotiateTransportCaps(active.clientTransportCaps, active.hostTransportCaps);
           const deliver = (route, reason) => {
-            const { country, region, city, isp } = route?.node.geo ?? {};
-            const relayNode = route ? {
-              label: community.displayNodeId(route.node.node.id),
-              address: route.node.node.ip,
-              country, region, city, isp
-            } : undefined;
+            const relayNode = route ? community.clientNodeInfo(route.node) : undefined;
             for (const [role, peerId] of [["client", active.clientId], ["host", active.hostId]]) {
               const peer = this.devices.get(peerId);
               if (!peer) continue;
               sendJson(peer.ws, {
                 type: "relay_fallback", sessionId: sid, fromDeviceId: deviceId, channel,
                 routeId: route?.routeId ?? "", unavailable: !route,
+                replacement: Boolean(route?.parent),
                 browserProof: Boolean(route?.node.browserProof),
                 code: reason === "account_limit" ? ERR.RATE_LIMITED : undefined,
                 bitrateKbps: route ? community.videoKbps(route.grant) : undefined,
@@ -5077,13 +5289,44 @@ var OsmiumSignalingHub = class extends DurableObject {
               if (peer) sendJson(peer.ws, { type: "relay_quota", sessionId: sid, channel, routeId, bitrateKbps });
             }
           };
+          const notifyDiagnosis = (routeId, role) => {
+            const peer = this.devices.get(active[`${role}Id`]);
+            if (peer && (peer.info.userId ?? null) === (active[`${role}UserId`] ?? null)) {
+              sendJson(peer.ws, { type: "relay_diagnosis_request", sessionId: sid, channel, routeId });
+            }
+          };
+          const notifyCommit = routeId => {
+            for (const role of ["client", "host"]) {
+              const peer = this.devices.get(active[`${role}Id`]);
+              if (peer && (peer.info.userId ?? null) === (active[`${role}UserId`] ?? null)) {
+                sendJson(peer.ws, { type: "relay_switch_commit", sessionId: sid, channel, routeId });
+              }
+            }
+          };
           community.request({ sid, channel, clientIp: clientPeer.info?.observedIp, hostIp: hostPeer.info?.observedIp,
             user: active.clientUserId, hostUser: active.hostUserId, webController: active.webController === true,
-            deliver, notifyQueue, notifyQuota });
+            measureQuality: active.clientTransportCaps?.includes("community-relay-quality-v1"),
+            canStage: capabilities.includes("community-relay-overlap-v1"),
+            deliver, notifyQueue, notifyQuota, notifyDiagnosis, notifyCommit });
           break;
         }
         case "relay_route_status":
           return await this._handleRelayRouteStatus(msg, deviceId, now);
+        case "relay_path_request":
+        case "relay_path_result": {
+          const peer = this.devices.get(deviceId);
+          const community = this.env.COMMUNITY_RELAY;
+          if (!peer || !community || peer.ws !== ws ||
+              !this._limitSignaling("ws_relay_status", deviceId, now).ok) break;
+          if (msg.type === "relay_path_request") {
+            const probe = community.startPathProbe(deviceId, peer.info.observedIp, isWebWsSession);
+            if (probe) sendJson(ws, probe);
+          } else {
+            community.reportPathProbe(deviceId, msg.probeId, msg.results, peer.info.observedIp,
+              peer.info.userId || deviceId);
+          }
+          break;
+        }
         case "relay_auth_verify":
           return await this._handleRelayAuthVerification(ws, msg, deviceId, now);
         case "webrtc_offer": {
@@ -5273,6 +5516,10 @@ var OsmiumSignalingHub = class extends DurableObject {
             sendInviteReject(ERR.FORBIDDEN, "UNSUPPORTED_TARGET_PLATFORM");
             return;
           }
+          if (!this._peerVersionCompatibility(target.info, meta).compatible) {
+            sendInviteReject(ERR.VERSION_UNSUPPORTED, "VERSION_INCOMPATIBLE");
+            return;
+          }
           let hostDeviceName = meta.deviceName || sanitizeDeviceText(msg.hostDeviceName, "Osmium PC", 64);
           try {
             const nameCfg = getConfig(this.env);
@@ -5301,6 +5548,7 @@ var OsmiumSignalingHub = class extends DurableObject {
           if (!inviteId || !/^\d{6,12}$/.test(hostId) || !meta.userId) return;
           const host = this.devices.get(hostId);
           if (!host || !host.info?.userId || host.info.userId !== meta.userId) return;
+          if (!this._peerVersionCompatibility(meta, host.info).compatible) return;
           const safeSpec = sanitizeExtendedDisplaySpec(msg.displaySpec);
           sendJson(host.ws, {
             type: "extended_display_invite_reply",
@@ -5328,6 +5576,8 @@ var OsmiumSignalingHub = class extends DurableObject {
             active.established = true;
             active.startedAt = Date.now();
             this._saveActiveSession(active);
+            const historyStart = this._recordRemoteHistoryStart(active).catch(() => {});
+            this.sessionHistoryStarts.set(active, historyStart);
             const estPayload = {
               type: "session_established",
               sessionId: active.sessionId,
@@ -5345,10 +5595,7 @@ var OsmiumSignalingHub = class extends DurableObject {
               } catch {
               }
             }
-            try {
-              await this._recordRemoteHistoryStart(tracker, active);
-            } catch {
-            }
+            await historyStart;
             if (active.hostUserId) await this._broadcastAccountDevicesSync(active.hostUserId);
             if (active.clientUserId && active.clientUserId !== active.hostUserId) {
               await this._broadcastAccountDevicesSync(active.clientUserId);
@@ -5368,13 +5615,14 @@ var OsmiumSignalingHub = class extends DurableObject {
         }
         case "session_end": {
           const sid = typeof msg.sessionId === "string" ? msg.sessionId.trim() : "";
-          if (!deviceId || !sid) return;
+          if (!deviceId || !/^[0-9a-fA-F]{32}$/.test(sid)) return;
           const isFailedAttempt = msg.failed === true;
           const active = this.activeSessions.get(sid) || null;
           const pending = this.pendingSessions.get(sid) || null;
           const isActiveParticipant = Boolean(active && (deviceId === active.clientId || deviceId === active.hostId));
           const isPendingParticipant = Boolean(pending && (deviceId === pending.clientId || deviceId === pending.hostId));
           if (!isActiveParticipant && !isPendingParticipant) {
+            if (msg.ack === true) sendJson(ws, { type: "session_end_ack", sessionId: sid });
             return;
           }
           let controllerId = null;
@@ -5393,6 +5641,7 @@ var OsmiumSignalingHub = class extends DurableObject {
           }
           if (isPendingParticipant) {
             this._deletePendingSession(sid);
+            if (!isActiveParticipant) this._closeRelaySession(sid);
           }
           let appliedCooldownMs = 0;
           if (controllerId && !isFailedAttempt && active?.extendedDisplay !== true) {
@@ -5412,6 +5661,7 @@ var OsmiumSignalingHub = class extends DurableObject {
               } : {}
             });
           }
+          if (msg.ack === true) sendJson(ws, { type: "session_end_ack", sessionId: sid });
           if (hostUserId) await this._broadcastAccountDevicesSync(hostUserId);
           if (clientUserId && clientUserId !== hostUserId) await this._broadcastAccountDevicesSync(clientUserId);
           break;
@@ -5546,6 +5796,10 @@ var OsmiumSignalingHub = class extends DurableObject {
           }
           if (!target.info.userId || target.info.userId !== meta.userId) {
             sendFail(ERR.FORBIDDEN);
+            return;
+          }
+          if (!this._peerVersionCompatibility(meta, target.info).compatible) {
+            sendFail(ERR.VERSION_UNSUPPORTED);
             return;
           }
           if (isMobileOsVersion(target.info.osVersion) || isWebOsVersion(target.info.osVersion)) {
@@ -5726,6 +5980,10 @@ var OsmiumSignalingHub = class extends DurableObject {
             sendStartFail(ERR.FORBIDDEN);
             return;
           }
+          if (!this._peerVersionCompatibility(meta, target.info).compatible) {
+            sendStartFail(ERR.VERSION_UNSUPPORTED);
+            return;
+          }
           if (isMobileOsVersion(target.info.osVersion) || isWebOsVersion(target.info.osVersion)) {
             sendStartFail(ERR.QUICK_LAUNCH_UNSUPPORTED);
             return;
@@ -5736,6 +5994,11 @@ var OsmiumSignalingHub = class extends DurableObject {
           }
           if (!target.info.allowRemote) {
             sendStartFail(ERR.REMOTE_DISABLED);
+            return;
+          }
+          this._purgeExpiredPendingSessions();
+          if (this._hasReverseSession(deviceId, targetId)) {
+            sendStartFail(ERR.REVERSE_SESSION);
             return;
           }
           if (this._findActiveHostSession(targetId)) {
@@ -5906,6 +6169,11 @@ var OsmiumSignalingHub = class extends DurableObject {
               hostDeviceId: sess.hostId,
               code: ERR.DEVICE_OFFLINE
             });
+          }
+        } else if (sess.clientId === deviceId && sess.hostId !== deviceId) {
+          const hostPeer = this.devices.get(sess.hostId);
+          if (hostPeer) {
+            sendJson(hostPeer.ws, { type: "session_end", sessionId: sid, fromDeviceId: deviceId });
           }
         }
       }
@@ -6093,8 +6361,16 @@ var OsmiumSignalingHub = class extends DurableObject {
     this.nextOnlineHeartbeatCheckAt = nextCheckAt;
     return timedOutEntries;
   }
-  async _syncHeartbeatAlarm(now = Date.now()) {
-    let earliestDeadline = Infinity;
+  _syncHeartbeatAlarm() {
+    if (this.heartbeatAlarmSync) return this.heartbeatAlarmSync;
+    this.heartbeatAlarmSync = new Promise(resolve => setTimeout(resolve, 25)).then(() => {
+      this.heartbeatAlarmSync = null;
+      return this._updateHeartbeatAlarm(Date.now());
+    });
+    return this.heartbeatAlarmSync;
+  }
+  async _updateHeartbeatAlarm(now) {
+    let earliestDeadline = this.restoredSessionsDeadline || Infinity;
     for (const entry of this.devices.values()) {
       const lastHb = this._getSocketLastHeartbeatAt(entry.ws, entry.info);
       if (lastHb > Number(entry.info.lastHeartbeatAt || 0)) {
@@ -6112,13 +6388,11 @@ var OsmiumSignalingHub = class extends DurableObject {
       if (deadline < earliestDeadline) earliestDeadline = deadline;
     }
     try {
-      for (const sock of this.ctx.getWebSockets()) {
+      for (const sock of this.ctx.pendingRegistrationSockets()) {
         const m = sock.deserializeAttachment();
-        if (!m || !m.deviceId) {
-          const connAt = Number(m?.connectedAt || now);
-          const deadline = connAt + 3e4;
-          if (deadline < earliestDeadline) earliestDeadline = deadline;
-        }
+        const connAt = Number(m?.connectedAt || now);
+        const deadline = connAt + 3e4;
+        if (deadline < earliestDeadline) earliestDeadline = deadline;
       }
     } catch {
     }
@@ -6144,20 +6418,12 @@ var OsmiumSignalingHub = class extends DurableObject {
     this._purgeExpiredPendingSessions(now);
     this._purgeExpiredDoSessions(now);
     try {
-      for (const sock of this.ctx.getWebSockets()) {
-        let m = null;
-        try {
-          m = sock.deserializeAttachment();
-        } catch {
-          m = null;
-        }
-        if (!m || !m.deviceId) {
-          const connAt = Number(m?.connectedAt || 0);
-          if (connAt > 0 && now - connAt > 3e4) {
-            try {
-              sock.close(4001, "Registration timeout");
-            } catch {
-            }
+      for (const sock of this.ctx.pendingRegistrationSockets()) {
+        const connAt = Number(sock.deserializeAttachment()?.connectedAt || 0);
+        if (connAt > 0 && now - connAt > 3e4) {
+          try {
+            sock.close(4001, "Registration timeout");
+          } catch {
           }
         }
       }
@@ -6166,6 +6432,7 @@ var OsmiumSignalingHub = class extends DurableObject {
     const broadcasts = this._pruneTimedOutDevices(now, {
       awaitBroadcast: true
     });
+    this._expireRestoredSessions(now);
     if (broadcasts.length > 0) {
       await Promise.allSettled(broadcasts);
     }
@@ -6251,14 +6518,14 @@ var worker_default = {
       if (request.method !== "GET") {
         return errJson(405, ERR.INVALID_INPUT, { Allow: "GET" });
       }
-      return updateManifestResponse(request, url, env.OSMIUM_UPDATE_MANIFEST_JSON);
+      return updateManifestResponse(request, url, env.OSMIUM_UPDATE_MANIFEST_JSON, env.RELEASE_UPDATES);
     }
     if (url.pathname === "/api/announcements/active") {
       if (request.method !== "GET") {
         return errJson(405, ERR.INVALID_INPUT, { Allow: "GET" });
       }
       const reqClientVer = (request.headers.get("X-Client-Version") || "").trim();
-      if (!isSupportedClientVersion(reqClientVer)) {
+      if (!isSupportedClientVersion(reqClientVer, env.RELEASE_UPDATES?.limits)) {
         return errJson(426, ERR.VERSION_UNSUPPORTED);
       }
       const list = env.ANNOUNCEMENTS ? env.ANNOUNCEMENTS.listActive() : [];
@@ -6372,6 +6639,8 @@ const { helpers, methods } = createCoreSecurity({
 });
 const {
   DEFAULT_DAILY_CAPTCHA_STEP,
+  base32Encode,
+  buildOtpAuthUri,
   decryptField,
   encryptField,
   generateRandomToken,
@@ -6385,15 +6654,21 @@ const {
   provisionAppAccount,
   randomBytes,
   registrationEnabled,
+  sendCommunityOfflineNotice,
   sendCommunityVerification,
+  sendLayoutShareEmail,
+  sendReleaseEmail,
   timingSafeEqualStr,
   validateAuthBody,
-  verifyGeetestV4
+  validateEmail,
+  verifyGeetestV4,
+  verifyTotpCode
 } = helpers;
 Object.defineProperties(OsmiumSignalingHub.prototype, Object.fromEntries(
   Object.entries(methods).map(([name, value]) => [name, { value, configurable: true, writable: true }])
 ));
-export { registrationEnabled, provisionAppAccount, sendCommunityVerification, verifyGeetestV4 };
+export { registrationEnabled, provisionAppAccount, sendCommunityOfflineNotice, sendCommunityVerification,
+  verifyGeetestV4, sendReleaseEmail, sendLayoutShareEmail, base32Encode, buildOtpAuthUri, verifyTotpCode };
 
 export {
   OsmiumSignalingHub,

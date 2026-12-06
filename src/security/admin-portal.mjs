@@ -76,6 +76,11 @@ export function openAdminPortal(relay, env, styles, { clock = Date.now, log = co
     try { rmdirSync(configDirectory); } catch {}
     throw error;
   }
+  function removeConfigKey() {
+    try { unlinkSync(configKeyFile); } catch {}
+    try { rmdirSync(configDirectory); } catch {}
+  }
+  process.once("exit", removeConfigKey);
   let bootstrapHash = hash(displayed);
   const deadline = clock() + lifetimeMs;
   let processHash = null;
@@ -250,7 +255,8 @@ export function openAdminPortal(relay, env, styles, { clock = Date.now, log = co
   server.once("close", () => {
     displayed = null;
     configHash = null;
-    try { unlinkSync(configKeyFile); rmdirSync(configDirectory); } catch {}
+    process.off("exit", removeConfigKey);
+    removeConfigKey();
     bootstrapHash = processHash = session = null;
   });
   return { server, host, port };

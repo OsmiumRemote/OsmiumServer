@@ -1,5 +1,5 @@
 export const accountSessionsMax = 10;
-export const accountBpsMax = 20_000_000;
+export const accountBpsMax = 50_000_000;
 export const relayLeaseMs = 12_000;
 
 const floorBps = { video: 900_000, audio: 250_000 };
@@ -12,6 +12,7 @@ const webAudioBps = Math.floor(1_000_000 / 1.02);
 export class RelayAccountLimits {
   accounts = new Map();
   grants = new Map();
+  nodeGrants = new Map();
   webReservations = new Map();
 
   canOpen(accounts, sid) {
@@ -32,16 +33,16 @@ export class RelayAccountLimits {
     }
   }
 
-  budget(route, capacity) {
+  budget(route, capacity, releasableBps = 0) {
     const floor = Math.min(floorBps[route.channel], capacity * (route.channel === "video" ? .75 : .25));
     const webLimit = route.webController ? Math.min(
       route.channel === "audio" ? webAudioBps : webSessionBps - webAudioBps,
-      webSessionBps - (this.webReservations.get(route.sid) ?? 0)
+      webSessionBps - (this.webReservations.get(route.sid) ?? 0) + releasableBps
     ) : Infinity;
     const budget = Math.min(webLimit, targetBps[route.channel], capacity * (route.channel === "video" ? .75 : .25),
       ...route.accounts.map(id => {
         const { sessions, reserved } = this.accounts.get(id);
-        const remaining = leasableBps - reserved;
+        const remaining = leasableBps - reserved + releasableBps;
         const futureAudioSessions = accountSessionsMax - Number(route.channel === "audio");
         const future = (accountSessionsMax - sessions.size) * floorBps.video + futureAudioSessions * floorBps.audio;
         return Math.min(remaining, Math.max(floor, remaining - future));
@@ -58,7 +59,14 @@ export class RelayAccountLimits {
     }
     this.grants.set(id, grant);
     state.quotaGrants.add(grant);
+    let grants = this.nodeGrants.get(state.node.id);
+    if (!grants) this.nodeGrants.set(state.node.id, grants = new Set());
+    grants.add(grant);
     return grant;
+  }
+
+  grantsForNode(id) {
+    return this.nodeGrants.get(id) ?? [];
   }
 
   retire(grant) {
@@ -68,6 +76,9 @@ export class RelayAccountLimits {
   release(grant) {
     if (!grant || !this.grants.delete(grant.id)) return;
     grant.state.quotaGrants.delete(grant);
+    const grants = this.nodeGrants.get(grant.state.node.id);
+    grants.delete(grant);
+    if (!grants.size) this.nodeGrants.delete(grant.state.node.id);
     for (const account of grant.route.accounts) this.accounts.get(account).reserved -= grant.hardBps;
     if (grant.route.webController) {
       const remaining = this.webReservations.get(grant.route.sid) - grant.hardBps;
@@ -75,6 +86,7 @@ export class RelayAccountLimits {
       else this.webReservations.delete(grant.route.sid);
     }
     this.hold(grant.route.accounts, grant.route.sid, -1);
+    grant.onReleased?.();
   }
 
   collect(now) {

@@ -7,15 +7,20 @@ const make = (tag, text, className) => {
 };
 const number = new Intl.NumberFormat("zh-CN");
 const time = new Intl.DateTimeFormat("zh-CN", { dateStyle: "short", timeStyle: "medium", timeZone: "Asia/Shanghai" });
-const health = { offline: "离线", available: "可用", unavailable: "不可用", paused: "临时下线" };
+const connectionLabel = { online: "在线", offline: "离线", connecting: "接入中", pending: "待接入" };
+const routeLabel = node => ({ available: "可分配", paused: "临时下线", degraded: "暂缓分配",
+  probing: "恢复观察中", unavailable: "暂不可分配", offline: "未分配" })[node.health] ?? "—";
+const forwardingLabel = node => ({ traffic: "转发中", idle: "有用户，当前无流量", empty: "暂无用户" })[node.forwarding] ?? "—";
+const relayRevisionLabel = node => node.relayRevision == null ? "未上报" : String(node.relayRevision);
 const tiers = { entry: "基础", standard: "标准", high: "高带宽" };
 const auditKinds = { online: "节点上线", offline: "节点离线", login: "账户登录", logout: "退出登录",
   login_failed: "登录失败", account_registered: "账户注册", account_created_by_admin: "账户创建", node_created: "创建节点",
-  node_removed: "移除节点", node_expired: "节点超时未上线自动移除", credential_rotated: "轮换接入密码",
-  bandwidth_limit_changed: "调整带宽上限", node_paused: "临时下线", node_resumed: "恢复分配" };
+  node_removed: "移除节点", node_expired: "节点超时未上线自动移除", node_offline_expired: "节点离线三天后自动移除", credential_rotated: "轮换接入密码",
+  bandwidth_limit_changed: "调整带宽上限", node_settings_changed: "编辑节点设置",
+  node_paused: "临时下线", node_resumed: "恢复分配" };
 const page = document.body.dataset.page;
 const pendingPause = new Set();
-let config = {}, selectedNode, currentCredential, loaded, geetestScript, verifyingHuman = false, refreshing = false;
+let config = {}, selectedNode, currentCredential, updatedNodeConfig, loaded, geetestScript, verifyingHuman = false, refreshing = false;
 let codeCooldownTimer, codeCooldownUntil = 0;
 const widgets = new Map();
 const displayError = err => /^错误码 CP-\d{3}$/.test(err?.message) ? err.message : "错误码 CP-000";
@@ -63,25 +68,39 @@ function table(target, headers, rows) {
   target.replaceChildren(el);
 }
 
-function drawOverview(stats) {
-  const t = stats.totals;
-  const metrics = [
-    ["在线中转用户", number.format(t.activeUsers)], ["可用 / 不可用", `${t.available} / ${t.unavailable}`],
-    ["实时入口", size(t.inBps, "bit/s")], ["实时出口", size(t.outBps, "bit/s")],
-    ["今日中转流量", size(t.ingress + t.egress, "B")],
-    ["今日节点通道成功 / 失败", `${number.format(t.succeeded)} / ${number.format(t.failed)}`,
-      `未分配到节点 ${number.format(t.unassigned)}`]
-  ];
-  get("totals").replaceChildren(...metrics.map(([name, value, detail]) => {
+function drawMetrics(target, metrics) {
+  target.replaceChildren(...metrics.map(([name, value, detail]) => {
     const cell = make("div");
     cell.append(make("dt", name), make("dd", value));
     if (detail) cell.append(make("dd", detail, "metric-detail"));
     return cell;
   }));
-  table(get("public-nodes"), ["节点", "地区", "运营商", "等级", "状态", "用户", "入口", "出口"], stats.publicNodes.map(n =>
-    [n.label, n.region, n.isp, tiers[n.tier] ?? "—",
-      make("span", n.available ? health.available : health.unavailable, n.available ? "mark online" : "mark"),
-      n.activeUsers, size(n.inBps, "bit/s"), size(n.outBps, "bit/s")]));
+}
+
+function drawOverview(stats) {
+  const t = stats.totals;
+  const stages = t.attemptFailures;
+  const failures = stages ? [
+    `准备 ${number.format(stages.prepare)}`,
+    `接入 ${number.format(stages.connect)}`,
+    `已连接后中断 ${number.format(stages.interrupted)}`
+  ] : [];
+  const earlier = stages ? t.failed - stages.prepare - stages.connect - stages.interrupted : 0;
+  if (earlier > 0) failures.push(`未分类 ${number.format(earlier)}`);
+  failures.push(`未分配 ${number.format(t.unassigned)}`);
+  drawMetrics(get("totals"), [
+    ["在线中转用户", number.format(t.activeUsers)],
+    ["心跳在线节点", `${number.format(t.online)} / ${number.format(t.available + t.unavailable)}`,
+      `${number.format(t.available)} 个可分配新连接`],
+    ["实时入口", size(t.inBps, "bit/s")], ["实时出口", size(t.outBps, "bit/s")],
+    ["今日中转流量", size(t.ingress + t.egress, "B")],
+    ["今日节点通道成功 / 失败", `${number.format(t.succeeded)} / ${number.format(t.failed)}`,
+      failures.join(" / ")]
+  ]);
+  table(get("public-nodes"), ["节点名称", "地区", "运营商", "等级", "运行版本", "心跳", "新连接分配", "转发状态", "用户", "入口", "出口"],
+    stats.publicNodes.map(n => [make("span", n.name ?? n.label, "global-node-name"), n.region, n.isp, tiers[n.tier] ?? "—", relayRevisionLabel(n),
+      make("span", connectionLabel[n.connection], n.connection === "online" ? "mark online" : "mark"),
+      routeLabel(n), forwardingLabel(n), n.activeUsers, size(n.inBps, "bit/s"), size(n.outBps, "bit/s")]));
 }
 
 function drawConnections(stats) {
@@ -96,13 +115,14 @@ const percent = value => Number.isFinite(value) ? `${number.format(value)}%` : "
 function drawNodes(nodes) {
   const nodeList = nodes.map(n => {
     const card = make("article", undefined, "node"), action = make("button", "移除", "danger");
-    card.append(make("h3", n.name), make("p", n.tier ? `${health[n.health]} · ${tiers[n.tier]}` : health[n.health],
-      n.available ? "good" : "muted"),
+    const status = [connectionLabel[n.connection], routeLabel(n), tiers[n.tier]].filter(Boolean).join(" / ");
+    card.append(make("h3", n.name), make("p", status, n.connection === "online" ? "good" : "muted"),
       make("p", `${n.hostname ?? n.ip}${n.ddns ? "（DDNS）" : ""} · 管理 ${n.managementPort} · 用户 ${n.userPort}`),
       make("p", `实时用户 ${n.activeUsers} · 今日用户 ${n.dailyUsers} · 本月用户 ${n.monthlyUsers}`),
       make("p", `入口 ${size(n.inBps, "bit/s")} · 出口 ${size(n.outBps, "bit/s")}`),
       make("p", `CPU ${percent(n.cpuPercent)} · 内存 ${percent(n.memoryPercent)}`),
       make("p", `今日通道成功 ${number.format(n.today.succeeded)} · 失败 ${number.format(n.today.failed)} · 流量 ${size(n.today.ingress + n.today.egress, "B")}`),
+      make("p", "运行版本 " + relayRevisionLabel(n)),
       make("p", n.pingMs === null ? n.id : `${n.id} · 主服务 RTT ${n.pingMs} ms`));
     if (n.speed.length) {
       const samples = make("ul");
@@ -117,16 +137,24 @@ function drawNodes(nodes) {
       message(get("remove-form"), "");
       get("remove").showModal();
     });
-    const limit = make("button", "设置带宽");
-    limit.type = "button";
-    limit.onclick = () => {
+    const edit = make("button", "编辑");
+    edit.type = "button";
+    edit.onclick = () => {
       selectedNode = n.id;
-      const form = get("bandwidth-form");
+      const form = get("edit-node-form");
+      form.hidden = false;
+      updatedNodeConfig = undefined;
+      get("updated-node-config").hidden = true;
+      get("copy-node-settings").textContent = "复制接入设置";
+      form.elements.name.value = n.name;
+      form.elements.ip.value = n.hostname ?? n.ip;
+      form.elements.ddns.checked = n.ddns;
+      form.elements.managementPort.value = n.managementPort;
+      form.elements.userPort.value = n.userPort;
       form.elements.uploadLimitMbps.value = n.uploadLimitMbps;
       form.elements.downloadLimitMbps.value = n.downloadLimitMbps;
-      get("bandwidth-node").textContent = n.name;
       message(form, "");
-      get("bandwidth-editor").showModal();
+      get("node-editor").showModal();
     };
     const pause = make("button", "临时下线", "pause-switch");
     pause.type = "button";
@@ -139,7 +167,7 @@ function drawNodes(nodes) {
       card.append(make("p", `尚未上线 · 若未上线将于 ${time.format(n.unconnectedExpiresAt)} 自动删除`, "muted"));
     }
     const actions = make("div", undefined, "actions");
-    actions.append(pause, limit, action);
+    actions.append(pause, edit, action);
     card.append(actions);
     return card;
   });
@@ -168,11 +196,14 @@ async function update() {
   if (refreshing) return;
   refreshing = true;
   try {
+    let observedAt = Date.now();
     if (page === "activity") {
       const { records } = await api("audit");
       table(get("audit"), ["时间（北京时间）", "操作", "节点"], records.map(r => [time.format(r.at), auditKinds[r.kind] ?? "其他操作", r.node ?? "—"]));
     } else {
       const stats = await api("stats");
+      observedAt = stats.at;
+      if (page === "observations") await drawObservations(stats);
       if (page === "overview") drawOverview(stats);
       if (page === "connections") drawConnections(stats);
       if (page === "nodes") drawNodes(stats.nodes);
@@ -181,9 +212,13 @@ async function update() {
         refreshNodeMap(stats.nodes, stats.mapGroups);
       }
     }
-    get("updated").textContent = `更新于 ${time.format(Date.now())}`;
+    const updated = get("updated");
+    updated.dataset.at = String(observedAt);
+    updated.textContent = `更新于 ${time.format(observedAt)}`;
   } catch (err) {
-    get("updated").textContent = displayError(err);
+    const updated = get("updated");
+    const last = Number(updated.dataset.at);
+    updated.textContent = last ? `${displayError(err)} / 上次更新 ${time.format(last)}` : displayError(err);
   } finally { refreshing = false; }
 }
 
@@ -322,6 +357,13 @@ function submit(id, operation) {
   });
 }
 
+function nodeFormSettings(form) {
+  const fields = form.elements;
+  return { name: fields.name.value, ip: fields.ip.value, ddns: fields.ddns.checked,
+    managementPort: fields.managementPort.valueAsNumber, userPort: fields.userPort.valueAsNumber,
+    uploadLimitMbps: fields.uploadLimitMbps.valueAsNumber, downloadLimitMbps: fields.downloadLimitMbps.valueAsNumber };
+}
+
 get("logout").onclick = async () => {
   try { await api("logout", {}); location.replace("/"); }
   catch (err) { get("updated").textContent = displayError(err); }
@@ -357,11 +399,10 @@ function bindNodeForms() {
     }
   };
   submit("create-form", async (data, form) => {
+    const settings = nodeFormSettings(form);
     try {
       const proof = await resolveNodeCaptcha("create-captcha");
-      currentCredential = await api("nodes", { ...data, ddns: form.elements.ddns.checked,
-        managementPort: Number(data.managementPort), userPort: Number(data.userPort),
-        uploadLimitMbps: Number(data.uploadLimitMbps), downloadLimitMbps: Number(data.downloadLimitMbps), captcha: proof });
+      currentCredential = await api("nodes", { ...settings, code: data.code, captcha: proof });
       get("credential-id").value = currentCredential.id;
       get("credential-secret").value = currentCredential.password;
       form.reset();
@@ -383,13 +424,29 @@ function bindNodeForms() {
       button.textContent = "已复制";
     } catch { button.textContent = "错误码 CP-000"; }
   };
-  submit("bandwidth-form", async (data, form) => {
-    await api("nodes/bandwidth", { id: selectedNode,
-      uploadLimitMbps: form.elements.uploadLimitMbps.valueAsNumber,
-      downloadLimitMbps: form.elements.downloadLimitMbps.valueAsNumber });
-    get("bandwidth-editor").close();
+  submit("edit-node-form", async (_, form) => {
+    const id = selectedNode;
+    const result = await api("nodes/edit", { id, ...nodeFormSettings(form) });
+    const dialog = get("node-editor");
+    if (dialog.open && selectedNode === id) {
+      if (result.endpointChanged) {
+        updatedNodeConfig = result.configuration;
+        form.hidden = true;
+        get("updated-node-config").hidden = false;
+      } else {
+        dialog.close();
+      }
+    }
     void update();
   });
+  get("copy-node-settings").onclick = async event => {
+    const button = event.currentTarget;
+    if (!updatedNodeConfig) return;
+    try {
+      await navigator.clipboard.writeText(JSON.stringify(updatedNodeConfig, null, 2));
+      button.textContent = "已复制";
+    } catch { button.textContent = "错误码 CP-000"; }
+  };
   submit("remove-form", async (data, form) => {
     await api("nodes/remove", { id: selectedNode, password: data.password });
     form.reset();
@@ -401,6 +458,14 @@ const legacyPath = { "#nodes": "/workspace/nodes", "#node-map": "/workspace/map"
   "#connections": "/workspace/connections", "#activity": "/workspace/activity" }[location.hash];
 if (page === "overview" && legacyPath) location.replace(legacyPath);
 if (page === "nodes") bindNodeForms();
+if (page === "observations") get("observation-node").addEventListener("change", () => {
+  get("observation-detail").hidden = true;
+  get("observation-version").hidden = true;
+  const status = get("observation-status");
+  status.textContent = "加载中…";
+  status.hidden = false;
+  void update();
+});
 window.addEventListener("pageshow", event => { if (event.persisted) location.reload(); });
 api("workspace").then(data => {
   config = data;

@@ -1,3 +1,4 @@
+import { relayNodeHistory } from "./relay-observation.mjs";
 import { createReadStream, statSync, readFileSync } from "node:fs";
 import http from "node:http";
 import https from "node:https";
@@ -30,7 +31,7 @@ loginAssets.set("/logo.png", ["image/png", portalStyles.logo]);
 const pageTemplate = readFileSync(new URL("./contributor/workspace.html", import.meta.url), "utf8");
 const workspacePages = new Map([
   ["/workspace", "overview"], ["/workspace/nodes", "nodes"], ["/workspace/map", "map"],
-  ["/workspace/connections", "connections"], ["/workspace/activity", "activity"]
+  ["/workspace/connections", "connections"], ["/workspace/observations", "observations"], ["/workspace/activity", "activity"]
 ].map(([path, page]) => [
   path,
   pageTemplate.replace(/<!-- page:(\S+) -->([\s\S]*?)<!-- \/page -->/g, (_, name, markup) => name === page ? markup : "")
@@ -39,6 +40,7 @@ const workspacePages = new Map([
 ]));
 const workspaceAssets = assets([
   ["/workspace.js", js, "./contributor/portal.js"],
+  ["/observations.js", js, "./contributor/observations.js"],
   ["/node-map.js", js, "./contributor/node-map.js"],
   ["/map/china.json", "application/json", "./contributor/map/china.json"],
   ["/map/world.json", "application/json", "./contributor/map/world.json"],
@@ -102,6 +104,11 @@ export function openContributorPortal(relay, env, extractIp, { verifyCaptcha = v
       }
       if (path === "/api/workspace") return send(200, access.dashboardConfig(account));
       if (path === "/api/stats") return send(200, relay.snapshot(account.id));
+      const observation = /^\/api\/observations\/([a-f0-9-]{36})$/.exec(path);
+      if (observation) {
+        const history = relayNodeHistory(relay, account.id, observation[1]);
+        return history ? send(200, history) : fail(404);
+      }
       if (path === "/api/audit") {
         const records = db.prepare("SELECT at,kind,node FROM contributor_audit WHERE owner=? ORDER BY seq DESC LIMIT 1000").all(account.id);
         return send(200, { records });
@@ -119,6 +126,10 @@ export function openContributorPortal(relay, env, extractIp, { verifyCaptcha = v
           }
           send(201, node);
           return true;
+        }
+        if (operation === "edit") {
+          const { status, endpointChanged, configuration } = await relay.edit(id, value);
+          return status === 200 ? send(200, { ok: true, endpointChanged, configuration }) : fail(status);
         }
         if (operation === "bandwidth" || operation === "pause") {
           const status = operation === "bandwidth"

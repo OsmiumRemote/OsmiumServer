@@ -1,49 +1,53 @@
-import { BlockList, isIP } from "node:net";
+import { timingSafeEqual } from "node:crypto";
+import { isIP } from "node:net";
 
-function firstValidIp(raw, ipv4) {
+function validIp(raw, ipv4) {
   if (typeof raw !== "string") return "";
   const candidate = ipv4(raw.trim());
   return isIP(candidate) ? candidate : "";
 }
 
 export function createProxyTrust(env, ipv4) {
-  const trusted = new Set((env.RELAY_TRUSTED_PROXIES || "").split(",").map(ip => ipv4(ip.trim())).filter(Boolean));
-  const trustsForwarding = String(env.TRUST_PROXY || "true").trim().toLowerCase() === "true";
+  const useHelper = String(env.OSMIUM_CDN_ORIGIN_AUTH ?? "false").trim().toLowerCase() === "true";
+  const helper = useHelper ? (env.OSMIUM_CDN_ORIGIN_HELPER ?? "") : "";
+  if (useHelper && (!/^[!-~]{16,256}$/.test(helper) || helper.includes(","))) {
+    throw new Error("Invalid OSMIUM_CDN_ORIGIN_HELPER");
+  }
+  const expected = Buffer.from(helper, "ascii");
+  const localForwarding = String(env.TRUST_PROXY || "true").trim().toLowerCase() === "true";
   const peerIp = req => ipv4(req.socket.remoteAddress);
-  const cdn = new BlockList();
-  for (const proxy of (env.OSMIUM_API_CDN_PROXIES || "").split(",").map(value => value.trim()).filter(Boolean)) {
-    const [rawIp, prefix, trailing] = proxy.split("/");
-    const ip = ipv4(rawIp);
-    const family = isIP(ip);
-    if (!family || trailing !== undefined || (prefix !== undefined && !/^[1-9]\d*$/.test(prefix))) {
-      throw new Error("Invalid OSMIUM_API_CDN_PROXIES entry");
-    }
-    const type = family === 4 ? "ipv4" : "ipv6";
-    if (prefix === undefined) cdn.addAddress(ip, type);
-    else cdn.addSubnet(ip, Number(prefix), type);
+
+  function isRelayCdnIngress(req) {
+    const supplied = req.headers["x-helper"];
+    if (!expected.length || typeof supplied !== "string" || supplied.length !== expected.length ||
+        !/^[!-~]+$/.test(supplied)) return false;
+    return timingSafeEqual(expected, Buffer.from(supplied, "ascii"));
   }
-  function verifiedIp(req) {
+
+  function localProxyIp(req) {
     const source = peerIp(req);
-    if (!trustsForwarding || !trusted.has(source)) return source;
-    return firstValidIp(req.headers["x-real-ip"], ipv4) || source;
+    if (!localForwarding || (source !== "127.0.0.1" && source !== "::1")) return "";
+    return validIp(req.headers["x-osmium-peer-ip"], ipv4);
   }
+
+  function verifiedIp(req) {
+    if (isRelayCdnIngress(req)) {
+      const client = validIp(req.headers["x-real-ip"], ipv4) || validIp(req.headers["x-forwarded-for"], ipv4);
+      if (client) return client;
+    }
+    return localProxyIp(req) || peerIp(req);
+  }
+
+  function forwardsRequest(req) {
+    return isRelayCdnIngress(req) || Boolean(localProxyIp(req));
+  }
+
   return {
     verifiedIp,
-    verifiedApiIp(req) {
-      const source = peerIp(req);
-      const family = isIP(source);
-      if (!trustsForwarding || !family || !cdn.check(source, family === 4 ? "ipv4" : "ipv6")) return verifiedIp(req);
-      const header = req.headers["x-real-ip"];
-      const forwarded = typeof header === "string" ? ipv4(header.trim()) : "";
-      return isIP(forwarded) ? forwarded : source;
-    },
-    forwardsRequest(req) {
-      return trustsForwarding && trusted.has(peerIp(req));
-    },
+    forwardsRequest,
+    isRelayCdnIngress,
     secureRelayTraffic(req) {
-      if (!trustsForwarding || !trusted.has(peerIp(req))) return Boolean(req.socket.encrypted);
-      return !!firstValidIp(req.headers["x-real-ip"], ipv4) &&
-        (Boolean(req.socket.encrypted) || req.headers["x-forwarded-proto"] === "https");
+      return Boolean(req.socket.encrypted) || (forwardsRequest(req) && req.headers["x-forwarded-proto"] === "https");
     }
   };
 }

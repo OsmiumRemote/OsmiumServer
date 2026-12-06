@@ -450,17 +450,19 @@ ${isWebMode ? '<input type="hidden" name="mode" value="web">' : ""}
 <script nonce="${nonce}">
 (function(){
   if(typeof initGeetest4!=='function')return;
+  let submitted=false;
   initGeetest4({captchaId:${safeCaptchaId},product:'float',language:'zho'},function(captcha){
-    captcha.appendTo('#gt-box');
     captcha.onSuccess(function(){
       var r=captcha.getValidate();
-      if(!r||!r.lot_number||!r.captcha_output||!r.pass_token||!r.gen_time)return;
+      if(submitted||!r||!r.lot_number||!r.captcha_output||!r.pass_token||!r.gen_time)return;
+      submitted=true;
       document.getElementById('f-lot').value=r.lot_number;
       document.getElementById('f-out').value=r.captcha_output;
       document.getElementById('f-pass').value=r.pass_token;
       document.getElementById('f-time').value=r.gen_time;
       document.getElementById('gt-form').submit();
     });
+    captcha.appendTo('#gt-box');
   });
 })();
 <\/script>
@@ -1395,6 +1397,18 @@ ${isAndroidHint ? `<script nonce="${nonce}">
   }
 
   var OTP_EMAIL_TEMPLATES = {
+    release_login: {
+      subjectTag: "版本发布登录验证码",
+      headline: "版本发布登录验证",
+      description: () => "请在版本发布控制台输入下方验证码。如非本人操作，请忽略此邮件。",
+      plainText: (otp, ttl) => `你的版本发布登录验证码为${otp}，${ttl}分钟内有效。`
+    },
+    release_approval: {
+      subjectTag: "版本发布待审批",
+      headline: "有变更等待审批",
+      description: () => "协作者提交了一项变更。请登录版本发布控制台查看详情并决定是否批准。",
+      plainText: (_otp, _ttl, url) => `请登录版本发布控制台审批待处理变更。\n${url}`
+    },
     register: {
       subjectTag: "\u6CE8\u518C\u90AE\u7BB1\u9A8C\u8BC1\u7801",
       headline: "\u6CE8\u518C\u90AE\u7BB1\u9A8C\u8BC1",
@@ -1472,7 +1486,8 @@ ${isAndroidHint ? `<script nonce="${nonce}">
     purpose,
     email,
     otp,
-    ttlMinutes = 10
+    ttlMinutes = 10,
+    actionUrl = ""
   }) {
     const brand = appName && String(appName).trim() ? String(appName).trim() : "Osmium";
     const normalizedPurpose = purpose === "reset_password" ? "reset" : purpose === "lock_account" ? "lock" : purpose === "unlock_account" ? "unlock" : purpose;
@@ -1485,7 +1500,7 @@ ${isAndroidHint ? `<script nonce="${nonce}">
     const safeTtl = Math.max(1, Math.trunc(ttlMinutes));
     const year = (  new Date()).getUTCFullYear();
     const subject = `[${brand}] ${tpl.subjectTag}`;
-    const body = tpl.plainText(otp, safeTtl);
+    const body = tpl.plainText(otp, safeTtl, actionUrl);
     const html = `<!doctype html>
 <html lang="zh-CN">
 <head>
@@ -1512,12 +1527,12 @@ ${isAndroidHint ? `<script nonce="${nonce}">
             </div>
             <div style="border-top:1px solid #dadce0;font-size:0;line-height:0;margin:0 0 24px 0;">&nbsp;</div>
             <p style="margin:0 0 26px 0;font-size:14px;line-height:22px;color:#202124;text-align:center;">${safeDesc}</p>
-            <div style="margin:0 0 22px 0;text-align:center;">
+            ${actionUrl ? `<div style="margin:0 0 22px 0;text-align:center;"><a href="${escapeHtmlAttr(actionUrl)}" style="display:inline-block;background-color:#0b57d0;color:#fff;padding:12px 30px;border-radius:24px;text-decoration:none;">查看待审批变更</a></div>` : `<div style="margin:0 0 22px 0;text-align:center;">
               <span style="display:inline-block;background-color:#0b57d0;color:#ffffff;font-size:22px;font-weight:600;line-height:28px;letter-spacing:6px;padding:12px 32px;border-radius:24px;font-family:'Google Sans',Roboto,'Segoe UI',Arial,monospace;">${safeOtp}</span>
             </div>
             <div style="margin:0;font-size:12px;line-height:18px;color:#5f6368;">
               \u8BE5\u9A8C\u8BC1\u7801\u5C06\u5728 <span style="color:#1a73e8;font-weight:500;">${safeTtl} \u5206\u949F</span>\u540E\u5931\u6548\uFF0C\u8BF7\u52FF\u6CC4\u9732\u7ED9\u4ED6\u4EBA\u3002
-            </div>
+            </div>`}
           </td>
         </tr>
       </table>
@@ -1968,6 +1983,41 @@ ${isAndroidHint ? `<script nonce="${nonce}">
     });
   }
 
+  async function sendCommunityOfflineNotice(env, to, name, offlineSince) {
+    const { smtp } = getConfig(env);
+    const time = new Intl.DateTimeFormat("zh-CN", {
+      timeZone: "Asia/Shanghai", dateStyle: "long", timeStyle: "medium"
+    }).format(offlineSince);
+    await sendViaConfiguredSmtp(env, smtp, {
+      to,
+      subject: "Osmium 社区中继节点掉线提醒",
+      body: "你的中继节点" + name + "于 " + time + "（北京时间）离线。请在贡献平台查看节点状态。"
+    });
+  }
+
+  async function sendReleaseEmail(env, to, { code = "", url = "" }) {
+    const { smtp } = getConfig(env);
+    const message = buildOtpEmailMessage({
+      appName: "Osmium版本发布",
+      purpose: url ? "release_approval" : "release_login",
+      email: to,
+      otp: code,
+      actionUrl: url
+    });
+    await sendViaConfiguredSmtp(env, smtp, { to, ...message });
+  }
+
+  async function sendLayoutShareEmail(env, uid, encodedAddress) {
+    const cfg = getConfig(env);
+    const keys = await getKeyRing(cfg.appSecret);
+    const to = validateEmail(await decryptField(keys.dataAesKey, encodedAddress, uid));
+    await sendViaConfiguredSmtp(env, cfg.smtp, {
+      to,
+      subject: "Osmium键位模板分享",
+      body: "有人向你分享了一个Osmium键位模板。请打开Osmium，进入键位模板的收件箱确认接收。"
+    });
+  }
+
   async function sendViaConfiguredSmtp(env, smtp, message) {
     if (!env.SMTP_UPSTREAM_ROUTER) return sendEmailSmtp(smtp, message);
     if (!await env.SMTP_UPSTREAM_ROUTER(smtp.fromName, message, sendEmailSmtp)) {
@@ -2024,6 +2074,24 @@ ${isAndroidHint ? `<script nonce="${nonce}">
       requireUnlocked: false,
       countDailyOp: false
     },
+    acct_touch_layouts: {
+      rateMax: 120,
+      rateWindowMs: 5 * 6e4,
+      requireUnlocked: true,
+      countDailyOp: false
+    },
+    acct_layout_exchange: {
+      rateMax: 120,
+      rateWindowMs: 60_000,
+      requireUnlocked: true,
+      countDailyOp: false
+    },
+    acct_shell_credentials: {
+      rateMax: 60,
+      rateWindowMs: 15 * 6e4,
+      requireUnlocked: true,
+      countDailyOp: false
+    },
     acct_ql_list: {
       rateMax: 120,
       rateWindowMs: 15 * 6e4,
@@ -2065,6 +2133,7 @@ ${isAndroidHint ? `<script nonce="${nonce}">
     ws_trickle: ["ws_trickle", 200, 6e4],
     ws_relay_fb: ["ws_relay_fb", 30, 6e4],
     ws_relay_status: ["ws_relay_status", 60, 6e4],
+    ws_relay_quality: ["ws_relay_quality", 360, 6e4],
     ws_relay_auth: ["ws_relay_auth", 60, 6e4],
     ws_rtc: ["ws_rtc", 180, 6e4],
     ws_rtc_candidates: ["ws_rtc", 300, 6e4],
@@ -2169,10 +2238,15 @@ ${isAndroidHint ? `<script nonce="${nonce}">
       const active = this.activeSessions.get(msg.sessionId);
       const role = active?.clientId === deviceId ? "client" : active?.hostId === deviceId ? "host" : null;
       if (!role || (active[`${role}UserId`] || null) !== (this.devices.get(deviceId)?.info.userId || null) ||
-          typeof msg.routeId !== "string" || !["video", "audio"].includes(msg.channel) ||
-          !["ready", "failed"].includes(msg.status)) return;
-      const rate = this._limitSignaling("ws_relay_status", deviceId, now);
-      if (rate.ok) this.env.COMMUNITY_RELAY?.report(msg.sessionId, msg.channel, msg.routeId, role, msg.status);
+          typeof msg.routeId !== "string" || msg.routeId.length !== 36 || !["video", "audio"].includes(msg.channel) ||
+          !["ready", "failed", "prepared", "quality", "diagnosis"].includes(msg.status)) return;
+      const quality = msg.status === "quality";
+      if (quality && (role !== "client" || msg.channel !== "video" ||
+          !Number.isFinite(msg.loss) || msg.loss < 0 || msg.loss > 100)) return;
+      if (msg.status === "diagnosis" && !["relay_unreachable", "media_timeout", "transport_closed", "unknown"].includes(msg.reason)) return;
+      const rate = this._limitSignaling(quality ? "ws_relay_quality" : "ws_relay_status", deviceId, now);
+      if (rate.ok) this.env.COMMUNITY_RELAY?.report(msg.sessionId, msg.channel, msg.routeId, role, msg.status,
+        quality ? msg.loss : msg.reason);
     },
 
     async _handleRelayAuthVerification(ws, msg, deviceId, now) {
@@ -3077,6 +3151,24 @@ ${isAndroidHint ? `<script nonce="${nonce}">
         ticketExpires,
         ""
       );
+      this.challengeOutcomeWaiters?.get(challengeId)?.();
+    },
+
+    async _waitForChallengeOutcome(challengeId, signal) {
+      const waiters = this.challengeOutcomeWaiters ??= new Map();
+      if (waiters.size >= 512 || waiters.has(challengeId) || signal.aborted) return false;
+      await new Promise(resolve => {
+        const done = () => {
+          clearTimeout(timer);
+          signal.removeEventListener("abort", done);
+          waiters.delete(challengeId);
+          resolve();
+        };
+        const timer = setTimeout(done, 12_000);
+        waiters.set(challengeId, done);
+        signal.addEventListener("abort", done, { once: true });
+      });
+      return !signal.aborted;
     },
 
     _consumeResultTicket(ticket, now = Date.now()) {
@@ -3192,21 +3284,6 @@ ${isAndroidHint ? `<script nonce="${nonce}">
           ).bind(userRow.id, nowSec).run()
         )
       );
-      const existingDevices = await this._execD1(
-        tracker,
-        async () => tracker.recordResult(
-          await this.env.DB.prepare("SELECT device_id FROM user_devices WHERE user_id = ?").bind(userRow.id).all()
-        )
-      );
-      const devRows = existingDevices?.results || [];
-      const alreadyBound = devRows.some((r) => r.device_id === normDevId);
-      if (!alreadyBound && devRows.length >= MAX_USER_DEVICES) {
-        return {
-          ok: false,
-          status: 403,
-          code: ERR.DEVICE_LIMIT_EXCEEDED
-        };
-      }
       const stokenTtlMs = effectiveScope === "web" ? cfg.ttl.webStokenMs : cfg.ttl.stokenMs;
       const ltokenTtlMs = effectiveScope === "web" ? cfg.ttl.webLtokenMs : cfg.ttl.ltokenMs;
       const stokenPrefix = effectiveScope === "web" ? "wst_" : "st_";
@@ -3215,13 +3292,15 @@ ${isAndroidHint ? `<script nonce="${nonce}">
       const stokenExpiresAt = nowSec + Math.floor(stokenTtlMs / 1e3);
       const devNameEnc = await encryptField(keys.dataAesKey, effectiveDeviceName, userRow.id);
       const ipEnc = await encryptField(keys.dataAesKey, String(ip || "unknown").slice(0, 64), userRow.id);
-      await this._execD1(
+      const bound = await this._execD1(
         tracker,
         async () => tracker.recordBatch(
           await this.env.DB.batch([
             this.env.DB.prepare(
               `INSERT INTO user_devices (user_id, device_id, device_name_enc, os_version, last_ip_enc, stoken_hmac, stoken_expires_at, token_scope, created_at, last_active_at)
-                         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                         SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+                         WHERE EXISTS(SELECT 1 FROM user_devices WHERE user_id=? AND device_id=?)
+                            OR (SELECT count(*) FROM user_devices WHERE user_id=?) < ?
                          ON CONFLICT(user_id, device_id) DO UPDATE SET
                            device_name_enc = excluded.device_name_enc,
                            os_version = excluded.os_version,
@@ -3230,12 +3309,14 @@ ${isAndroidHint ? `<script nonce="${nonce}">
                            stoken_expires_at = excluded.stoken_expires_at,
                            token_scope = excluded.token_scope,
                            last_active_at = excluded.last_active_at`
-            ).bind(userRow.id, normDevId, devNameEnc, effectiveOsVersion, ipEnc, stokenHmac, stokenExpiresAt, effectiveScope, nowMs, nowMs),
+            ).bind(userRow.id, normDevId, devNameEnc, effectiveOsVersion, ipEnc, stokenHmac, stokenExpiresAt,
+              effectiveScope, nowMs, nowMs, userRow.id, normDevId, userRow.id, MAX_USER_DEVICES),
             this.env.DB.prepare("UPDATE users SET last_accessed_at = ? WHERE id = ?").bind(nowMs, userRow.id)
           ])
         )
       );
-      await this._recordLoginHistory(tracker, keys, userRow.id, normDevId, effectiveDeviceName, effectiveOsVersion, ip, eventType);
+      if (!bound[0]?.meta?.changes) return { ok: false, status: 403, code: ERR.DEVICE_LIMIT_EXCEEDED };
+      await this._recordLoginHistory(keys, userRow.id, normDevId, effectiveDeviceName, effectiveOsVersion, ip, eventType);
       const hasEmail = userRow.has_email === void 0 || userRow.has_email === null ? Boolean(userRow.email_enc) : Boolean(userRow.has_email);
       const hasPassword = userRow.has_password === void 0 || userRow.has_password === null ? true : Boolean(userRow.has_password);
       const hasRecoveryEmail = Boolean(userRow.has_recovery_email && userRow.recovery_email_enc && userRow.recovery_email_hmac);
@@ -3448,6 +3529,23 @@ ${isAndroidHint ? `<script nonce="${nonce}">
     },
 
     async _executePostCaptchaAction(tracker, cfg, keys, action, payload) {
+      if (action === "layout_exchange_submit") {
+        const now = Date.now();
+        if (!this.env.LAYOUT_EXCHANGE || !this._hasActiveLtokenSession(payload.userId, payload.deviceId, now, payload.scope)) {
+          throw new AppError(401, ERR.ACCOUNT_AUTH_REQUIRED);
+        }
+        if (this._getUserLockState(payload.userId).locked) throw new AppError(423, ERR.ACCOUNT_LOCKED);
+        this.env.LAYOUT_EXCHANGE.allowSubmission(payload, now);
+        return { status: 200, body: { ok: true, code: ERR.OK }, storeTicket: false };
+      }
+      if (action === "account_storage_read") {
+        const now = Date.now();
+        if (!this._hasActiveLtokenSession(payload.userId, payload.deviceId, now, payload.scope)) {
+          throw new AppError(401, ERR.ACCOUNT_AUTH_REQUIRED);
+        }
+        this.env.ACCOUNT_STORAGE.allowReads(payload.userId, payload.deviceId, now);
+        return { status: 200, body: { ok: true, code: ERR.OK }, storeTicket: false };
+      }
       if (action === "register_confirm") {
         if (!this.policy.registration || this.policy.verifyEmail) throw new AppError(403, ERR.FORBIDDEN);
         if (this.env.REGISTRATION_QUOTA?.exhausted) throw new AppError(429, ERR.REGISTRATION_DAILY_LIMIT);
@@ -4623,7 +4721,7 @@ ${isAndroidHint ? `<script nonce="${nonce}">
         pathname === "/api/auth/oauth/wechat/callback";
       if (!isPublicBrowserRoute) {
         const reqClientVer = (request.headers.get("X-Client-Version") || "").trim();
-        if (!isSupportedClientVersion(reqClientVer)) {
+        if (!isSupportedClientVersion(reqClientVer, this.env.RELEASE_UPDATES?.limits)) {
           return errJson(426, ERR.VERSION_UNSUPPORTED);
         }
       }
@@ -4699,9 +4797,9 @@ ${isAndroidHint ? `<script nonce="${nonce}">
               challengeId
             });
           }
-          const redirectTarget = `${url.origin}/api/auth/result?ticket=${encodeURIComponent(ticket)}`;
+          const redirectTarget = `/api/auth/result?ticket=${encodeURIComponent(ticket)}`;
           return new Response(null, {
-            status: 302,
+            status: 303,
             headers: {
               Location: redirectTarget,
               "Cache-Control": "no-store, no-cache, must-revalidate, private",
@@ -4742,7 +4840,12 @@ ${isAndroidHint ? `<script nonce="${nonce}">
         const secret = request.headers.get("X-Challenge-Secret") || "";
         if (!secret) return errJson(403, ERR.FORBIDDEN);
         const secretHash = await hmacHex(keys.authPepperKey, secret);
-        const pollRes = this._pollChallengeStatus(challengeId, secretHash, now);
+        let pollRes = this._pollChallengeStatus(challengeId, secretHash, now);
+        if (pollRes.ok && pollRes.state !== "completed" && url.searchParams.get("wait") === "1") {
+          if (await this._waitForChallengeOutcome(challengeId, request.signal)) {
+            pollRes = this._pollChallengeStatus(challengeId, secretHash, Date.now());
+          }
+        }
         if (!pollRes.ok) return errJson(pollRes.status, pollRes.code);
         if (pollRes.state === "completed") {
           return new Response(pollRes.bodyJson, {
@@ -8433,5 +8536,5 @@ ${isAndroidHint ? `<script nonce="${nonce}">
       };
     }
   };
-  return { helpers: { DEFAULT_DAILY_CAPTCHA_STEP, decryptField, encryptField, generateRandomToken, generateToken, getConfig, getKeyRing, hmacHex, maskEmailForDisplay, maskIpForDisplay, normalizeDeviceSecret, provisionAppAccount, randomBytes, registrationEnabled, sendCommunityVerification, timingSafeEqualStr, validateAuthBody, verifyGeetestV4 }, methods };
+  return { helpers: { DEFAULT_DAILY_CAPTCHA_STEP, base32Encode, buildOtpAuthUri, decryptField, encryptField, generateRandomToken, generateToken, getConfig, getKeyRing, hmacHex, maskEmailForDisplay, maskIpForDisplay, normalizeDeviceSecret, provisionAppAccount, randomBytes, registrationEnabled, sendCommunityOfflineNotice, sendCommunityVerification, sendLayoutShareEmail, sendReleaseEmail, timingSafeEqualStr, validateAuthBody, validateEmail, verifyGeetestV4, verifyTotpCode }, methods };
 }

@@ -5,20 +5,6 @@
 .header-actions, .actions { display: flex; flex-wrap: wrap; align-items: center; gap: 9px; }
 .header-actions > span { overflow-wrap: anywhere; color: var(--muted); }
 .shell { display: grid; grid-template-columns: 212px minmax(0, 1fr); min-height: calc(100dvh - 48px); }
-.sidebar {
-  position: sticky; top: 0; align-self: start; padding: 12px;
-  display: flex; flex-direction: column; align-items: stretch; gap: 4px;
-}
-.sidebar a {
-  position: relative; display: flex; align-items: center; gap: 10px; min-height: 37px;
-  padding: 7px 12px; color: inherit; border-radius: 5px; text-decoration: none;
-}
-.sidebar a:hover { background: var(--pressed); }
-.sidebar a:is([aria-current="location"], [aria-current="page"]) { background: var(--selection); font-weight: 600; }
-.sidebar a:is([aria-current="location"], [aria-current="page"])::before {
-  content: ""; position: absolute; left: 0; width: 3px; height: 17px; border-radius: 2px; background: var(--accent);
-}
-.sidebar svg { width: 16px; height: 16px; flex: none; }
 .workspace {
   min-width: 0; padding: clamp(20px, 3vw, 37px); border: 1px solid var(--border);
   border-right: 0; border-bottom: 0; border-radius: 9px 0 0; background: var(--frame);
@@ -48,9 +34,6 @@ dialog .close { float: right; }
 dialog .close button { padding: 0 9px; }
 @media (max-width: 760px) {
   .shell { grid-template-columns: 1fr; }
-  .sidebar { position: static; flex-direction: row; flex-wrap: wrap; padding: 4px 12px 10px; }
-  .sidebar a { padding: 6px 10px; }
-  .sidebar a:is([aria-current="location"], [aria-current="page"])::before { left: 10px; right: 10px; bottom: 1px; width: auto; height: 2px; }
   .workspace { border-radius: 0; }
   .titlebar { padding-inline: 12px; }
 }

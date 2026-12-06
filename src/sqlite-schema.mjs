@@ -2,6 +2,8 @@
 
 
 
+import { TOUCH_LAYOUT_LIMIT, TOUCH_LAYOUTS_MAX_BYTES } from "./touch-layouts.mjs";
+
 export const SQLITE_SCHEMA_STATEMENTS = [
     `CREATE TABLE IF NOT EXISTS users (
         id TEXT PRIMARY KEY,
@@ -106,6 +108,23 @@ export const SQLITE_SCHEMA_STATEMENTS = [
         FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
     )`,
 
+    `CREATE TABLE IF NOT EXISTS shell_credentials (
+        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        device_id TEXT NOT NULL,
+        envelope BLOB NOT NULL CHECK(length(envelope) BETWEEN 46 AND 16384),
+        PRIMARY KEY (user_id, device_id)
+    ) WITHOUT ROWID`,
+
+    `CREATE TABLE IF NOT EXISTS account_touch_layouts (
+        user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+        revision INTEGER NOT NULL CHECK(revision > 0),
+        presets_json TEXT NOT NULL CHECK(
+            length(CAST(presets_json AS BLOB)) <= ${TOUCH_LAYOUTS_MAX_BYTES}
+            AND json_valid(presets_json) AND json_type(presets_json) = 'array'
+            AND json_array_length(presets_json) <= ${TOUCH_LAYOUT_LIMIT}
+        )
+    ) WITHOUT ROWID`,
+
     `CREATE TABLE IF NOT EXISTS quick_launch_apps (
         id TEXT PRIMARY KEY,
         user_id TEXT NOT NULL,
@@ -194,6 +213,7 @@ export const SQLITE_SCHEMA_STATEMENTS = [
     "CREATE INDEX IF NOT EXISTS idx_user_devices_user ON user_devices(user_id)",
     "CREATE INDEX IF NOT EXISTS idx_user_devices_device ON user_devices(device_id)",
     "CREATE INDEX IF NOT EXISTS idx_user_devices_stoken ON user_devices(stoken_hmac)",
+    "CREATE INDEX IF NOT EXISTS idx_user_devices_expiry ON user_devices(user_id,stoken_expires_at)",
     "CREATE INDEX IF NOT EXISTS idx_login_history_user_time ON login_history(user_id, created_at DESC)",
     "CREATE INDEX IF NOT EXISTS idx_remote_history_user_time ON remote_history(user_id, started_at DESC)",
     "CREATE INDEX IF NOT EXISTS idx_remote_history_session ON remote_history(session_id)",

@@ -8,7 +8,7 @@ import { openSqliteDatabase, SqliteD1Adapter } from "./db-sqlite.mjs";
 import { initSqliteSchema } from "./sqlite-schema.mjs";
 import { createRedisClient, HybridStateStore } from "./hybrid-state-store.mjs";
 import { NodeDurableObjectCtx } from "./cf-compat.mjs";
-import workerDefault, { OsmiumSignalingHub } from "./core.mjs";
+import workerDefault, { OsmiumSignalingHub, sendCommunityOfflineNotice, sendLayoutShareEmail } from "./core.mjs";
 import { CommunityRelay, ipv4 } from "./community-relay.mjs";
 import { openContributorPortal, portalStyles } from "./contributor.mjs";
 import { createProxyTrust } from "./security/proxy-trust.mjs";
@@ -17,6 +17,13 @@ import { createRuntimeSettings } from "./runtime-settings.mjs";
 import { createSmtpUpstreamRouter, readSmtpUpstreams } from "./smtp-upstreams.mjs";
 import { monitorRegistrationQuota } from "./registration-quota.mjs";
 import { createAnnouncementStore } from "./announcements.mjs";
+import { openAccountStorage } from "./account-storage.mjs";
+import { startAccountBackups } from "./account-storage-backup.mjs";
+import { MainStorageLink } from "./storage-link.mjs";
+import { isReleasePath, openReleasePortal } from "./release/portal.mjs";
+import { isWindowsUpdateRequest } from "./release/windows-updates.mjs";
+import { openLayoutExchange, submissionBodyLimit } from "./layout-exchange/store.mjs";
+import { openLayoutReview } from "./layout-exchange/review.mjs";
 
 const HOST = (process.env.HOST || "127.0.0.1").trim();
 const PORT = Number.parseInt(process.env.PORT || "8787", 10) || 8787;
@@ -34,7 +41,7 @@ function sanitizeHostHeader(raw) {
     return candidate;
 }
 
-function buildWebRequest(req, bodyBuffer = null) {
+function buildWebRequest(req, bodyBuffer = null, signal = undefined) {
     const rawUrl = typeof req.url === "string" && req.url.length > 0 ? req.url : "/";
     if (rawUrl.length > 4096 || !rawUrl.startsWith("/") || rawUrl.startsWith("//") || /[\r\n\0]/.test(rawUrl)) {
         throw Object.assign(new Error("Invalid request target"), { statusCode: 400 });
@@ -53,8 +60,9 @@ function buildWebRequest(req, bodyBuffer = null) {
     for (const [k, v] of Object.entries(req.headers)) {
         if (v === undefined) continue;
         const lower = k.toLowerCase();
+        if (["x-helper", "x-osmium-peer-ip", "x-real-ip", "x-forwarded-for", "cf-connecting-ip"].includes(lower)) continue;
         if (lower === "x-osmium-geo-country" || lower === "x-osmium-geo-region" || lower === "x-osmium-geo-city") continue;
-        if (!proxied && (lower === "cf-connecting-ip" || lower === "x-real-ip" || lower === "cf-ipcountry" || lower === "x-geo-region" || lower === "x-geo-city")) {
+        if (!proxied && (lower === "cf-ipcountry" || lower === "x-geo-region" || lower === "x-geo-city")) {
             continue;
         }
         if (Array.isArray(v)) {
@@ -63,10 +71,10 @@ function buildWebRequest(req, bodyBuffer = null) {
             headers.set(k, v);
         }
     }
-    headers.set("CF-Connecting-IP", proxyTrust.verifiedApiIp(req));
+    headers.set("CF-Connecting-IP", extractVerifiedIp(req));
 
     const method = (req.method || "GET").toUpperCase();
-    const init = { method, headers };
+    const init = { method, headers, signal };
     if (bodyBuffer !== null && method !== "GET" && method !== "HEAD") {
         init.body = bodyBuffer;
     }
@@ -86,8 +94,13 @@ function buildWebRequest(req, bodyBuffer = null) {
     return webReq;
 }
 
-function readNodeRequestBody(req, maxBytes = 2 * 1024 * 1024) {
+function readNodeRequestBody(req, maxBytes = 2 * 1024 * 1024, respondOnLimit = false) {
     return new Promise((resolve, reject) => {
+        function tooLarge() {
+            reject(Object.assign(new Error("Payload too large"), { statusCode: 413 }));
+            if (respondOnLimit) req.pause();
+            else req.destroy();
+        }
         const method = (req.method || "GET").toUpperCase();
         if (method === "GET" || method === "HEAD") {
             resolve(null);
@@ -101,8 +114,7 @@ function readNodeRequestBody(req, maxBytes = 2 * 1024 * 1024) {
                 return;
             }
             if (declared > maxBytes) {
-                reject(Object.assign(new Error("Payload too large"), { statusCode: 413 }));
-                req.destroy();
+                tooLarge();
                 return;
             }
         }
@@ -114,8 +126,7 @@ function readNodeRequestBody(req, maxBytes = 2 * 1024 * 1024) {
             total += chunk.length;
             if (total > maxBytes) {
                 settled = true;
-                reject(Object.assign(new Error("Payload too large"), { statusCode: 413 }));
-                req.destroy();
+                tooLarge();
                 return;
             }
             chunks.push(chunk);
@@ -172,6 +183,11 @@ async function bootstrap() {
     
     const { db, dbPath, driver } = await openSqliteDatabase(process.env);
     initSqliteSchema(db);
+    const storageLink = process.env.ACCOUNT_STORAGE_LINK_ENABLED === "true"
+        ? new MainStorageLink(WebSocketServer, process.env.ACCOUNT_STORAGE_KEY?.trim(), db)
+        : null;
+    const accountStorage = openAccountStorage(db, process.env, storageLink);
+    const accountBackups = startAccountBackups(accountStorage, dbPath, process.env);
     const dbAdapter = new SqliteD1Adapter(db, dbPath, driver);
     dbAdapter._schemaReady = true;
     const communityRelay = await CommunityRelay.open(db, process.env);
@@ -199,6 +215,7 @@ async function bootstrap() {
     const env = {
         ...process.env,
         DB: dbAdapter,
+        ACCOUNT_STORAGE: accountStorage,
         ANNOUNCEMENTS: announcements,
         BROADCAST_ANNOUNCEMENTS: () => hub?.broadcastActiveAnnouncements?.() ?? 0,
         SMTP_UPSTREAM_ROUTER: createSmtpUpstreamRouter(db, readSmtpUpstreams(process.env.SMTP_UPSTREAMS_JSON)),
@@ -207,9 +224,55 @@ async function bootstrap() {
         REDIS: redisClient,
         SIGNALING_HUB: null
     };
+    const layoutExchange = appSecret.length >= 32
+        ? openLayoutExchange(db, accountStorage, appSecret, (uid, address) => sendLayoutShareEmail(env, uid, address))
+        : null;
+    env.LAYOUT_EXCHANGE = layoutExchange;
     env.RUNTIME_SETTINGS = createRuntimeSettings(env, { changed: (previous, next) => hub?.applyLivePolicy(previous, next) });
+    const releaseOrigin = env.OSMIUM_RELEASE_ORIGIN || PUBLIC_ORIGIN;
+    const releasePort = env.OSMIUM_RELEASE_PORT ? Number(env.OSMIUM_RELEASE_PORT) : null;
+    const cdnIngress = req => req.headers["x-forwarded-proto"] === "https" && proxyTrust.isRelayCdnIngress(req);
+    const release = env.OSMIUM_RELEASE_ENABLED === "true" ? openReleasePortal(db, env, {
+        origin: releaseOrigin,
+        secure: req => proxyTrust.secureRelayTraffic(req) &&
+            (env.OSMIUM_RELEASE_CDN_AUTH_REQUIRED !== "true" || req.socket.encrypted || proxyTrust.isRelayCdnIngress(req)),
+        peerIp: extractVerifiedIp,
+        host: req => (proxyTrust.forwardsRequest(req) && sanitizeHostHeader(req.headers["x-forwarded-host"])) || sanitizeHostHeader(req.headers.host)
+    }) : null;
+    communityRelay.sendOfflineNotice = (address, name, offlineSince) =>
+        sendCommunityOfflineNotice(env, address, name, offlineSince);
     const admin = openAdminPortal(communityRelay, env, portalStyles);
     if (admin.port === PORT || admin.port === 49382) throw new Error("Admin portal requires a separate port");
+    const reviewPort = Number(env.OSMIUM_LAYOUT_REVIEW_PORT || 49386);
+    const reviewNeedsCdn = env.OSMIUM_LAYOUT_REVIEW_CDN_AUTH_REQUIRED === "true";
+    const validPortalPort = port => Number.isInteger(port) && port >= 1024 && port <= 65535 &&
+        ![PORT, admin.port, 49382].includes(port);
+    if (release && releasePort !== null && !validPortalPort(releasePort)) throw new Error("Invalid release portal port");
+    if (env.OSMIUM_LAYOUT_REVIEW_ORIGIN && (!layoutExchange || !validPortalPort(reviewPort) || reviewPort === releasePort)) {
+        throw new Error("Invalid layout review configuration");
+    }
+    const releaseNeedsCdn = env.OSMIUM_RELEASE_CDN_AUTH_REQUIRED === "true";
+    if ((env.OSMIUM_LAYOUT_REVIEW_ORIGIN && reviewNeedsCdn || release && releasePort && releaseNeedsCdn) &&
+        env.OSMIUM_CDN_ORIGIN_AUTH !== "true") throw new Error("CDN origin authentication is required");
+    const review = env.OSMIUM_LAYOUT_REVIEW_ORIGIN ? openLayoutReview(db, env, layoutExchange, {
+        secure: reviewNeedsCdn ? cdnIngress : undefined,
+        peerIp: reviewNeedsCdn ? extractVerifiedIp : undefined
+    }) : null;
+    const releaseHost = release && new URL(releaseOrigin).host;
+    const releaseServer = release && releasePort !== null ? http.createServer({
+        requestTimeout: 30_000, headersTimeout: 10_000, maxHeaderSize: 16_384
+    }, (req, res) => {
+        if (req.headers.host?.toLowerCase() !== releaseHost ||
+            !(releaseNeedsCdn ? cdnIngress(req) : proxyTrust.secureRelayTraffic(req))) {
+            res.writeHead(403, { "Cache-Control": "no-store", "Content-Type": "application/json; charset=utf-8" });
+            return res.end(JSON.stringify({ ok: false, code: "RP-403" }));
+        }
+        if (req.url === "/" && (req.method === "GET" || req.method === "HEAD")) {
+            res.writeHead(303, { Location: "/release/", "Cache-Control": "no-store" });
+            return res.end();
+        }
+        return release.handle(req, res);
+    }) : null;
     const contributor = openContributorPortal(communityRelay, env, extractVerifiedIp);
     hub = new OsmiumSignalingHub(doCtx, env);
     doCtx.attachHub(hub);
@@ -241,23 +304,41 @@ async function bootstrap() {
     if (Boolean(MAIN_TLS_CERT) !== Boolean(MAIN_TLS_KEY)) throw new Error("MAIN_TLS_CERT and MAIN_TLS_KEY must be set together");
     const tls = MAIN_TLS_CERT ? { cert: readFileSync(MAIN_TLS_CERT), key: readFileSync(MAIN_TLS_KEY), minVersion: "TLSv1.2" } : null;
     const handleHttp = async (req, res) => {
+        const abort = new AbortController();
+        res.once("close", () => abort.abort());
         try {
+            if (release && isReleasePath(req.url)) {
+                if (!releaseServer) return await release.handle(req, res);
+                const read = req.method === "GET" || req.method === "HEAD";
+                const path = req.url.split("?", 1)[0];
+                if (read && ["/release", "/release/", "/release/workspace"].includes(path)) {
+                    res.writeHead(302, { Location: releaseOrigin + path, "Cache-Control": "no-store" });
+                } else {
+                    res.writeHead(404, { "Cache-Control": "no-store" });
+                }
+                return res.end();
+            }
+            if (release && isWindowsUpdateRequest(req.url)) return release.serveWindowsUpdate(req, res);
             if (req.url === "/api/community-relay/origin") {
                 const relayIp = proxyTrust.secureRelayTraffic(req) ? extractVerifiedIp(req) : "";
-                return communityRelay.serveControlOrigin(req, res, relayIp);
+                return await communityRelay.serveControlOrigin(req, res, relayIp);
             }
-            const body = await readNodeRequestBody(req);
-            const webReq = buildWebRequest(req, body);
+            const path = req.url?.split("?", 1)[0];
+            const layoutLimit = path === "/api/account/layout-exchange/submit" ? submissionBodyLimit
+                : path === "/api/account/layout-exchange/import" ? 512 : undefined;
+            const body = await readNodeRequestBody(req, layoutLimit, layoutLimit !== undefined);
+            const webReq = buildWebRequest(req, body, abort.signal);
             const webResp = await workerDefault.fetch(webReq, env, execCtx);
-            await sendWebResponse(res, webResp);
+            if (!res.destroyed) await sendWebResponse(res, webResp);
         } catch (err) {
+            if (abort.signal.aborted) return;
             if (err?.statusCode === 400) {
                 if (!res.headersSent) res.writeHead(400, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" });
                 if (!res.writableEnded) res.end(JSON.stringify({ ok: false, code: 1001 }));
                 return;
             }
             if (err?.statusCode === 413) {
-                if (!res.headersSent) res.writeHead(413, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" });
+                if (!res.headersSent) res.writeHead(413, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff", Connection: "close" });
                 if (!res.writableEnded) res.end(JSON.stringify({ ok: false, code: 1003 }));
                 return;
             }
@@ -280,8 +361,10 @@ async function bootstrap() {
     server.on("upgrade", async (req, socket, head) => {
         socket.on("error", () => {});
         try {
+            if (release && (isReleasePath(req.url) || isWindowsUpdateRequest(req.url))) return socket.end("HTTP/1.1 404 Not Found\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
+            if (storageLink?.accept(req, socket, head)) return;
             const relayIp = proxyTrust.secureRelayTraffic(req) ? extractVerifiedIp(req) : "";
-            if (await communityRelay.handleUpgrade(req, socket, head, relayIp)) return;
+            if (await communityRelay.handleUpgrade(req, socket, head, relayIp, proxyTrust.isRelayCdnIngress(req))) return;
             const webReq = buildWebRequest(req, null);
             const webResp = await workerDefault.fetch(webReq, env, execCtx);
 
@@ -335,6 +418,9 @@ async function bootstrap() {
         console.log("[OsmiumServer] Contributor portal listening on port 49382");
     });
     admin.server.listen(admin.port, admin.host);
+    review?.server.listen(reviewPort, "127.0.0.1", () => console.log(`[OsmiumServer] Layout review listening on port ${reviewPort}`));
+    releaseServer?.listen(releasePort, "127.0.0.1", () => console.log(`[OsmiumServer] Release platform listening on port ${releasePort}`));
+    layoutExchange?.start();
 
     let shuttingDown = false;
     async function shutdown(signal) {
@@ -344,9 +430,16 @@ async function bootstrap() {
         server.close();
         contributor.close();
         admin.server.close();
+        review?.close();
+        releaseServer?.close();
+        await release?.close();
+        await layoutExchange?.close();
         registrationQuota?.close();
         communityRelay.shutdown();
         doCtx.shutdown();
+        await accountBackups?.close();
+        storageLink?.close();
+        await accountStorage.close();
         await stateStore.flush();
         if (redisClient) {
             try { await redisClient.quit(); } catch {}

@@ -11,6 +11,9 @@
   <!-- page:map -->
   <script src="/node-map.js" defer></script>
   <!-- /page -->
+  <!-- page:observations -->
+  <script src="/observations.js" defer></script>
+  <!-- /page -->
   <script src="/workspace.js" defer></script>
 </head>
 <body data-page="">
@@ -25,6 +28,7 @@
     <nav class="sidebar" aria-label="工作台">
       <a href="/workspace"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><rect x="3" y="3" width="14" height="14" rx="2"/><path d="M7 13v-3m3 3V7m3 6V9"/></svg>网络概览</a>
       <a href="/workspace/nodes"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><rect x="3" y="3" width="14" height="6" rx="2"/><rect x="3" y="11" width="14" height="6" rx="2"/><path d="M6 6h1m-1 8h1"/></svg>我的节点</a>
+      <a href="/workspace/observations"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><path d="M2 10h4l2-5 4 10 2-5h4"/></svg>节点观测</a>
       <a href="/workspace/map"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><path d="M3 5.5 7.5 4l5 1.5L17 4v10.5L12.5 16l-5-1.5L3 16zM7.5 4v10.5m5-9V16"/></svg>节点地图</a>
       <a href="/workspace/connections"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><circle cx="10" cy="10" r="7"/><path d="M3 10h14m-7-7c-4 4-4 10 0 14m0-14c4 4 4 10 0 14"/></svg>连接统计</a>
       <a href="/workspace/activity"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><rect x="4" y="3" width="12" height="14" rx="2"/><path d="M7 7h6m-6 3h6m-6 3h4"/></svg>活动记录</a>
@@ -35,6 +39,7 @@
         <div class="page-heading">
           <!-- page:overview --><h1>网络概览</h1><!-- /page -->
           <!-- page:nodes --><h1>我的节点</h1><!-- /page -->
+          <!-- page:observations --><h1>节点观测</h1><!-- /page -->
           <!-- page:map --><h1>节点地图</h1><!-- /page -->
           <!-- page:connections --><h1>连接统计</h1><!-- /page -->
           <!-- page:activity --><h1>活动记录</h1><!-- /page -->
@@ -44,7 +49,7 @@
         <section id="overview" class="panels" aria-label="网络概览">
           <dl id="totals" class="metrics" aria-label="实时与今日全局统计"></dl>
           <div class="panel">
-            <div class="section-heading"><h2>全网节点</h2><a class="button" href="/workspace/map">查看节点地图</a></div>
+            <div class="section-heading"><h2>全球节点</h2><a class="button" href="/workspace/map">查看节点地图</a></div>
             <div id="public-nodes" class="scroll"><p class="empty">加载中…</p></div>
           </div>
         </section>
@@ -58,6 +63,31 @@
             </div>
           <p id="node-action-status" class="message" role="status" hidden></p>
           <div id="own-nodes" class="node-list"></div>
+        </section>
+        <!-- /page -->
+        <!-- page:observations -->
+        <section class="panels" aria-label="节点观测">
+          <div class="section-heading">
+            <label class="observation-select">我的节点<select id="observation-node" disabled></select></label>
+            <span id="observation-version" class="muted" hidden></span>
+          </div>
+          <p id="observation-status" class="muted" role="status">加载中…</p>
+          <div id="observation-detail" class="panels" hidden>
+            <dl id="observation-summary" class="metrics" aria-label="节点当前状态"></dl>
+            <div class="panel">
+              <div class="section-heading"><h2>中转流量</h2><span class="muted">最近15分钟</span></div>
+              <div class="chart-legend"><span class="chart-ingress">入口</span><span class="chart-egress">出口</span></div>
+              <canvas id="observation-traffic" class="observation-chart" role="img" aria-label="中转入口和出口速率趋势"></canvas>
+            </div>
+            <div class="panel">
+              <div class="section-heading"><h2>主服务往返延迟</h2><span class="muted">最近15分钟</span></div>
+              <canvas id="observation-rtt" class="observation-chart" role="img" aria-label="节点到主服务的往返延迟趋势"></canvas>
+            </div>
+            <div class="panel">
+              <div class="section-heading"><h2>状态变化</h2><span class="muted">最近15分钟</span></div>
+              <div id="observation-events" class="scroll"></div>
+            </div>
+          </div>
         </section>
         <!-- /page -->
         <!-- page:map -->
@@ -123,16 +153,29 @@
       <a class="button" href="/deploy" target="_blank" rel="noopener">查看中文部署指南</a>
     </div>
   </dialog>
-  <dialog id="bandwidth-editor">
+  <dialog id="node-editor">
     <form method="dialog" class="close"><button aria-label="关闭">×</button></form>
-    <h2>节点带宽上限</h2>
-    <form id="bandwidth-form" class="form-stack" method="post">
-      <p id="bandwidth-node" class="muted"></p>
-      <label>最高上行带宽（Mbit/s）<input name="uploadLimitMbps" type="number" min="1" max="100000" step="1" required></label>
-      <label>最高下行带宽（Mbit/s）<input name="downloadLimitMbps" type="number" min="1" max="100000" step="1" required></label>
+    <h2>编辑节点</h2>
+    <form id="edit-node-form" class="form-stack" method="post">
+      <label>节点名称<input name="name" maxlength="96" required></label>
+      <label>公网IPv4或域名<input name="ip" maxlength="253" autocapitalize="none" spellcheck="false" required></label>
+      <label class="check-row"><input name="ddns" type="checkbox">DDNS节点</label>
+      <div class="ports">
+        <label>管理端口<input name="managementPort" type="number" min="1" max="65535" required></label>
+        <label>用户端口<input name="userPort" type="number" min="1" max="65535" required></label>
+      </div>
+      <div class="ports">
+        <label>最高上行带宽（Mbit/s）<input name="uploadLimitMbps" type="number" min="1" max="100000" step="1" required></label>
+        <label>最高下行带宽（Mbit/s）<input name="downloadLimitMbps" type="number" min="1" max="100000" step="1" required></label>
+      </div>
+      <p class="muted">更改地址、DDNS或端口后，节点会下线，直到使用新设置重新接入。</p>
       <button class="primary" type="submit">保存</button>
       <p class="message" role="status"></p>
     </form>
+    <div id="updated-node-config" class="form-stack" hidden>
+      <p>将新的接入设置合并到<code>data/node.json</code>，保留节点ID和接入密码，再重启中继服务。</p>
+      <button id="copy-node-settings" type="button">复制接入设置</button>
+    </div>
   </dialog>
   <dialog id="remove">
     <form method="dialog" class="close"><button aria-label="关闭">×</button></form>

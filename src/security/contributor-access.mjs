@@ -242,6 +242,10 @@ export function createContributorAccess(relay, env, origin, { sendCommunityVerif
       }
       return;
     }
+    if (path === "/api/nodes/edit") {
+      if (!allow(`edit:${account.id}`, 24, 600_000)) return fail(429);
+      return respond("edit", account.id, data);
+    }
     if (path === "/api/nodes/bandwidth") {
       if (!allow(`bandwidth:${account.id}`, 24, 600_000)) return fail(429);
       return respond("bandwidth", account.id, data);
