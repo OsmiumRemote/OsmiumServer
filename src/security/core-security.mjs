@@ -5390,20 +5390,20 @@ ${isAndroidHint ? `<script nonce="${nonce}">
         }
         const rawPlatformStr = requireOptionalString(parsed.platform);
         const rawPlatform = rawPlatformStr.trim() ? rawPlatformStr.trim().toLowerCase() : "windows";
-        if (rawPlatform !== "windows" && rawPlatform !== "android" && rawPlatform !== "web") {
+        if (rawPlatform !== "windows" && rawPlatform !== "macos" && rawPlatform !== "android" && rawPlatform !== "web") {
           return errJson(400, ERR.INVALID_INPUT);
         }
         const rawOAuthDevName = requireOptionalString(parsed.device_name);
         const rawOAuthOsVer = requireOptionalString(parsed.os_version);
         const reqOAuthScope = resolveRequestTokenScope(request, rawOAuthOsVer, rawPlatform);
-        const platform = reqOAuthScope === "web" ? "web" : rawPlatform === "android" ? "android" : "windows";
+        const platform = reqOAuthScope === "web" ? "web" : rawPlatform;
         const provCfg = getOAuthProviderRuntimeConfig(cfg, provider, url.origin, platform);
         if (!provCfg.configured) {
           return errJson(503, ERR.OAUTH_NOT_CONFIGURED);
         }
         const deviceId = requireValidDeviceId(parsed.device_id);
         const defaultDevName = platform === "web" ? "Osmium Web" : "Osmium PC";
-        const defaultOsVer = platform === "android" ? "Android" : platform === "web" ? "Web" : "Windows";
+        const defaultOsVer = { windows: "Windows", macos: "macOS", android: "Android", web: "Web" }[platform];
         const deviceName = rawOAuthDevName.trim().replace(/[\u0000-\u001F\u007F]/g, "").slice(0, 64) || defaultDevName;
         const osVersion = platform === "web" ? "Web" : rawOAuthOsVer.trim().replace(/[\u0000-\u001F\u007F]/g, "").slice(0, 64) || defaultOsVer;
         const oauthRawDevSecret = platform === "web" ? "" : requireOptionalDeviceSecret(parsed.device_secret);
@@ -7686,10 +7686,10 @@ ${isAndroidHint ? `<script nonce="${nonce}">
           }
           const rawBindPlatStr = requireOptionalString(parsed.platform);
           const rawPlatform = rawBindPlatStr.trim() ? rawBindPlatStr.trim().toLowerCase() : "windows";
-          if (rawPlatform !== "windows" && rawPlatform !== "android") {
+          if (rawPlatform !== "windows" && rawPlatform !== "macos" && rawPlatform !== "android") {
             return errJson(400, ERR.INVALID_INPUT);
           }
-          const platform = rawPlatform === "android" ? "android" : "windows";
+          const platform = rawPlatform;
           const provCfg = getOAuthProviderRuntimeConfig(cfg, provider, url.origin, platform);
           if (!provCfg.configured) {
             return errJson(503, ERR.OAUTH_NOT_CONFIGURED);
