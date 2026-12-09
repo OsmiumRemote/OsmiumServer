@@ -3,7 +3,7 @@ import { observeRelayNode } from "./relay-observation.mjs";
 import { createRelaySecurity } from "./security/relay-security.mjs";
 import { RelayAccountLimits, relayLeaseMs } from "./relay-account-limits.mjs";
 import { RelayRoutingHealth, relayNetwork } from "./relay-routing-health.mjs";
-import { RelayPathHistory, compareRelayPaths } from "./relay-path-history.mjs";
+import { RelayPathHistory, compareRelayPaths, relayLatencyToleranceMs } from "./relay-path-history.mjs";
 import { RelayNodeLifecycle, chinaDate } from "./relay-node-lifecycle.mjs";
 import { relayHostname, relayResolver } from "./relay-dns.mjs";
 import { createHash, createHmac, createPublicKey, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
@@ -15,8 +15,10 @@ import maxmind from "maxmind";
 import { WebSocket, WebSocketServer } from "ws";
 
 const roles = ["client", "host"];
+const mainlandChina = "CN";
 const queueLifetimeMs = 120_000;
 const queueLimit = 1000;
+const relayPrepareTimeoutMs = 1_800;
 const requestedBandwidth = { video: 9_000_000, audio: 250_000 };
 const maxRelayUpdateMessageBytes = 90 * 1024;
 const validBandwidth = value => Number.isSafeInteger(value) && value >= 1 && value <= 100_000;
@@ -83,6 +85,10 @@ export function openCommunitySchema(db) {
     );
     CREATE TABLE IF NOT EXISTS contributor_otps (
       email TEXT PRIMARY KEY, code TEXT NOT NULL, expires INTEGER NOT NULL, attempts INTEGER NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS contributor_password_reset_otps (
+      owner TEXT PRIMARY KEY NOT NULL REFERENCES contributor_accounts(id) ON DELETE CASCADE,
+      nonce TEXT NOT NULL, code TEXT NOT NULL, expires INTEGER NOT NULL, attempts INTEGER NOT NULL DEFAULT 0
     );
     CREATE TABLE IF NOT EXISTS contributor_node_otps (
       owner TEXT PRIMARY KEY, code TEXT NOT NULL, expires INTEGER NOT NULL, attempts INTEGER NOT NULL
@@ -199,6 +205,20 @@ function carrier(name) {
 }
 
 const comparableRegion = name => name?.replace(/(?:省|市|(?:壮族|回族|维吾尔)?自治区)$/, "");
+
+function sameMainlandProvince(a, b) {
+  if (a.country !== mainlandChina || b.country !== mainlandChina) return false;
+  if (a.regionCode && b.regionCode) return a.regionCode === b.regionCode;
+  const region = comparableRegion(a.region);
+  return Boolean(region && region !== mainlandChina && region === comparableRegion(b.region));
+}
+
+function sameMainlandCity(a, b) {
+  if (a.country !== mainlandChina || b.country !== mainlandChina) return false;
+  if (a.cityId && b.cityId) return a.cityId === b.cityId;
+  const city = comparableRegion(a.city);
+  return Boolean(city && city === comparableRegion(b.city) && sameMainlandProvince(a, b));
+}
 
 function networkMapGroups(data, owner) {
   const groups = new Map();
@@ -331,11 +351,14 @@ export class CommunityRelay {
     if (!isIP(ipv4(ip))) return {};
     const city = this.city?.get(ipv4(ip));
     const asn = this.asn?.get(ipv4(ip));
-    const names = city?.subdivisions?.[0]?.names;
+    const division = city?.subdivisions?.[0];
+    const names = division?.names;
     return {
       country: city?.country?.iso_code ?? "",
       region: names?.["zh-CN"] ?? names?.en ?? city?.country?.iso_code ?? "",
+      regionCode: division?.iso_code ?? "",
       city: city?.city?.names?.["zh-CN"] ?? city?.city?.names?.en ?? "",
+      cityId: city?.city?.geoname_id,
       accuracyKm: city?.location?.accuracy_radius,
       asn: asn?.autonomous_system_number,
       isp: carrier(asn?.autonomous_system_organization ?? ""),
@@ -427,13 +450,14 @@ export class CommunityRelay {
     return createHmac("sha256", this.maskKey).update(route.sid).digest().readUInt32BE(0) % 100 < this.routingPilot;
   }
 
-  orderByObservedPaths(candidates, route, now) {
+  relayPathLegs(state, route, now) {
+    return roles.map(role => this.pathHistory.estimate(state, route[`${role}Ip`], route[`${role}Geo`], now));
+  }
+
+  orderByObservedPaths(candidates, route, now, observations) {
     if (candidates.length < 2 || route.preferredNode) return candidates;
     const scores = candidates.map(state => {
-      const legs = roles.map(role => {
-        const geo = route[`${role}Geo`];
-        return this.pathHistory.estimate(state, route[`${role}Ip`], geo, now);
-      });
+      const legs = observations?.get(state) ?? this.relayPathLegs(state, route, now);
       const estimated = roles.map((role, index) => {
         if (legs[index]) return legs[index];
         const kilometers = distance(route[`${role}Geo`], state.geo);
@@ -454,17 +478,122 @@ export class CommunityRelay {
     return ranked;
   }
 
+  selectRelay(route, available, budgets, deadline, now) {
+    const { clientGeo, hostGeo } = route;
+    if (clientGeo.country !== mainlandChina && hostGeo.country !== mainlandChina) {
+      return { state: this.orderByObservedPaths(available, route, now).find(node => budgets.has(node)) };
+    }
+    const mainland = [];
+    const overseas = [];
+    for (const state of budgets.keys()) {
+      if (state.geo.country === mainlandChina) mainland.push(state);
+      else overseas.push(state);
+    }
+    if (!mainland.length || (overseas.length && performance.now() + relayPrepareTimeoutMs >= deadline)) {
+      const [state] = this.orderByObservedPaths(overseas, route, now);
+      return { state, reason: mainland.length ? "mainland-prepare-deadline" : "mainland-ineligible" };
+    }
+    if (!sameMainlandProvince(clientGeo, hostGeo) && !sameMainlandCity(clientGeo, hostGeo)) {
+      const [state] = this.orderByObservedPaths(mainland, route, now);
+      return { state, reason: "no-shared-province" };
+    }
+    return this.selectLocalRelay(mainland, route, deadline, Number(overseas.length > 0), now);
+  }
+
+  selectLocalRelay(mainland, route, deadline, fallbackSlots, now) {
+    const peers = [route.clientGeo, route.hostGeo];
+    const observations = new Map(mainland.map(state => [state, this.relayPathLegs(state, route, now)]));
+    const ranked = this.orderByObservedPaths(mainland, route, now, observations);
+    const profiles = ranked.map(state => {
+      const city = peers.some(geo => sameMainlandCity(geo, state.geo));
+      const province = city || peers.some(geo => sameMainlandProvince(geo, state.geo));
+      const legs = observations.get(state);
+      const failed = legs.some(leg => leg?.failed) || this.attemptFeedback.penalty(state, route, now) > 0;
+      const measured = legs.every(leg => leg?.received >= 2 && leg.received === leg.attempts);
+      const total = measured ? legs.reduce((sum, leg) => sum + leg.median, 0) : Infinity;
+      const tail = measured ? Math.max(...legs.map(leg => leg.tail)) : Infinity;
+      return { state, city, province, failed, measured, total, tail };
+    });
+    const healthy = profiles.filter(path => !path.failed);
+    const candidates = healthy.length ? healthy : profiles;
+    const cities = candidates.filter(path => path.city);
+    const province = candidates.filter(path => path.province);
+    const outside = candidates.filter(path => !path.province);
+    const local = province[0] ?? profiles.find(path => path.province);
+    if (!province.length) {
+      return { state: outside[0].state, local: local?.state,
+        reason: local ? "province-path-failures" : "province-ineligible" };
+    }
+    const remaining = deadline - performance.now();
+    if (outside.length && remaining <= relayPrepareTimeoutMs * (fallbackSlots + 1)) {
+      return { state: outside[0].state, local: local.state, reason: "province-prepare-deadline" };
+    }
+    if (cities.length) {
+      const otherCity = province.find(path => !path.city);
+      const laterSlots = fallbackSlots + Number(outside.length > 0) + 1;
+      if (otherCity && remaining <= relayPrepareTimeoutMs * laterSlots) {
+        return { state: otherCity.state, local: cities[0].state, reason: "city-prepare-deadline" };
+      }
+      return { state: cities[0].state, reason: "local-city" };
+    }
+    if (outside.length && province.every(path => path.measured)) {
+      const localTotal = Math.min(...province.map(path => path.total));
+      const localTail = Math.min(...province.map(path => path.tail));
+      const better = outside.find(path => path.measured &&
+        path.total + relayLatencyToleranceMs < localTotal && path.tail <= localTail);
+      if (better) return { state: better.state, local: local.state, reason: "faster-measured-path" };
+    }
+    const failedCity = profiles.find(path => path.city);
+    return { state: local.state, local: failedCity?.state, reason: failedCity ? "city-path-failures" : "local-province" };
+  }
+
+  regionalSelection(route, selection, available, budgets, saturatedConnections, now) {
+    const peers = [route.clientGeo, route.hostGeo];
+    const { state, reason } = selection;
+    const localCity = node => peers.some(geo => sameMainlandCity(geo, node.geo));
+    const localProvince = node => localCity(node) || peers.some(geo => sameMainlandProvince(geo, node.geo));
+    const crossProvince = peers.some(geo => geo.country === mainlandChina &&
+      !sameMainlandProvince(geo, state.geo) && !sameMainlandCity(geo, state.geo));
+    const crossCity = peers.some(geo => geo.country === mainlandChina && (geo.city || geo.cityId)) && !localCity(state);
+    if (!crossProvince && !crossCity) return null;
+
+    const location = geo => ({ country: geo.country || null,
+      province: (geo.region !== geo.country && geo.region) || geo.regionCode || null, city: geo.city || null });
+    const describe = node => {
+      const [client, host] = this.relayPathLegs(node, route, now);
+      return { node: this.displayNodeId(node.node.id), ...location(node.geo), client, host };
+    };
+    const availableSet = new Set(available);
+    const count = nodes => ({
+      known: nodes.length,
+      available: nodes.filter(node => this.available(node, now)).length,
+      tried: nodes.filter(node => route.tried.get(node.node.id) === node.ws).length,
+      budgetRejected: nodes.filter(node => availableSet.has(node) && !budgets.has(node)).length,
+      reservationRejected: nodes.filter(node => saturatedConnections.has(node.ws)).length,
+      eligible: nodes.filter(node => budgets.has(node)).length
+    });
+    const nodes = [...this.nodes.values()];
+    return { at: new Date(now).toISOString(), channel: route.channel, reason,
+      controller: location(route.clientGeo), host: location(route.hostGeo), selected: describe(state),
+      cityCandidates: count(nodes.filter(localCity)), provinceCandidates: count(nodes.filter(localProvince)),
+      local: selection.local ? describe(selection.local) : null };
+  }
+
   startPathProbe(deviceId, ip, web = false) {
     const now = this.clock();
     const prior = this.pathProbes.get(deviceId);
     if (!ip || prior?.ip === ip && now - prior.at < 30_000) return null;
     const geo = this.geo(ip);
+    const preferMainland = geo.country === mainlandChina;
     const nodes = [...this.nodes.values()].filter(state => this.available(state, now) &&
       (!web || state.browserRelay && state.browserProbe));
     if (!nodes.length) return null;
     const ranked = nodes.map(state => ({ state, estimate: this.pathHistory.estimate(state, ip, geo, now),
+      city: Number(sameMainlandCity(geo, state.geo)), province: Number(sameMainlandProvince(geo, state.geo)),
       distance: this.score(state, geo, {}) })).sort((a, b) => Number(a.estimate?.failed ?? false) -
-        Number(b.estimate?.failed ?? false) || Number(!a.estimate) - Number(!b.estimate) ||
+        Number(b.estimate?.failed ?? false) || b.city - a.city || b.province - a.province ||
+        (preferMainland ? Number(b.state.geo.country === mainlandChina) - Number(a.state.geo.country === mainlandChina) : 0) ||
+        Number(!a.estimate) - Number(!b.estimate) ||
         (a.estimate?.median ?? 180) - (b.estimate?.median ?? 180) || a.distance - b.distance);
     const candidates = ranked.slice(0, 2).map(entry => entry.state);
     if (ranked.length > 2) {
@@ -906,13 +1035,18 @@ export class CommunityRelay {
     try {
       while (this.routes.get(route.id) === route && performance.now() < deadline) {
         const available = this.candidates(route).filter(state => !saturatedConnections.has(state.ws));
-        const ranked = this.orderByObservedPaths(available, route, this.clock());
-        const candidates = ranked
-          .map(state => ({ state, hardBps: this.budget(route, state) }))
-          .filter(candidate => candidate.hardBps > 0);
-        const candidate = candidates[0];
-        if (!candidate) break;
-        const { state, hardBps } = candidate;
+        const budgets = new Map();
+        for (const state of available) {
+          const hardBps = this.budget(route, state);
+          if (hardBps > 0) budgets.set(state, hardBps);
+        }
+        if (!budgets.size) break;
+
+        const now = this.clock();
+        const selection = this.selectRelay(route, available, budgets, deadline, now);
+        const { state } = selection;
+        const regional = this.regionalSelection(route, selection, available, budgets, saturatedConnections, now);
+        const hardBps = budgets.get(state);
         const connection = state.ws;
         route.tried.set(state.node.id, connection);
         const { routeId, expires, tokens, relayCredentials } = this.reserveCredentials(state, route);
@@ -927,7 +1061,7 @@ export class CommunityRelay {
               this.inFlight.delete(routeId);
               resolve(success);
             };
-            const timer = setTimeout(() => finish(false), 1_800);
+            const timer = setTimeout(() => finish(false), relayPrepareTimeoutMs);
             this.inFlight.set(routeId, { ws: connection, finish });
             if (this.send(state, { type: "prepare", routeId, key: `${route.sid}:${route.channel}`, sid: route.sid, channel: route.channel,
               expires, hardBps, quotaSeq: state.lastSeq, webController: route.webController, ...relayCredentials })) {
@@ -959,6 +1093,7 @@ export class CommunityRelay {
           authorized: new Set(), authReplies: new Map(), preparedPeers: new Set(), committed: false,
           ready: new Set(), status: "offered" });
         state.sessions.add(route.id);
+        if (regional) console.info("[community-relay] Regional selection", JSON.stringify(regional));
         route.deliver(route);
         return;
       }

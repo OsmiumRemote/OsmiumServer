@@ -1,4 +1,4 @@
-import { api, button, byId, element, errorCode, field, notice, verifyHuman } from "./common.js";
+import { api, button, byId, element, errorCode, field, notice, verifyHuman, verifyPublication } from "./common.js";
 import { check, details, displayDate, form, section, select } from "./forms.js";
 import { announcementPage, kinds, limitsPage, routePage, versionPage } from "./publishing.js";
 import { artifactVersionLink, bindingPage, statuses, storagePage, watchProgress } from "./storage.js";
@@ -93,7 +93,8 @@ async function render() {
 }
 
 async function submit(input) {
-  const result = await api("requests", { ...input, captcha: await verifyHuman(state.captchaId) });
+  const verify = input.kind === "version" || input.kind === "announcement" ? verifyPublication : verifyHuman;
+  const result = await api("requests", { ...input, captcha: await verify(state.captchaId) });
   await refresh(result.status === "pending" ? "变更已提交，等待管理员审批。" : "变更已发布。");
 }
 

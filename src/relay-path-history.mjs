@@ -4,6 +4,7 @@ import { relayNetwork } from "./relay-routing-health.mjs";
 const lifetime = 5 * 60_000;
 const maxEntries = 4096;
 const maxSamples = 12;
+export const relayLatencyToleranceMs = 15;
 
 export class RelayPathHistory {
   #entries = new Map();
@@ -51,16 +52,17 @@ export class RelayPathHistory {
     if (samples.length < (fromNetwork ? 2 : 1)) return null;
     const values = samples.flatMap(sample => sample.values).sort((a, b) => a - b);
     const usable = values.filter(value => value > 0);
-    if (!usable.length) return fromNetwork ? null : { median: 1500, tail: 2500, failed: true };
+    const counts = { received: usable.length, attempts: values.length };
+    if (!usable.length) return fromNetwork ? null : { median: 1500, tail: 2500, failed: true, ...counts };
     const median = usable[Math.floor((usable.length - 1) / 2)];
     return { median, tail: usable.length < values.length ? Math.max(500, 2 * median)
-      : usable[Math.ceil(usable.length * .9) - 1], failed: false, fromNetwork: Boolean(fromNetwork) };
+      : usable[Math.ceil(usable.length * .9) - 1], failed: false, fromNetwork: Boolean(fromNetwork), ...counts };
   }
 }
 
 export function compareRelayPaths(a, b, fastest = Math.min(a.total, b.total)) {
   if (a.failed !== b.failed) return a.failed - b.failed;
   const gap = a.total - b.total;
-  if (a.total > fastest + 15 || b.total > fastest + 15) return gap;
+  if (a.total > fastest + relayLatencyToleranceMs || b.total > fastest + relayLatencyToleranceMs) return gap;
   return a.tail - b.tail || b.remaining - a.remaining || gap;
 }

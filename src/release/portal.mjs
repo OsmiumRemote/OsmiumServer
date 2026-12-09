@@ -147,6 +147,24 @@ export function openReleasePortal(db, env, { origin, secure, peerIp, host,
     return account;
   }
 
+  function publicationCaptchaPaused(ctx) {
+    const file = env.OSMIUM_RELEASE_CAPTCHA_PAUSE_FILE;
+    const account = ctx.auth?.account;
+    if (!file || ctx.auth?.session.stage !== "ready" || account?.role !== "admin" || !account.totp) return false;
+    try {
+      const { adminId, expiresAt } = JSON.parse(readFileSync(file, "utf8"));
+      const remaining = expiresAt - Date.now();
+      return adminId === account.id && Number.isSafeInteger(expiresAt) && remaining > 0 && remaining <= 30 * minute;
+    } catch {
+      return false;
+    }
+  }
+
+  async function verifyPublication(ctx, proof, kind) {
+    if (!publicationCaptchaPaused(ctx)) return await auth.human(proof, ctx);
+    store.audit("publication.captcha.paused", ctx.auth.account.id, 200, { kind });
+  }
+
   function notify(row) {
     if (auth.onlineAdmin()) return;
     const recipients = db.prepare("SELECT id FROM release_users WHERE role='admin' AND disabled=0 LIMIT 20").all();
@@ -275,6 +293,7 @@ export function openReleasePortal(db, env, { origin, secure, peerIp, host,
   add("POST", "auth/totp/disable", null, (ctx, input) => auth.verifyTwoFactor(ctx, input, "disable"));
   add("POST", "auth/logout", null, auth.logout);
   add("POST", "presence", ready, ctx => { ctx.auth.session.presence = Date.now(); return {}; }, { audit: false });
+  add("GET", "publishing/captcha", ready, ctx => ({ required: !publicationCaptchaPaused(ctx) }), { audit: false });
 
   add("GET", "workspace", ready, async ctx => {
     await objects.sync?.();
@@ -316,7 +335,8 @@ export function openReleasePortal(db, env, { origin, secure, peerIp, host,
     const kind = input.kind;
     requireRelease(releaseKinds.includes(kind));
     const data = validateReleaseChange(kind, input);
-    await auth.human(input.captcha, ctx);
+    if (kind === "version" || kind === "announcement") await verifyPublication(ctx, input.captcha, kind);
+    else await auth.human(input.captcha, ctx);
     const account = ready(ctx);
     auth.limit("request-account", account.id, 20, 60 * minute);
     return createRequest(ctx, account, randomUUID(), kind, data,
@@ -430,7 +450,7 @@ export function openReleasePortal(db, env, { origin, secure, peerIp, host,
   add("POST", "upload/start", ready, async (ctx, input) => {
     checkFileSize(input.size);
     if (objects.remote) requireRelease(typeof input.sha256 === "string" && digestPattern.test(input.sha256), 400, 2120);
-    await auth.human(input.captcha, ctx);
+    await verifyPublication(ctx, input.captcha, "upload");
     await objects.sync?.();
     const account = ready(ctx);
     auth.limit("upload-account", account.id, 20, 60 * minute);

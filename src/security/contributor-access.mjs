@@ -3,9 +3,12 @@ import { contributorCredentials, hashContributorPassword } from "./contributor-a
 import { passwordMatchesAccount } from "./password-policy.mjs";
 import { readServicePolicy } from "../service-policy.mjs";
 import { REGISTRATION_LIMIT_MESSAGE } from "../registration-quota.mjs";
+import { sqliteTransaction } from "../storage-records.mjs";
 
 const cookie = "__Host-osmium-contributor";
 const ttl = 12 * 3_600_000;
+const resetOtpLifetime = 600_000;
+const resetMailLimit = 8;
 const digest = value => createHash("sha256").update(value).digest("hex");
 const secret = () => randomBytes(32).toString("hex");
 
@@ -46,8 +49,11 @@ export function createContributorAccess(relay, env, origin, { sendCommunityVerif
   const captchaReady = () => Boolean(captchaId() && env.GEETEST_CAPTCHA_KEY?.trim());
   const canRegister = policy => Boolean(policy.registration &&
     captchaReady() && (!policy.verifyEmail || canSend(policy)));
+  const canResetPassword = policy => Boolean(captchaReady() && canSend(policy));
   const rate = new Map();
   const creatingNodes = new Set();
+  const resettingPasswords = new Set();
+  let resetMailPending = 0;
   function allow(key, limit, duration) {
     const now = Date.now();
     let window = rate.get(key);
@@ -62,6 +68,7 @@ export function createContributorAccess(relay, env, origin, { sendCommunityVerif
     for (const [key, window] of rate) if (window.end <= now) rate.delete(key);
     db.prepare("DELETE FROM contributor_sessions WHERE expires<=?").run(now);
     db.prepare("DELETE FROM contributor_otps WHERE expires<=?").run(now);
+    db.prepare("DELETE FROM contributor_password_reset_otps WHERE expires<=?").run(now);
     db.prepare("DELETE FROM contributor_node_otps WHERE expires<=?").run(now);
   }, 60_000).unref();
 
@@ -107,6 +114,59 @@ export function createContributorAccess(relay, env, origin, { sendCommunityVerif
     return { token, account };
   }
 
+  function resetCodeHash(account, nonce, code) {
+    return createHmac("sha256", relay.maskKey)
+      .update(JSON.stringify(["contributor-password-reset", account.id, account.password, nonce, code])).digest("hex");
+  }
+
+  async function deliverPasswordResetCode(email) {
+    if (!canSend(getPolicy())) return;
+    const user = db.prepare("SELECT id,email,password FROM contributor_accounts WHERE email=?").get(email);
+    if (!user) return;
+    const nonce = randomUUID();
+    const code = String(randomInt(0, 1_000_000)).padStart(6, "0");
+    db.prepare(`INSERT INTO contributor_password_reset_otps(owner,nonce,code,expires) VALUES(?,?,?,?)
+      ON CONFLICT(owner) DO UPDATE SET nonce=excluded.nonce,code=excluded.code,expires=excluded.expires,attempts=0`)
+      .run(user.id, nonce, resetCodeHash(user, nonce, code), Date.now() + resetOtpLifetime);
+    try {
+      await sendCommunityVerification(env, user.email, code, "password_reset");
+    } catch (error) {
+      db.prepare("DELETE FROM contributor_password_reset_otps WHERE owner=? AND nonce=?").run(user.id, nonce);
+      throw error;
+    }
+  }
+
+  async function confirmPasswordReset(email, password, code) {
+    const user = db.prepare("SELECT id,password FROM contributor_accounts WHERE email=?").get(email);
+    if (!user || resettingPasswords.has(user.id)) return null;
+    const now = Date.now();
+    const otp = db.prepare(`SELECT nonce,code FROM contributor_password_reset_otps
+      WHERE owner=? AND expires>? AND attempts<5`).get(user.id, now);
+    if (!otp) return null;
+    const attempted = db.prepare(`UPDATE contributor_password_reset_otps SET attempts=attempts+1
+      WHERE owner=? AND nonce=? AND expires>? AND attempts<5`).run(user.id, otp.nonce, now);
+    if (!attempted.changes || !same(otp.code, resetCodeHash(user, otp.nonce, code))) return null;
+
+    resettingPasswords.add(user.id);
+    try {
+      const encoded = await hashContributorPassword(password);
+      return sqliteTransaction(db, () => {
+        const consumed = db.prepare(`DELETE FROM contributor_password_reset_otps
+          WHERE owner=? AND nonce=? AND expires>? AND EXISTS (
+            SELECT 1 FROM contributor_accounts WHERE id=? AND password=?
+          )`).run(user.id, otp.nonce, Date.now(), user.id, user.password);
+        if (!consumed.changes) return null;
+        db.prepare("UPDATE contributor_accounts SET password=? WHERE id=?").run(encoded, user.id);
+        db.prepare("DELETE FROM contributor_sessions WHERE owner=?").run(user.id);
+        db.prepare("DELETE FROM contributor_node_otps WHERE owner=?").run(user.id);
+        relay.audit(user.id, "password_reset");
+        return user.id;
+      });
+    } finally {
+      resettingPasswords.delete(user.id);
+    }
+  }
+
   async function post(req, res, { path, ip, now, send, fail, respond }) {
     const requestOrigin = origins.get(req.headers.origin);
     if (req.method !== "POST" || !requestOrigin ||
@@ -120,6 +180,36 @@ export function createContributorAccess(relay, env, origin, { sendCommunityVerif
     const quotaExceeded = () => send(429, { code: "CP-4026", message: REGISTRATION_LIMIT_MESSAGE });
     const otpHash = code => createHmac("sha256", relay.maskKey).update(JSON.stringify(["contributor-otp", email, code])).digest("hex");
 
+    if (path === "/api/password-reset/send-code") {
+      if (!policy.sendEmailCodes) return fail(403);
+      if (!canResetPassword(policy)) return fail(503);
+      if (!validEmail) return fail(400);
+      if (!allow(`reset-send-ip:${ip}`, 8, 600_000)) return fail(429);
+      const verification = await verifyAuthCaptcha(data.captcha);
+      if (verification !== 200) return fail(verification);
+      if (resetMailPending >= resetMailLimit) return fail(503);
+      if (!allow(`reset-send-email:${digest(email)}`, 1, 60_000)) return fail(429);
+      resetMailPending++;
+      setImmediate(() => {
+        void deliverPasswordResetCode(email).catch(() => {
+          console.warn("[contributor] Password reset code delivery failed");
+        }).finally(() => { resetMailPending--; });
+      });
+      return send(202, { ok: true });
+    }
+    if (path === "/api/password-reset/confirm") {
+      if (!validEmail || !password || typeof data.code !== "string" || !/^\d{6}$/.test(data.code)) return fail(400);
+      if (passwordMatchesAccount(password, email)) return send(400, { code: "CP-1015" });
+      if (!allow(`reset-confirm-ip:${ip}`, 16, 600_000)) return fail(429);
+      const verification = await verifyAuthCaptcha(data.captcha);
+      if (verification !== 200) return fail(verification);
+      const owner = await confirmPasswordReset(email, password, data.code);
+      if (!owner) return fail(400);
+      if (account?.id === owner) {
+        res.setHeader("Set-Cookie", `${cookie}=; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=0`);
+      }
+      return send(200, { ok: true });
+    }
     if (path === "/api/send-code") {
       if (!policy.registration || !policy.sendEmailCodes) return fail(403);
       if (env.REGISTRATION_QUOTA?.exhausted) return quotaExceeded();
@@ -182,7 +272,8 @@ export function createContributorAccess(relay, env, origin, { sendCommunityVerif
       const user = db.prepare("SELECT * FROM contributor_accounts WHERE email=?").get(email);
       const expected = user?.password ?? `${"0".repeat(32)}:${"0".repeat(128)}`;
       const actual = await hashContributorPassword(password, expected.split(":")[0]);
-      if (!same(actual, expected) || !user) {
+      if (!same(actual, expected) || !user ||
+          db.prepare("SELECT password FROM contributor_accounts WHERE id=?").get(user.id)?.password !== expected) {
         if (user) relay.audit(user.id, "login_failed");
         return fail(401);
       }
@@ -272,7 +363,8 @@ export function createContributorAccess(relay, env, origin, { sendCommunityVerif
     loginConfig() {
       const policy = getPolicy();
       const registration = canRegister(policy);
-      return { canRegister: registration, ...(captchaReady() ? { captchaId: captchaId() } : {}),
+      return { canRegister: registration, canResetPassword: canResetPassword(policy),
+        ...(captchaReady() ? { captchaId: captchaId() } : {}),
         ...(registration ? { verifyEmail: policy.verifyEmail } : {}) };
     },
     dashboardConfig: account => ({

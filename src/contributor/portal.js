@@ -14,7 +14,8 @@ const forwardingLabel = node => ({ traffic: "转发中", idle: "有用户，当�
 const relayRevisionLabel = node => node.relayRevision == null ? "未上报" : String(node.relayRevision);
 const tiers = { entry: "基础", standard: "标准", high: "高带宽" };
 const auditKinds = { online: "节点上线", offline: "节点离线", login: "账户登录", logout: "退出登录",
-  login_failed: "登录失败", account_registered: "账户注册", account_created_by_admin: "账户创建", node_created: "创建节点",
+  login_failed: "登录失败", account_registered: "账户注册", account_created_by_admin: "账户创建",
+  password_reset: "密码重置", node_created: "创建节点",
   node_removed: "移除节点", node_expired: "节点超时未上线自动移除", node_offline_expired: "节点离线三天后自动移除", credential_rotated: "轮换接入密码",
   bandwidth_limit_changed: "调整带宽上限", node_settings_changed: "编辑节点设置",
   node_paused: "临时下线", node_resumed: "恢复分配" };

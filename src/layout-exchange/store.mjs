@@ -68,7 +68,7 @@ export function readLayoutSubmission(input, bytes, validateEmail) {
   requireInput(kind === "share" || kind === "market");
   requireInput(typeof requestId === "string" && /^[a-zA-Z0-9_-]{22,64}$/.test(requestId));
   const fields = kind === "share" ? ["kind", "requestId", "layout", "email", "source"] :
-    ["kind", "requestId", "layout", "game", "description", "icon"];
+    ["kind", "requestId", "layout", "game", "description", "icon", "listingId", "revision"];
   requireInput(Object.keys(input).every(key => fields.includes(key)));
   const encoded = encodeTouchLayouts([layout]);
   requireInput(!encoded.error, encoded.error === "size" ? 413 : 400,
@@ -91,7 +91,10 @@ export function readLayoutSubmission(input, bytes, validateEmail) {
     !hasUnsafeText(description.replaceAll("\n", "")));
   requireInput(input.icon == null || (typeof input.icon === "string" &&
     input.icon.length <= Math.ceil(maxIconBytes / 3) * 4));
-  return { kind, requestId, layout, digest, game, description, icon: input.icon ?? null };
+  const { listingId, revision } = input;
+  requireInput((listingId === undefined && revision === undefined) ||
+    (present(listingId) && Number.isSafeInteger(revision) && revision >= 0));
+  return { kind, requestId, layout, digest, game, description, icon: input.icon ?? null, listingId, revision };
 }
 
 export function openLayoutExchange(db, accountStorage, secret, mail) {
@@ -107,7 +110,7 @@ export function openLayoutExchange(db, accountStorage, secret, mail) {
     CREATE INDEX IF NOT EXISTS layout_exchange_captcha_expires ON layout_exchange_captcha(expires);
     CREATE TABLE IF NOT EXISTS layout_exchange_submissions (
       uid TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, id TEXT NOT NULL, digest TEXT NOT NULL,
-      kind TEXT NOT NULL, day INTEGER NOT NULL, listing TEXT, PRIMARY KEY(uid,id)
+      kind TEXT NOT NULL, day INTEGER NOT NULL, listing TEXT, result_status TEXT, PRIMARY KEY(uid,id)
     ) WITHOUT ROWID;
     CREATE INDEX IF NOT EXISTS layout_exchange_submissions_quota ON layout_exchange_submissions(uid,kind,day);
     CREATE INDEX IF NOT EXISTS layout_exchange_submissions_day ON layout_exchange_submissions(day);
@@ -126,7 +129,8 @@ export function openLayoutExchange(db, accountStorage, secret, mail) {
       seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE,
       author TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
       payload BLOB NOT NULL, icon BLOB, status TEXT NOT NULL CHECK (status IN ('published','rejected')),
-      created INTEGER NOT NULL, revision INTEGER NOT NULL DEFAULT 0, fingerprint TEXT NOT NULL,
+      created INTEGER NOT NULL, revision INTEGER NOT NULL DEFAULT 0, reviewed INTEGER NOT NULL DEFAULT 0,
+      fingerprint TEXT NOT NULL,
       uses INTEGER NOT NULL DEFAULT 0, shares INTEGER NOT NULL DEFAULT 0,
       score INTEGER GENERATED ALWAYS AS (2 * uses + shares) VIRTUAL
     );
@@ -142,6 +146,10 @@ export function openLayoutExchange(db, accountStorage, secret, mail) {
       uid TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, action TEXT NOT NULL,
       PRIMARY KEY(listing,uid,action)
     ) WITHOUT ROWID;
+    CREATE INDEX IF NOT EXISTS layout_exchange_likes
+      ON layout_exchange_engagement(listing) WHERE action='like';
+    CREATE INDEX IF NOT EXISTS layout_exchange_favorites
+      ON layout_exchange_engagement(uid,listing) WHERE action='favorite';
     CREATE TABLE IF NOT EXISTS layout_exchange_catalog (
       seq INTEGER PRIMARY KEY REFERENCES layout_exchange_listings(seq) ON DELETE CASCADE,
       game_key TEXT NOT NULL, game TEXT NOT NULL
@@ -152,6 +160,28 @@ export function openLayoutExchange(db, accountStorage, secret, mail) {
       DELETE FROM layout_exchange_search WHERE rowid=old.seq;
     END;
   `);
+
+  sqliteTransaction(db, () => {
+    if (!db.prepare("PRAGMA table_info(layout_exchange_submissions)").all().some(column => column.name === "result_status")) {
+      db.exec("ALTER TABLE layout_exchange_submissions ADD COLUMN result_status TEXT");
+    }
+    if (!db.prepare("PRAGMA table_info(layout_exchange_listings)").all().some(column => column.name === "reviewed")) {
+      db.exec("ALTER TABLE layout_exchange_listings ADD COLUMN reviewed INTEGER NOT NULL DEFAULT 0");
+      db.exec("UPDATE layout_exchange_listings SET reviewed=1 WHERE revision>0");
+    }
+    db.exec(`
+      WITH missing AS (
+        SELECT c.listing,count(*) AS total FROM layout_exchange_copies c
+        WHERE c.copy='market-' || c.listing AND NOT EXISTS (
+          SELECT 1 FROM layout_exchange_engagement e WHERE e.listing=c.listing AND e.uid=c.uid AND e.action='use'
+        ) GROUP BY c.listing
+      )
+      UPDATE layout_exchange_listings SET uses=uses+missing.total
+        FROM missing WHERE layout_exchange_listings.id=missing.listing;
+      INSERT OR IGNORE INTO layout_exchange_engagement(listing,uid,action)
+        SELECT listing,uid,'use' FROM layout_exchange_copies WHERE copy='market-' || listing;
+    `);
+  });
 
   function seal(context, value) {
     const iv = randomBytes(12);
@@ -169,17 +199,24 @@ export function openLayoutExchange(db, accountStorage, secret, mail) {
     return JSON.parse(Buffer.concat([cipher.update(bytes.subarray(28)), cipher.final()]).toString("utf8"));
   }
 
-  const submission = db.prepare("SELECT digest, listing FROM layout_exchange_submissions WHERE uid=? AND id=?");
+  const submission = db.prepare("SELECT digest, listing, result_status FROM layout_exchange_submissions WHERE uid=? AND id=?");
   const count = db.prepare("SELECT count(*) AS n FROM layout_exchange_submissions WHERE uid=? AND kind=? AND day=?");
   const grant = db.prepare("SELECT digest,expires FROM layout_exchange_captcha WHERE uid=? AND device=? AND scope=? AND id=?");
   const dropGrant = db.prepare("DELETE FROM layout_exchange_captcha WHERE uid=? AND device=? AND scope=? AND id=?");
   const getListing = db.prepare("SELECT * FROM layout_exchange_listings WHERE id=?");
-  const listingMeta = db.prepare("SELECT id,status,fingerprint FROM layout_exchange_listings WHERE id=?");
+  const listingMeta = db.prepare("SELECT id,author,status,fingerprint,revision,uses FROM layout_exchange_listings WHERE id=?");
+  const dropListing = db.prepare("DELETE FROM layout_exchange_listings WHERE id=? AND author=?");
   const getShare = db.prepare("SELECT * FROM layout_exchange_shares WHERE id=? AND recipient=? AND expires>?");
   const activeUser = db.prepare("SELECT 1 FROM users WHERE id=? AND locked=0");
+  const publicPublisher = db.prepare("SELECT id,username_enc,avatar_enc FROM users WHERE id=? AND locked=0");
   const findCopy = db.prepare("SELECT listing FROM layout_exchange_copies WHERE uid=? AND copy=?");
   const putCopy = db.prepare("INSERT OR IGNORE INTO layout_exchange_copies VALUES(?,?,?)");
   const addEngagement = db.prepare("INSERT OR IGNORE INTO layout_exchange_engagement VALUES(?,?,?)");
+  const removeEngagement = db.prepare("DELETE FROM layout_exchange_engagement WHERE listing=? AND uid=? AND action=?");
+  const engagement = db.prepare(`SELECT
+    (SELECT count(*) FROM layout_exchange_engagement WHERE listing=? AND action='like') AS likes,
+    EXISTS(SELECT 1 FROM layout_exchange_engagement WHERE listing=? AND uid=? AND action='like') AS liked,
+    EXISTS(SELECT 1 FROM layout_exchange_engagement WHERE listing=? AND uid=? AND action='favorite') AS favorite`);
   const addUse = db.prepare("UPDATE layout_exchange_listings SET uses=uses+1 WHERE id=?");
   const addShare = db.prepare("UPDATE layout_exchange_listings SET shares=shares+1 WHERE id=?");
 
@@ -187,7 +224,12 @@ export function openLayoutExchange(db, accountStorage, secret, mail) {
     const previous = submission.get(auth.userId, input.requestId);
     if (previous) {
       requireInput(previous.digest === input.digest, 409, "CONCURRENT_OPERATION");
-      return { result: result(previous.listing) };
+      return { result: result(previous.listing, previous.result_status) };
+    }
+    if (input.listingId) {
+      const target = listingMeta.get(input.listingId);
+      requireInput(target?.author === auth.userId, 404, "NOT_FOUND");
+      requireInput(target.revision === input.revision, 409, "CONCURRENT_OPERATION");
     }
     requireInput(count.get(auth.userId, input.kind, dayOf(now)).n < limits[input.kind], 429,
       input.kind === "share" ? "LAYOUT_SHARE_DAILY_LIMIT" : "LAYOUT_MARKET_DAILY_LIMIT");
@@ -203,8 +245,11 @@ export function openLayoutExchange(db, accountStorage, secret, mail) {
       .run(payload.userId, payload.deviceId, payload.scope, payload.requestId, payload.digest, now + 120_000);
   }
 
-  function result(id) {
-    return id ? { id, status: listingMeta.get(id)?.status ?? "rejected" } : {};
+  function result(id, status) {
+    if (!id) return {};
+    const listing = listingMeta.get(id);
+    requireInput(listing, 404, "NOT_FOUND");
+    return { id, status: status ?? listing.status };
   }
 
   function share(input, uid, hash, now) {
@@ -232,15 +277,28 @@ export function openLayoutExchange(db, accountStorage, secret, mail) {
   function publish(input, uid, now) {
     const icon = input.icon === null ? null : readLayoutIcon(input.icon);
     requireInput(input.icon === null || icon !== null);
-    const id = randomUUID();
     const status = flagged(input) ? "rejected" : "published";
     const { layout, game, description } = input;
     const content = { layout, game, description };
+    if (input.listingId) {
+      const id = input.listingId;
+      if (status === "rejected") return { id, status };
+      const { seq } = getListing.get(id);
+      const updated = db.prepare(`UPDATE layout_exchange_listings
+        SET payload=?,icon=?,status=?,revision=revision+1,reviewed=0,fingerprint=?
+        WHERE id=? AND author=? AND revision=?`).run(seal("listing:" + id, content),
+        icon && seal("icon:" + id, icon), status, fingerprint(layout), id, uid, input.revision);
+      requireInput(updated.changes, 409, "CONCURRENT_OPERATION");
+      db.prepare("DELETE FROM layout_exchange_catalog WHERE seq=?").run(seq);
+      indexListing(seq, content);
+      return { id, status };
+    }
+    const id = randomUUID();
     const inserted = db.prepare(`INSERT INTO layout_exchange_listings(id,author,payload,icon,status,created,fingerprint)
       VALUES(?,?,?,?,?,?,?)`).run(id, uid, seal("listing:" + id, content), icon && seal("icon:" + id, icon),
         status, now, fingerprint(layout));
     if (status === "published") indexListing(inserted.lastInsertRowid, content);
-    return id;
+    return { id, status };
   }
 
   function submit(auth, input, emailHash, now) {
@@ -248,19 +306,30 @@ export function openLayoutExchange(db, accountStorage, secret, mail) {
       const check = checkSubmission(auth, input, now);
       if (check.result) return check.result;
       requireInput(activeUser.get(auth.userId) && check.allowed, 403, "CAPTCHA_FAILED");
-      const id = input.kind === "market" ? publish(input, auth.userId, now) : null;
+      const publication = input.kind === "market" ? publish(input, auth.userId, now) : null;
       if (input.kind === "share") share(input, auth.userId, emailHash, now);
-      db.prepare("INSERT INTO layout_exchange_submissions VALUES(?,?,?,?,?,?)")
-        .run(auth.userId, input.requestId, input.digest, input.kind, dayOf(now), id);
+      const rejectedUpdate = input.listingId && publication.status === "rejected";
+      db.prepare("INSERT INTO layout_exchange_submissions(uid,id,digest,kind,day,listing,result_status) VALUES(?,?,?,?,?,?,?)")
+        .run(auth.userId, input.requestId, input.digest, input.kind, dayOf(now), publication?.id ?? null,
+          rejectedUpdate ? "rejected" : null);
       dropGrant.run(auth.userId, auth.deviceId, auth.scope, input.requestId);
-      return result(id);
+      return publication ?? {};
     });
   }
 
-  function describeListing(row, detailed = false) {
+  function describeEngagement(id, uid) {
+    const { likes, liked, favorite } = engagement.get(id, id, uid, id, uid);
+    return { likes, liked: Boolean(liked), favorite: Boolean(favorite) };
+  }
+
+  function publisher(id) {
+    return publicPublisher.get(id);
+  }
+
+  function describeListing(row, uid, detailed = false) {
     const { layout, game, description } = open("listing:" + row.id, row.payload);
     const item = { id: row.id, name: layout.name, game, description, createdAt: row.created, status: row.status,
-      uses: row.uses, shares: row.shares };
+      uses: row.uses, shares: row.shares, ...(uid && { author: row.author, ...describeEngagement(row.id, uid) }) };
     return detailed ? { ...item, layout, icon: row.icon ? open("icon:" + row.id, row.icon) : null,
       revision: row.revision } : item;
   }
@@ -274,22 +343,22 @@ export function openLayoutExchange(db, accountStorage, secret, mail) {
         .all(uid, now, before, limit + 1);
       describe = row => ({ id: row.id, name: open("share:" + row.id, row.payload).name, createdAt: row.created });
     } else {
-      const selection = "SELECT seq,id,payload,status,created,uses,shares FROM layout_exchange_listings WHERE seq<?";
+      const selection = "SELECT seq,id,author,payload,status,created,uses,shares FROM layout_exchange_listings WHERE seq<?";
       const predicates = {
         mine: [" AND author=?", uid],
-        review: reviewFilter === "unreviewed" ? [" AND revision=0"] :
+        review: reviewFilter === "unreviewed" ? [" AND reviewed=0"] :
           [" AND (? IS NULL OR status=?)", reviewFilter, reviewFilter]
       };
       requireInput(Object.hasOwn(predicates, view));
       const [predicate, ...params] = predicates[view];
       rows = db.prepare(selection + predicate + " ORDER BY seq DESC LIMIT ?").all(before, ...params, limit + 1);
-      describe = row => describeListing(row);
+      describe = row => describeListing(row, uid);
     }
     const selected = rows.slice(0, limit);
     return { items: selected.map(describe), next: rows.length > limit ? String(selected.at(-1).seq) : null };
   }
 
-  function marketPage(search, game, cursor) {
+  function marketPage(search, game, cursor, uid, favorites) {
     const query = listingQuery(search);
     const gameKey = listingQuery(game);
     const exactId = query.startsWith("market-") ? query.slice(7) : query;
@@ -302,6 +371,10 @@ export function openLayoutExchange(db, accountStorage, secret, mail) {
     }
     const where = ["m.status='published'", "(m.score,m.seq)<(?,?)"];
     const parameters = [beforeScore, beforeSequence];
+    if (favorites) {
+      where.push("m.id IN (SELECT listing FROM layout_exchange_engagement WHERE uid=? AND action='favorite')");
+      parameters.push(uid);
+    }
     if (gameKey) {
       where.push("c.game_key=?");
       parameters.push(gameKey);
@@ -318,12 +391,13 @@ export function openLayoutExchange(db, accountStorage, secret, mail) {
         parameters.push(query);
       }
     }
-    const rows = db.prepare(`SELECT m.seq,m.score,m.id,m.payload,m.status,m.created,m.uses,m.shares
+    const rows = db.prepare(`SELECT m.seq,m.score,m.id,m.author,m.payload,m.status,m.created,m.uses,m.shares
       FROM layout_exchange_listings m JOIN layout_exchange_catalog c ON c.seq=m.seq WHERE ${where.join(" AND ")}
       ORDER BY m.score DESC,m.seq DESC LIMIT ?`).all(...parameters, pageSize + 1);
     const selected = rows.slice(0, pageSize);
     const last = selected.at(-1);
-    return { items: selected.map(row => describeListing(row)), next: rows.length > pageSize ? last.score + "-" + last.seq : null };
+    return { items: selected.map(row => describeListing(row, uid)),
+      next: rows.length > pageSize ? last.score + "-" + last.seq : null };
   }
 
   function games(search, cursor) {
@@ -346,7 +420,25 @@ export function openLayoutExchange(db, accountStorage, secret, mail) {
     const row = getListing.get(id);
     requireInput(row && (view === "review" || (view === "market" && row.status === "published") ||
       (view === "mine" && row.author === uid)), 404, "NOT_FOUND");
-    return describeListing(row, true);
+    return describeListing(row, uid, true);
+  }
+
+  function setEngagement(uid, id, action, enabled) {
+    requireInput((action === "like" || action === "favorite") && typeof enabled === "boolean");
+    return sqliteTransaction(db, () => {
+      requireInput(activeUser.get(uid), 403, "FORBIDDEN");
+      const listing = listingMeta.get(id);
+      requireInput(listing?.status === "published", 404, "NOT_FOUND");
+      if (enabled) addEngagement.run(id, uid, action);
+      else removeEngagement.run(id, uid, action);
+      return { ...describeEngagement(id, uid), uses: listing.uses };
+    });
+  }
+
+  function deleteListing(uid, id) {
+    requireInput(activeUser.get(uid), 403, "FORBIDDEN");
+    requireInput(dropListing.run(id, uid).changes, 404, "NOT_FOUND");
+    return { id };
   }
 
   function importLayout(view, uid, id, now) {
@@ -356,7 +448,11 @@ export function openLayoutExchange(db, accountStorage, secret, mail) {
       requireInput(row?.status === "published", 404, "NOT_FOUND");
       const { layout } = open("listing:" + id, row.payload);
       const copy = "market-" + id;
-      return accountStorage.importLayout(uid, { ...layout, id: copy }, () => putCopy.run(uid, copy, id));
+      const imported = accountStorage.importLayout(uid, { ...layout, id: copy }, () => {
+        putCopy.run(uid, copy, id);
+        recordUse(id, uid);
+      });
+      return { ...imported, uses: listingMeta.get(id).uses };
     }
     requireInput(view === "inbox");
     const row = getShare.get(id, uid, now);
@@ -373,19 +469,21 @@ export function openLayoutExchange(db, accountStorage, secret, mail) {
     });
   }
 
+  function recordUse(listing, uid) {
+    if (addEngagement.run(listing, uid, "use").changes) addUse.run(listing);
+  }
+
   function markUsed(uid, id, layout) {
     const link = findCopy.get(uid, id);
     const listing = link && listingMeta.get(link.listing);
     if (listing?.status !== "published" || fingerprint(layout) !== listing.fingerprint) return;
-    sqliteTransaction(db, () => {
-      if (addEngagement.run(listing.id, uid, "use").changes) addUse.run(listing.id);
-    });
+    sqliteTransaction(db, () => recordUse(listing.id, uid));
   }
 
   function review(id, revision, status) {
     requireInput(["published", "rejected"].includes(status) && Number.isSafeInteger(revision) && revision >= 0);
     const row = getListing.get(id);
-    const update = db.prepare("UPDATE layout_exchange_listings SET status=?,revision=revision+1 WHERE id=? AND revision=?")
+    const update = db.prepare("UPDATE layout_exchange_listings SET status=?,revision=revision+1,reviewed=1 WHERE id=? AND revision=?")
       .run(status, id, revision);
     requireInput(update.changes, 409, "CONCURRENT_OPERATION");
     if (row.status !== status) {
@@ -437,7 +535,8 @@ export function openLayoutExchange(db, accountStorage, secret, mail) {
     }, 3000).unref();
   }
 
-  return { checkSubmission, allowSubmission, submit, page, marketPage, games, detail, importLayout, markUsed, review, start,
+  return { checkSubmission, allowSubmission, submit, page, marketPage, games, detail, publisher, setEngagement,
+    deleteListing, importLayout, markUsed, review, start,
     async close() {
       clearInterval(timer);
       await delivery;

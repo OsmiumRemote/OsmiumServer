@@ -1,4 +1,4 @@
-import { api, button, element, field, verifyHuman } from "./common.js";
+import { api, button, element, field, verifyPublication } from "./common.js";
 import { displayDate, form, lines, section, select, textarea } from "./forms.js";
 
 export const statuses = { pending: "待审批", queued: "等待上传R2", uploading: "正在上传R2", applied: "已生效", rejected: "已拒绝",
@@ -140,7 +140,9 @@ export function storagePage(state, action, showMessage, isAdmin) {
           mainLabel.textContent = "正在校验文件";
           sha256 = await digest(file);
         }
-        ticket = await api("upload/start", { ...target, size: file.size, sha256, captcha: await verifyHuman(state.captchaId) });
+        mainLabel.textContent = "正在等待验证";
+        const captcha = await verifyPublication(state.captchaId);
+        ticket = await api("upload/start", { ...target, size: file.size, sha256, captcha });
         if (state.uploadOrigin && (ticket.uploadUrl !== state.uploadOrigin + "/release-files/upload" ||
           !/^[A-Za-z0-9_-]{43}$/.test(ticket.capability))) throw new Error("RP-2121");
         if (!state.uploadOrigin && ticket.uploadUrl) throw new Error("RP-2121");

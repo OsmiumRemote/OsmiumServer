@@ -198,6 +198,8 @@ function normalizeVersionConfig(raw) {
 }
 __name(normalizeVersionConfig, "normalizeVersionConfig");
 __name2(normalizeVersionConfig, "normalizeVersionConfig");
+const VERSION_COMPATIBILITY_MESSAGE = "The two devices use incompatible Osmium versions. Update Osmium on both devices and try again.";
+
 function evaluateVersionCompatibility(cfg, clientVersionRaw, hostVersionRaw) {
   const clientVer = parseSemver(clientVersionRaw);
   const hostVer = parseSemver(hostVersionRaw);
@@ -214,7 +216,7 @@ function evaluateVersionCompatibility(cfg, clientVersionRaw, hostVersionRaw) {
   const hStr = hostVer.normalized;
   if ((compareSemver(clientVer, REMOTE_PROTOCOL_VERSION) < 0) !== (compareSemver(hostVer, REMOTE_PROTOCOL_VERSION) < 0)) {
     return { compatible: false, code: "VERSION_INCOMPATIBLE", clientVersion: cStr, hostVersion: hStr,
-      reason: "VERSION_INCOMPATIBLE" };
+      reason: VERSION_COMPATIBILITY_MESSAGE };
   }
   if (matchesAnyExpr(clientVer, cfg.blockedVersions)) {
     return {
@@ -1339,6 +1341,10 @@ function isWindowsOsVersion(osVersion) {
 __name(isWindowsOsVersion, "isWindowsOsVersion");
 __name2(isWindowsOsVersion, "isWindowsOsVersion");
 
+function supportsRemoteUpdate(info) {
+  return info?.tokenScope === "client" && info.capabilities?.remoteUpdate === true && isWindowsOsVersion(info.osVersion);
+}
+
 function sanitizeExtendedDisplaySpec(raw) {
   if (!raw || typeof raw !== "object") return null;
   const clampInt = (v, min, max, def) => {
@@ -1525,6 +1531,7 @@ var OsmiumSignalingHub = class extends DurableObject {
     this.confirmEmailFailMap = new Map();
     this.inFlightTwoFaTokens =   new Set();
     this.pendingQuickLaunchReqs =   new Map();
+    this.pendingRemoteUpdates = new Map();
     this.lastExpiredCleanupAt = 0;
     this.versionLoadedAt = Date.now();
     this.ctx.blockConcurrencyWhile(async () => {
@@ -2260,6 +2267,7 @@ var OsmiumSignalingHub = class extends DurableObject {
         allow_remote: isLiveForUser ? Boolean(live.info.allowRemote) : false,
         allow_remote_power: allowPower,
         allow_quick_launch: allowQuickLaunch,
+        supports_remote_update: isLiveForUser && supportsRemoteUpdate(live.info),
         wol_macs: effectiveMacs,
         wol_broadcasts: effectiveBcasts,
         wol_ready: effectiveWolReady,
@@ -2317,6 +2325,7 @@ var OsmiumSignalingHub = class extends DurableObject {
           allow_remote: Boolean(entry.info.allowRemote),
           allow_remote_power: allowPower,
           allow_quick_launch: allowQuickLaunch,
+          supports_remote_update: supportsRemoteUpdate(entry.info),
           wol_macs: effectiveMacs,
           wol_broadcasts: effectiveBcasts,
           wol_ready: effectiveWolReady,
@@ -2486,6 +2495,28 @@ var OsmiumSignalingHub = class extends DurableObject {
     return names;
   }
 
+  async _layoutExchangePublishers(exchange, keys, result) {
+    const authors = [...new Set((result.items ?? [result]).map(item => item.author).filter(Boolean))];
+    if (!authors.length) return result;
+    const publishers = await Promise.all(authors.map(async id => {
+      const row = exchange.publisher(id);
+      if (!row) return null;
+      const [username, avatar] = await Promise.all([
+        decryptField(keys.dataAesKey, row.username_enc, id).catch(() => null),
+        row.avatar_enc ? decryptField(keys.dataAesKey, row.avatar_enc, id).catch(() => null) : null
+      ]);
+      if (!username) return null;
+      return { username, avatar: validateAndCheckAvatarDataUri(avatar).value ?? null };
+    }));
+    if (result.items) {
+      const indexes = new Map(authors.map((author, index) => [author, index]));
+      return { ...result, publishers, items: result.items.map(({ author, ...item }) =>
+        ({ ...item, publisherIndex: indexes.get(author) ?? null })) };
+    }
+    const { author, ...item } = result;
+    return { ...item, publisher: publishers[0] };
+  }
+
   async _handleLayoutExchange({ request, url, pathname, method, clientIp, cfg, keys }) {
     const exchange = this.env.LAYOUT_EXCHANGE;
     if (!exchange) return errJson(404, ERR.NOT_FOUND);
@@ -2497,27 +2528,38 @@ var OsmiumSignalingHub = class extends DurableObject {
         const id = url.searchParams.get("id");
         const cursor = url.searchParams.get("cursor");
         const search = url.searchParams.get("q");
+        const favorites = url.searchParams.get("favorites");
+        if (favorites !== null && (view !== "market" || id !== null || favorites !== "1")) {
+          return errJson(400, ERR.INVALID_INPUT);
+        }
         const now = Date.now();
         if (view === "games") {
           if (id !== null) return errJson(400, ERR.INVALID_INPUT);
           return okJson(ERR.OK, exchange.games(search, cursor), 200, { "Cache-Control": "private, no-store" });
         }
         const result = id === null
-          ? view === "market" ? exchange.marketPage(search, url.searchParams.get("game"), cursor) :
+          ? view === "market" ? exchange.marketPage(search, url.searchParams.get("game"), cursor, userId, favorites === "1") :
             exchange.page(view, userId, readListingCursor(cursor), now)
           : exchange.detail(view, userId, readListingId(id), now);
-        return okJson(ERR.OK, result, 200, { "Cache-Control": "private, no-store" });
+        return okJson(ERR.OK, await this._layoutExchangePublishers(exchange, keys, result), 200,
+          { "Cache-Control": "private, no-store" });
       }
       if (method !== "POST" || pathname === "/api/account/layout-exchange") return errJson(405, ERR.INVALID_INPUT);
       const auth = this._authorizeAccountOperation(request, cfg, "acct_layout_exchange", clientIp);
-      if (pathname.endsWith("/import")) {
+      const deleting = pathname.endsWith("/delete");
+      const engagement = pathname.endsWith("/engagement");
+      if (deleting || engagement || pathname.endsWith("/import")) {
         const { parsed } = await readJsonBody(request, 512);
-        validateAuthBody(parsed, ["view", "id"]);
+        validateAuthBody(parsed, deleting ? ["id"] : engagement ? ["id", "action", "enabled"] : ["view", "id"]);
         const id = readListingId(parsed.id);
         if (!this._hasActiveLtokenSession(auth.userId, auth.deviceId, Date.now(), auth.scope)) {
           return errJson(401, ERR.ACCOUNT_AUTH_REQUIRED);
         }
-        return okJson(ERR.OK, exchange.importLayout(parsed.view, auth.userId, id, Date.now()));
+        if (engagement) {
+          return okJson(ERR.OK, exchange.setEngagement(auth.userId, id, parsed.action, parsed.enabled));
+        }
+        return okJson(ERR.OK, deleting ? exchange.deleteListing(auth.userId, id) :
+          exchange.importLayout(parsed.view, auth.userId, id, Date.now()));
       }
       const { parsed, bytes } = await readJsonBody(request, submissionBodyLimit);
       const input = readLayoutSubmission(parsed, bytes, validateEmail);
@@ -2545,6 +2587,57 @@ var OsmiumSignalingHub = class extends DurableObject {
     }
   }
 
+  async _requestRemoteUpdate(request, cfg, clientIp) {
+    const { parsed } = await readJsonBody(request, 512);
+    validateAuthBody(parsed, ["device_id"]);
+    const auth = this._authorizeAccountOperation(request, cfg, "acct_dev_update", clientIp);
+    const targetId = requireValidDeviceId(parsed.device_id);
+    if (!auth.deviceId || auth.deviceId === "000000") return errJson(403, ERR.FORBIDDEN);
+    if (auth.deviceId === targetId) return errJson(400, ERR.SELF_CONNECT);
+
+    const now = Date.now();
+    const rate = this._checkIpRate(`acct_dev_update_user:${auth.userId}`, 12, 60_000, now);
+    if (!rate.ok) return errJson(429, ERR.RATE_LIMITED, { "Retry-After": String(rate.retryAfterSec) });
+    this._pruneTimedOutDevices(now);
+    const target = this.devices.get(targetId);
+    if (!target || target.info.userId !== auth.userId || !supportsRemoteUpdate(target.info) ||
+        !this._hasActiveLtokenSession(auth.userId, targetId, now, "client")) {
+      return okJson(ERR.OK, { status: "unavailable" });
+    }
+    if (this.pendingRemoteUpdates.has(targetId) || this.pendingRemoteUpdates.size >= 256) {
+      return okJson(ERR.OK, { status: "busy" });
+    }
+    this._purgeExpiredPendingSessions(now);
+    for (const sessions of [this.activeSessions, this.pendingSessions]) {
+      for (const session of sessions.values()) {
+        if (session.hostId === targetId || session.clientId === targetId) {
+          return okJson(ERR.OK, { status: "busy" });
+        }
+      }
+    }
+
+    const requestId = crypto.randomUUID();
+    const expiresAt = now + 15_000;
+    const { promise, resolve } = Promise.withResolvers();
+    const timeout = setTimeout(resolve, expiresAt - now, "unconfirmed");
+    this.pendingRemoteUpdates.set(targetId, { requestId, expiresAt, userId: auth.userId, socket: target.ws, resolve });
+    try {
+      const delivered = sendJson(target.ws, {
+        type: "remote_update_req",
+        requestId,
+        expiresAt,
+        userId: auth.userId,
+        targetDeviceId: targetId
+      });
+      if (!delivered) {
+        return okJson(ERR.OK, { status: "unavailable" });
+      }
+      return okJson(ERR.OK, { status: await promise });
+    } finally {
+      clearTimeout(timeout);
+      this.pendingRemoteUpdates.delete(targetId);
+    }
+  }
   async _handleHttpApi(request, url) {
     const context = await this._prepareHttpApi(request, url);
     if (context instanceof Response) return context;
@@ -2567,7 +2660,9 @@ var OsmiumSignalingHub = class extends DurableObject {
         }
       }
       const exchangePath = "/api/account/layout-exchange";
-      if (pathname === exchangePath || pathname === exchangePath + "/submit" || pathname === exchangePath + "/import") {
+      if (pathname === exchangePath || pathname === exchangePath + "/submit" ||
+          pathname === exchangePath + "/import" || pathname === exchangePath + "/delete" ||
+          pathname === exchangePath + "/engagement") {
         return this._handleLayoutExchange(context);
       }
       if (pathname === "/api/account/touch-layouts" || pathname === "/api/account/touch-layouts/use") {
@@ -2587,8 +2682,9 @@ var OsmiumSignalingHub = class extends DurableObject {
           const id = url.searchParams.get("id");
           if (id !== null) {
             if (!validTouchLayoutId(id)) return errJson(400, ERR.INVALID_INPUT);
+            const revision = store.revision(auth.userId);
             const preset = await store.getItem("layout", auth.userId, id);
-            return okJson(ERR.OK, { preset });
+            return okJson(ERR.OK, { preset, revision });
           }
           const pageVersion = url.searchParams.get("version") === "2";
           const page = readStoragePage(url.searchParams, pageVersion ? STORAGE_LAYOUT_PAGE_LIMIT : STORAGE_PAGE_LIMIT);
@@ -2619,6 +2715,10 @@ var OsmiumSignalingHub = class extends DurableObject {
         if (encoded.error === "size") return errJson(413, ERR.PAYLOAD_TOO_LARGE);
         const removed = new Set(removes);
         if (encoded.error || upserts.some(preset => removed.has(preset.id))) return errJson(400, ERR.INVALID_INPUT);
+        if (!this._hasActiveLtokenSession(auth.userId, auth.deviceId, Date.now(), auth.scope)) {
+          return errJson(401, ERR.ACCOUNT_AUTH_REQUIRED);
+        }
+        if (this._getUserLockState(auth.userId).locked) return errJson(423, ERR.ACCOUNT_LOCKED);
         try {
           const result = store.changeLayouts(auth.userId, revision, upserts, removes, legacy);
           return result.error ? errJson(409, ERR.CONCURRENT_OPERATION) : okJson(ERR.OK, result);
@@ -2919,6 +3019,9 @@ var OsmiumSignalingHub = class extends DurableObject {
             this._recordTracker(tracker, false);
           }
         });
+      }
+      if (pathname === "/api/account/devices/update" && method === "POST") {
+        return this._requestRemoteUpdate(request, cfg, clientIp);
       }
       if (pathname === "/api/account/devices/power" && method === "POST") {
         const auth = this._authorizeAccountOperation(request, cfg, "acct_dev_pwr", clientIp);
@@ -4650,7 +4753,7 @@ var OsmiumSignalingHub = class extends DurableObject {
           const verCheck = this._peerVersionCompatibility(meta, target.info);
           if (!verCheck.compatible) {
             sendJson(ws, { type: "connect_reject", sessionId: msg.sessionId, hostDeviceId: targetId,
-              code: ERR.VERSION_UNSUPPORTED, reason: verCheck.reason });
+              code: ERR.VERSION_UNSUPPORTED, reason: VERSION_COMPATIBILITY_MESSAGE });
             return;
           }
           if (await this._isBlacklisted(tracker, target.info.userId, targetId, authUser.id, deviceId)) {
@@ -5517,7 +5620,7 @@ var OsmiumSignalingHub = class extends DurableObject {
             return;
           }
           if (!this._peerVersionCompatibility(target.info, meta).compatible) {
-            sendInviteReject(ERR.VERSION_UNSUPPORTED, "VERSION_INCOMPATIBLE");
+            sendInviteReject(ERR.VERSION_UNSUPPORTED, VERSION_COMPATIBILITY_MESSAGE);
             return;
           }
           let hostDeviceName = meta.deviceName || sanitizeDeviceText(msg.hostDeviceName, "Osmium PC", 64);
@@ -5754,6 +5857,15 @@ var OsmiumSignalingHub = class extends DurableObject {
             }
           }
           await this._forceDisconnectHostSession(targetHostDeviceId);
+          break;
+        }
+        case "remote_update_res": {
+          const pending = this.pendingRemoteUpdates.get(deviceId);
+          if (!pending || pending.socket !== ws || pending.requestId !== msg.requestId ||
+              pending.expiresAt <= now || pending.userId !== meta.userId || !supportsRemoteUpdate(meta) ||
+              !this._hasActiveLtokenSession(pending.userId, deviceId, now, "client") ||
+              this._getUserLockState(pending.userId).locked) return;
+          if (["started", "current", "busy", "unavailable", "failed"].includes(msg.status)) pending.resolve(msg.status);
           break;
         }
         case "quick_launch_browse_req":
@@ -6446,6 +6558,8 @@ var OsmiumSignalingHub = class extends DurableObject {
     }
     const deviceId = meta?.deviceId;
     if (!deviceId) return;
+    const pendingUpdate = this.pendingRemoteUpdates.get(deviceId);
+    if (pendingUpdate?.socket === ws) pendingUpdate.resolve("unconfirmed");
     const online = this.devices.get(deviceId);
     const offline = this.offlineDevices.get(deviceId);
     const existing = online?.ws === ws ? online : offline?.ws === ws ? offline : null;

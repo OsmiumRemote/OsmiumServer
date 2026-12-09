@@ -324,9 +324,11 @@ async function bootstrap() {
                 return await communityRelay.serveControlOrigin(req, res, relayIp);
             }
             const path = req.url?.split("?", 1)[0];
-            const layoutLimit = path === "/api/account/layout-exchange/submit" ? submissionBodyLimit
-                : path === "/api/account/layout-exchange/import" ? 512 : undefined;
-            const body = await readNodeRequestBody(req, layoutLimit, layoutLimit !== undefined);
+            const bodyLimit = path === "/api/account/layout-exchange/submit" ? submissionBodyLimit
+                : path === "/api/account/layout-exchange/import" || path === "/api/account/layout-exchange/delete" ||
+                    path === "/api/account/layout-exchange/engagement" ||
+                    path === "/api/account/devices/update" ? 512 : undefined;
+            const body = await readNodeRequestBody(req, bodyLimit, bodyLimit !== undefined);
             const webReq = buildWebRequest(req, body, abort.signal);
             const webResp = await workerDefault.fetch(webReq, env, execCtx);
             if (!res.destroyed) await sendWebResponse(res, webResp);

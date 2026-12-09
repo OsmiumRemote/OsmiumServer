@@ -80,7 +80,7 @@ export async function verifyHuman(captchaId) {
         if (proof?.lot_number) resolve(proof);
         else reject(new Error(code));
       }
-      const timeout = setTimeout(() => finish(null, "RP-503"), 120_000);
+      let timeout = setTimeout(() => finish(null, "RP-503"), 120_000);
       try {
         window.initGeetest4({ captchaId, product: "bind", language: "zho" }, instance => {
           if (settled) return instance.destroy();
@@ -88,11 +88,21 @@ export async function verifyHuman(captchaId) {
           widget.onError(() => finish(null, "RP-503"));
           widget.onClose(() => finish(null));
           widget.onSuccess(() => finish(widget.getValidate()));
-          widget.onReady(() => { if (!settled) widget.showCaptcha(); });
+          widget.onReady(() => {
+            if (settled) return;
+            clearTimeout(timeout);
+            timeout = setTimeout(() => finish(null, "RP-3001"), 180_000);
+            try { widget.showCaptcha(); } catch { finish(null, "RP-503"); }
+          });
         });
       } catch { finish(null, "RP-503"); }
     });
   } finally {
     verifying = false;
   }
+}
+
+export async function verifyPublication(captchaId) {
+  const state = await api("publishing/captcha");
+  if (state?.required !== false) return await verifyHuman(captchaId);
 }

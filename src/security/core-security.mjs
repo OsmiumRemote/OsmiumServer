@@ -1973,14 +1973,22 @@ ${isAndroidHint ? `<script nonce="${nonce}">
 
   async function sendCommunityVerification(env, to, code, purpose = "register") {
     const { smtp } = getConfig(env);
-    const isNodeCreate = purpose === "node_create";
-    await sendViaConfiguredSmtp(env, smtp, {
-      to,
-      subject: isNodeCreate ? "Osmium 社区中继创建节点验证码" : "Osmium 社区中继注册验证码",
-      body: isNodeCreate
-        ? `你正在贡献平台创建中继节点，验证码为 ${code}，10 分钟内有效。如非本人操作请忽略。`
-        : `你的注册验证码为 ${code}，10 分钟内有效。`
-    });
+    const messages = {
+      register: {
+        subject: "Osmium社区中继注册验证码",
+        body: `你的注册验证码为${code}，10分钟内有效。`
+      },
+      node_create: {
+        subject: "Osmium社区中继创建节点验证码",
+        body: `你正在贡献平台创建中继节点，验证码为${code}，10分钟内有效。如非本人操作请忽略。`
+      },
+      password_reset: {
+        subject: "Osmium贡献平台密码重置验证码",
+        body: `你的贡献者账户密码重置验证码为${code}，10分钟内有效。如非本人操作，请忽略此邮件。`
+      }
+    };
+    const message = messages[purpose] ?? messages.register;
+    await sendViaConfiguredSmtp(env, smtp, { to, ...message });
   }
 
   async function sendCommunityOfflineNotice(env, to, name, offlineSince) {
@@ -2058,6 +2066,13 @@ ${isAndroidHint ? `<script nonce="${nonce}">
     acct_dev_pwr: {
       rateMax: 30,
       rateWindowMs: 5 * 6e4,
+      requireUnlocked: true,
+      countDailyOp: false,
+      allowWebScope: true
+    },
+    acct_dev_update: {
+      rateMax: 24,
+      rateWindowMs: 60_000,
       requireUnlocked: true,
       countDailyOp: false,
       allowWebScope: true
