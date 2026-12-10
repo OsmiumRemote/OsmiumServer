@@ -3853,6 +3853,21 @@ var OsmiumSignalingHub = class extends DurableObject {
       ? { clientDelayMs: delta, hostDelayMs: 0 }
       : { clientDelayMs: 0, hostDelayMs: delta };
   }
+  _validatePendingFileSession(session, client, host) {
+    if (!session.fileTransferOnly) return true;
+    if (session.boundAuth === true && this.policy.controllers && this.policy.hosts &&
+        client.info.userId === session.clientUserId && host.info.userId === session.hostUserId &&
+        client.info.tokenScope !== "web" && host.info.tokenScope !== "web" &&
+        !client.info.accountLocked && !host.info.accountLocked &&
+        host.info.allowStandaloneFileTransfer === true) return true;
+    this._deletePendingSession(session.sessionId);
+    this._closeRelaySession(session.sessionId);
+    sendJson(client.ws, { type: "connect_reject", sessionId: session.sessionId,
+      hostDeviceId: session.hostId, code: "FILE_TRANSFER_NOT_ALLOWED" });
+    sendJson(host.ws, { type: "session_end", sessionId: session.sessionId,
+      fromDeviceId: session.clientId });
+    return false;
+  }
   _finalizeAndDispatchBridgeReady(session) {
     const client = this.devices.get(session.clientId);
     const hostEntry = this.devices.get(session.hostId);
@@ -3868,6 +3883,7 @@ var OsmiumSignalingHub = class extends DurableObject {
       }
       return false;
     }
+    if (!this._validatePendingFileSession(session, client, hostEntry)) return false;
     if (!this._peerVersionCompatibility(client.info, hostEntry.info).compatible) {
       this._deletePendingSession(session.sessionId);
       for (const entry of [client, hostEntry]) {
@@ -5029,6 +5045,8 @@ var OsmiumSignalingHub = class extends DurableObject {
           const session = this.pendingSessions.get(msg.sessionId);
           if (!session || session.hostId !== deviceId) return;
           const client = this.devices.get(session.clientId);
+          const host = this.devices.get(deviceId);
+          if (client && host && !this._validatePendingFileSession(session, client, host)) return;
           if (!client || !this._peerVersionCompatibility(client.info, meta).compatible) {
             this._deletePendingSession(msg.sessionId);
             this._sendError(ws, ERR.VERSION_UNSUPPORTED, msg.sessionId);
