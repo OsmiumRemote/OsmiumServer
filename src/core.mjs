@@ -1053,10 +1053,11 @@ function normalizeTransportCaps(raw) {
 }
 __name(normalizeTransportCaps, "normalizeTransportCaps");
 __name2(normalizeTransportCaps, "normalizeTransportCaps");
-function negotiateTransportCaps(clientCaps, hostCaps) {
+function negotiateTransportCaps(clientCaps, hostCaps, fileTransferOnly = false) {
   const cList = normalizeTransportCaps(clientCaps);
   const hSet = new Set(normalizeTransportCaps(hostCaps));
-  return cList.filter((cap) => hSet.has(cap));
+  // The standalone file channel already acknowledges and retries its own packets.
+  return cList.filter((cap) => hSet.has(cap) && (!fileTransferOnly || cap !== "kcp-v1"));
 }
 __name(negotiateTransportCaps, "negotiateTransportCaps");
 __name2(negotiateTransportCaps, "negotiateTransportCaps");
@@ -2166,14 +2167,14 @@ var OsmiumSignalingHub = class extends DurableObject {
   }
   _findActiveHostSession(hostDeviceId) {
     for (const sess of this.activeSessions.values()) {
-      if (sess.hostId === hostDeviceId && sess.established === true && sess.extendedDisplay !== true) return sess;
+      if (!sess.fileTransferOnly && sess.hostId === hostDeviceId && sess.established === true && sess.extendedDisplay !== true) return sess;
     }
     return null;
   }
   _hasReverseSession(clientId, hostId) {
     for (const sessions of [this.pendingSessions, this.activeSessions]) {
       for (const session of sessions.values()) {
-        if (session.clientId === hostId && session.hostId === clientId) return true;
+        if (!session.fileTransferOnly && session.clientId === hostId && session.hostId === clientId) return true;
       }
     }
     return false;
@@ -2460,7 +2461,7 @@ var OsmiumSignalingHub = class extends DurableObject {
     }
   }
   async _finalizeRemoteHistory(active, endedAt = Date.now()) {
-    if (!active || !active.sessionId || active.established !== true) return;
+    if (!active || active.fileTransferOnly || !active.sessionId || active.established !== true) return;
     try {
       await this.sessionHistoryStarts.get(active);
       const startedAt = Number(active.startedAt || endedAt);
@@ -3882,14 +3883,14 @@ var OsmiumSignalingHub = class extends DurableObject {
     const finalHostAudioCandidates = mergeCandidates(session.hostAudioCandidates);
     const clientTransportCaps = normalizeTransportCaps(session.clientTransportCaps);
     const hostTransportCaps = normalizeTransportCaps(session.hostTransportCaps);
-    const negotiatedCaps = negotiateTransportCaps(clientTransportCaps, hostTransportCaps);
+    const negotiatedCaps = negotiateTransportCaps(clientTransportCaps, hostTransportCaps, session.fileTransferOnly);
     const kcpEnabled = negotiatedCaps.includes("kcp-v1");
     const samePublicNetwork = this._computeSamePublicNetwork(
       [...finalClientCandidates, ...finalClientAudioCandidates],
       [...finalHostCandidates, ...finalHostAudioCandidates]
     );
     const { clientDelayMs, hostDelayMs } = this._computePunchDelays(client, hostEntry);
-    const chatSupported = Boolean(
+    const chatSupported = !session.fileTransferOnly && Boolean(
       !session.extendedDisplay &&
       !session.webrtcRequested &&
       this.policy.direct &&
@@ -3912,6 +3913,7 @@ var OsmiumSignalingHub = class extends DurableObject {
       hostAccountUserName: session.hostAccountUserName || "",
       hostDeviceName: session.hostDeviceName,
       viewOnly: Boolean(session.viewOnlyRequested),
+      fileTransferOnly: session.fileTransferOnly === true,
       extendedDisplay: Boolean(session.extendedDisplay),
       extendedDisplaySpec: session.extendedDisplaySpec || null,
       clientCandidates: finalClientCandidates,
@@ -4451,6 +4453,7 @@ var OsmiumSignalingHub = class extends DurableObject {
             clientVersion: clientVerStr,
             deviceName: sanitizeDeviceText(msg.deviceName, isWebToken ? "Osmium Web" : "Osmium PC", 64),
             allowRemote: isWebToken ? false : Boolean(msg.allowRemote),
+            allowStandaloneFileTransfer: !isMobileDev && msg.allowStandaloneFileTransfer === true,
             hasPowerProfile: Boolean(parsedPower) && !isMobileDev,
             allowRemotePower: !isMobileDev && Boolean(parsedPower?.allowRemotePower),
             allowQuickLaunch: !isMobileDev && Boolean(msg.allowQuickLaunch),
@@ -4517,6 +4520,7 @@ var OsmiumSignalingHub = class extends DurableObject {
           const cooldownRemainingMs = this._getControllerCooldownRemainingMs(newDeviceId);
           sendJson(ws, {
             type: "registered",
+            standaloneFileTransfer: true,
             sessionEndAck: true,
             guestControllerEnabled: this.policy.guestControllers && this.policy.direct,
             encryptionRequired: Boolean(this.env.COMMUNITY_RELAY),
@@ -4566,6 +4570,9 @@ var OsmiumSignalingHub = class extends DurableObject {
           const entry = this.devices.get(deviceId);
           if (!entry) return;
           if (typeof msg.allowRemote === "boolean") entry.info.allowRemote = msg.allowRemote;
+          if (typeof msg.allowStandaloneFileTransfer === "boolean" && !isMobileOsVersion(entry.info.osVersion) && entry.info.tokenScope !== "web") {
+            entry.info.allowStandaloneFileTransfer = msg.allowStandaloneFileTransfer;
+          }
           if (typeof msg.deviceName === "string") entry.info.deviceName = sanitizeDeviceText(msg.deviceName, entry.info.deviceName || "Osmium PC", 64);
           if (msg.capabilities !== void 0) entry.info.capabilities = sanitizeCapabilities(msg.capabilities);
           let quickLaunchUpdated = false;
@@ -4640,12 +4647,13 @@ var OsmiumSignalingHub = class extends DurableObject {
           }
           const webController = isWebWsSession || authUser?.tokenScope === "web";
           const webrtcRequested = msg.webrtc === true;
+          const fileTransferOnly = msg.fileTransferOnly === true;
           const relayOnly = webController || !this.policy.direct || msg.relayOnly === true;
           if (relayOnly && (webrtcRequested || !this.policy.relay)) {
             sendJson(ws, { type: "connect_reject", sessionId: msg.sessionId, code: ERR.FORBIDDEN });
             return;
           }
-          const forceEncryption = webController || this._requiresRelayEncryption(msg);
+          const forceEncryption = fileTransferOnly || webController || this._requiresRelayEncryption(msg);
           if (!this._allowsRelayKey(forceEncryption, msg.clientPublicKey, msg.enableEncryption)) {
             this._sendError(ws, ERR.SIGNALING_PROTOCOL_ERROR, msg.sessionId);
             return;
@@ -4665,6 +4673,7 @@ var OsmiumSignalingHub = class extends DurableObject {
             if (authUser.tokenScope === "web") {
               meta.osVersion = "Web";
               meta.allowRemote = false;
+              meta.allowStandaloneFileTransfer = false;
               meta.hasPowerProfile = false;
               meta.allowRemotePower = false;
               meta.allowQuickLaunch = false;
@@ -4720,7 +4729,7 @@ var OsmiumSignalingHub = class extends DurableObject {
           }
           const extendedDisplayRequested = msg.extendedDisplay === true;
           const cooldownRemainingMs = extendedDisplayRequested ? 0 : this._getControllerCooldownRemainingMs(deviceId);
-          if (cooldownRemainingMs > 0) {
+          if (!fileTransferOnly && cooldownRemainingMs > 0) {
             sendJson(ws, {
               type: "connect_cooldown",
               remainingMs: cooldownRemainingMs,
@@ -4746,7 +4755,14 @@ var OsmiumSignalingHub = class extends DurableObject {
             this._sendError(ws, ERR.DEVICE_OFFLINE, msg.sessionId);
             return;
           }
-          if (!target.info.allowRemote || (target.info.userId ? !this.policy.hosts : !this.policy.guestHosts)) {
+          if (fileTransferOnly && (!authUser.id || target.info.userId !== authUser.id ||
+              !target.info.allowStandaloneFileTransfer || webController || webrtcRequested ||
+              extendedDisplayRequested || msg.boundAuth !== true || !this.policy.hosts)) {
+            sendJson(ws, { type: "connect_reject", sessionId: msg.sessionId, hostDeviceId: targetId,
+              code: "FILE_TRANSFER_NOT_ALLOWED" });
+            return;
+          }
+          if (!fileTransferOnly && (!target.info.allowRemote || (target.info.userId ? !this.policy.hosts : !this.policy.guestHosts))) {
             this._sendError(ws, ERR.REMOTE_DISABLED, msg.sessionId);
             return;
           }
@@ -4771,13 +4787,13 @@ var OsmiumSignalingHub = class extends DurableObject {
             hostDeviceId: targetId,
             code: ERR.REVERSE_SESSION
           });
-          if (this._hasReverseSession(deviceId, targetId)) {
+          if (!fileTransferOnly && this._hasReverseSession(deviceId, targetId)) {
             rejectReverseSession();
             return;
           }
           const usage = this.policy.captcha && authUser.id ? await this._getDailyUsage(tracker, authUser.id) : { remoteCount: 0, verifiedBatches: 0 };
           const requiredBatches = Math.floor(usage.remoteCount / this.dailyCaptchaStep);
-          if (usage.remoteCount >= this.dailyCaptchaStep && usage.verifiedBatches < requiredBatches) {
+          if (!fileTransferOnly && usage.remoteCount >= this.dailyCaptchaStep && usage.verifiedBatches < requiredBatches) {
             const cfg = getConfig(this.env);
             const keys = await getKeyRing(cfg.appSecret);
             const challenge = await this._createEncryptedChallenge(
@@ -4815,7 +4831,7 @@ var OsmiumSignalingHub = class extends DurableObject {
               return;
             }
           }
-          const isSameAccount = Boolean((msg.sameAccountConnect || extendedDisplayRequested) && sameOwner);
+          const isSameAccount = Boolean((msg.sameAccountConnect || extendedDisplayRequested || fileTransferOnly) && sameOwner);
           const sameAccountAuthSecret = isSameAccount ? generateRandomToken(24) : null;
           const viewOnlyRequested = Boolean(msg.viewOnly);
           const extendedDisplaySpec = extendedDisplayRequested
@@ -4839,7 +4855,7 @@ var OsmiumSignalingHub = class extends DurableObject {
           } catch {
           }
           const hostDisplayName = sameOwner ? resolvedHostDevName : target.info.userName ? `${target.info.userName} \xB7 ${resolvedHostDevName}` : resolvedHostDevName;
-          if (this._hasReverseSession(deviceId, targetId)) {
+          if (!fileTransferOnly && this._hasReverseSession(deviceId, targetId)) {
             rejectReverseSession();
             return;
           }
@@ -4855,6 +4871,7 @@ var OsmiumSignalingHub = class extends DurableObject {
             hostAccountUserName: target.info.userName || "",
             hostDeviceName: resolvedHostDevName,
             sameAccountAuthSecret,
+            fileTransferOnly,
             viewOnlyRequested,
             extendedDisplay: extendedDisplayRequested,
             extendedDisplaySpec,
@@ -4901,6 +4918,7 @@ var OsmiumSignalingHub = class extends DurableObject {
               sameAccountAuthSecret
             } : {},
             viewOnlyRequested,
+            fileTransferOnly,
             extendedDisplay: extendedDisplayRequested,
             ...extendedDisplaySpec ? { extendedDisplaySpec } : {},
             webrtcRequested,
@@ -4945,6 +4963,7 @@ var OsmiumSignalingHub = class extends DurableObject {
           this._savePendingSession(session);
           sendJson(client.ws, {
             type: "connect_challenge",
+            fileTransferOnly: session.fileTransferOnly === true,
             sessionId: msg.sessionId,
             hostDeviceId: deviceId,
             hostName: session.hostUserName || this.devices.get(deviceId)?.info.deviceName || "Osmium Host",
@@ -5129,7 +5148,7 @@ var OsmiumSignalingHub = class extends DurableObject {
               const peerId = isClientSender ? active.hostId : active.clientId;
               const peerCands = mergeCandidates(isClientSender ? active.hostCandidates : active.clientCandidates);
               const peerAudioCands = mergeCandidates(isClientSender ? active.hostAudioCandidates : active.clientAudioCandidates);
-              const negotiatedCaps = negotiateTransportCaps(active.clientTransportCaps, active.hostTransportCaps);
+              const negotiatedCaps = negotiateTransportCaps(active.clientTransportCaps, active.hostTransportCaps, active.fileTransferOnly);
               sendJson(ws, {
                 type: "bridge_ready",
                 sessionId: active.sessionId,
@@ -5263,7 +5282,7 @@ var OsmiumSignalingHub = class extends DurableObject {
           if (isAuthorizedHost) {
             const clientId = sessionRef.clientId;
             let appliedCooldownMs = 0;
-            if (rejectCode === "INVALID_ACCESS_CODE" && clientId) {
+            if (!sessionRef.fileTransferOnly && rejectCode === "INVALID_ACCESS_CODE" && clientId) {
               appliedCooldownMs = this._grantControllerCooldown(clientId);
             }
             const client = clientId ? this.devices.get(clientId) : null;
@@ -5352,7 +5371,7 @@ var OsmiumSignalingHub = class extends DurableObject {
               [active.clientId, active.hostId].some(id => this.offlineDevices.get(id)?.info.relayRecoveryUntil > now)) {
             break;
           }
-          const capabilities = negotiateTransportCaps(active.clientTransportCaps, active.hostTransportCaps);
+          const capabilities = negotiateTransportCaps(active.clientTransportCaps, active.hostTransportCaps, active.fileTransferOnly);
           const deliver = (route, reason) => {
             const relayNode = route ? community.clientNodeInfo(route.node) : undefined;
             for (const [role, peerId] of [["client", active.clientId], ["host", active.hostId]]) {
@@ -5679,8 +5698,8 @@ var OsmiumSignalingHub = class extends DurableObject {
             active.established = true;
             active.startedAt = Date.now();
             this._saveActiveSession(active);
-            const historyStart = this._recordRemoteHistoryStart(active).catch(() => {});
-            this.sessionHistoryStarts.set(active, historyStart);
+            const historyStart = active.fileTransferOnly ? Promise.resolve() : this._recordRemoteHistoryStart(active).catch(() => {});
+            if (!active.fileTransferOnly) this.sessionHistoryStarts.set(active, historyStart);
             const estPayload = {
               type: "session_established",
               sessionId: active.sessionId,
@@ -5692,7 +5711,7 @@ var OsmiumSignalingHub = class extends DurableObject {
             const hostPeer = this.devices.get(active.hostId);
             if (clientPeer) sendJson(clientPeer.ws, estPayload);
             if (hostPeer) sendJson(hostPeer.ws, estPayload);
-            if (active.clientUserId) {
+            if (!active.fileTransferOnly && active.clientUserId) {
               try {
                 await this._incrementDailyRemoteCount(tracker, active.clientUserId);
               } catch {
@@ -5735,7 +5754,7 @@ var OsmiumSignalingHub = class extends DurableObject {
             const wasEstablished = active.established === true;
             this._deleteActiveSession(sid);
             this._closeRelaySession(sid);
-            if (wasEstablished) {
+            if (wasEstablished && !active.fileTransferOnly) {
               controllerId = active.clientId;
               hostUserId = active.hostUserId;
               clientUserId = active.clientUserId;
@@ -6305,7 +6324,7 @@ var OsmiumSignalingHub = class extends DurableObject {
         const wasEstablished = sess.established === true;
         this._deleteActiveSession(sid);
         this._closeRelaySession(sid);
-        const appliedCd = wasEstablished ? this._grantControllerCooldown(sess.clientId) : 0;
+        const appliedCd = wasEstablished && !sess.fileTransferOnly ? this._grantControllerCooldown(sess.clientId) : 0;
         const otherPeerId = sess.clientId === deviceId ? sess.hostId : sess.clientId;
         const otherPeer = this.devices.get(otherPeerId);
         if (otherPeer) {
