@@ -4453,7 +4453,7 @@ var OsmiumSignalingHub = class extends DurableObject {
             clientVersion: clientVerStr,
             deviceName: sanitizeDeviceText(msg.deviceName, isWebToken ? "Osmium Web" : "Osmium PC", 64),
             allowRemote: isWebToken ? false : Boolean(msg.allowRemote),
-            allowStandaloneFileTransfer: !isMobileDev && msg.allowStandaloneFileTransfer === true,
+            allowStandaloneFileTransfer: !isWebToken && !isMobileDev && msg.allowStandaloneFileTransfer === true,
             hasPowerProfile: Boolean(parsedPower) && !isMobileDev,
             allowRemotePower: !isMobileDev && Boolean(parsedPower?.allowRemotePower),
             allowQuickLaunch: !isMobileDev && Boolean(msg.allowQuickLaunch),
@@ -4757,7 +4757,7 @@ var OsmiumSignalingHub = class extends DurableObject {
           }
           if (fileTransferOnly && (!authUser.id || target.info.userId !== authUser.id ||
               !target.info.allowStandaloneFileTransfer || webController || webrtcRequested ||
-              extendedDisplayRequested || msg.boundAuth !== true || !this.policy.hosts)) {
+              extendedDisplayRequested || msg.viewOnly === true || msg.boundAuth !== true || !this.policy.hosts)) {
             sendJson(ws, { type: "connect_reject", sessionId: msg.sessionId, hostDeviceId: targetId,
               code: "FILE_TRANSFER_NOT_ALLOWED" });
             return;
@@ -4791,7 +4791,8 @@ var OsmiumSignalingHub = class extends DurableObject {
             rejectReverseSession();
             return;
           }
-          const usage = this.policy.captcha && authUser.id ? await this._getDailyUsage(tracker, authUser.id) : { remoteCount: 0, verifiedBatches: 0 };
+          const usage = !fileTransferOnly && this.policy.captcha && authUser.id
+            ? await this._getDailyUsage(tracker, authUser.id) : { remoteCount: 0, verifiedBatches: 0 };
           const requiredBatches = Math.floor(usage.remoteCount / this.dailyCaptchaStep);
           if (!fileTransferOnly && usage.remoteCount >= this.dailyCaptchaStep && usage.verifiedBatches < requiredBatches) {
             const cfg = getConfig(this.env);
@@ -4937,6 +4938,13 @@ var OsmiumSignalingHub = class extends DurableObject {
           if (!session || session.hostId !== deviceId) return;
           const client = this.devices.get(session.clientId);
           if (!client) return;
+          if (session.fileTransferOnly && (msg.boundAuth !== true ||
+              meta.userId !== session.hostUserId || !meta.allowStandaloneFileTransfer)) {
+            sendJson(client.ws, { type: "connect_reject", sessionId: msg.sessionId,
+              hostDeviceId: deviceId, code: "FILE_TRANSFER_NOT_ALLOWED" });
+            this._deletePendingSession(msg.sessionId);
+            return;
+          }
           if (!this._allowsRelayKey(session.forceEncryption, msg.hostPublicKey, msg.enableEncryption)) {
             this._sendError(client.ws, ERR.SIGNALING_PROTOCOL_ERROR, msg.sessionId);
             this._sendError(ws, ERR.SIGNALING_PROTOCOL_ERROR, msg.sessionId);
