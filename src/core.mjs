@@ -1,10 +1,11 @@
 import { readServicePolicy } from "./service-policy.mjs";
-import { minimumClientVersion, routeRelease } from "./release/versions.mjs";
+import { minimumClientVersion, releaseDownloadKinds, releaseDownloadSource, releasePlatforms, releaseUsesVersionCode, routeRelease } from "./release/versions.mjs";
 import { createCoreSecurity } from "./security/core-security.mjs";
 import { REGISTRATION_LIMIT_MESSAGE } from "./registration-quota.mjs";
 import { encodeTouchLayouts, validTouchLayoutId, TOUCH_LAYOUTS_MAX_BYTES } from "./touch-layouts.mjs";
 import { LayoutExchangeError, readLayoutSubmission, readListingCursor, readListingId, submissionBodyLimit } from "./layout-exchange/store.mjs";
 import { readStoragePage, STORAGE_LAYOUT_PAGE_LIMIT, STORAGE_PAGE_LIMIT } from "./storage-protocol.mjs";
+import { deviceAnnotationsBodyLimit, deviceAnnotationsPath, parseDeviceNote, validDeviceTagColor } from "./device-annotations.mjs";
 import { isIP } from "node:net";
 var __defProp = Object.defineProperty;
 var __name = (target, value) => __defProp(target, "name", { value, configurable: true });
@@ -709,12 +710,16 @@ __name2(formatUpdateVersionForClient, "formatUpdateVersionForClient");
 
 function updateManifestResponse(request, url, config, updates) {
   const platform = url.searchParams.get("platform");
-  if (platform !== "windows" && platform !== "android" && platform !== "macos") {
+  if (!releasePlatforms.includes(platform)) {
     return errJson(400, ERR.INVALID_INPUT);
   }
 
   try {
-    const arch = url.searchParams.get("arch") === "arm64" ? "arm64" : "x64";
+    const requestedArch = url.searchParams.get("arch");
+    if (platform === "linux" && requestedArch !== null && !["x64", "arm64"].includes(requestedArch)) {
+      return errJson(400, ERR.INVALID_INPUT);
+    }
+    const arch = requestedArch === "arm64" ? "arm64" : "x64";
     const routed = routeRelease(updates?.routes, platform, arch, request.headers.get("X-Client-Version"));
     const release = routed ?? (updates ? updates.manifests[platform] : config?.trim() ? JSON.parse(config)?.[platform] : null);
     const version = release?.version;
@@ -723,7 +728,8 @@ function updateManifestResponse(request, url, config, updates) {
     }
 
     const versionCode = release.versionCode;
-    if (platform === "android" && (!Number.isSafeInteger(versionCode) || versionCode < 1 || versionCode > 2147483647)) {
+    const usesVersionCode = releaseUsesVersionCode(platform);
+    if (usesVersionCode && (!Number.isSafeInteger(versionCode) || versionCode < 1 || versionCode > 2147483647)) {
       return okJson(ERR.OK, null, 200, { Vary: "X-Client-Version" });
     }
 
@@ -732,15 +738,8 @@ function updateManifestResponse(request, url, config, updates) {
     const notes = [release.notes?.[preferredLanguage], release.notes?.[otherLanguage]]
       .find((value) => typeof value === "string" && value.trim());
     const downloads = {};
-    const downloadKinds = platform === "windows"
-      ? ["installer", "portable"]
-      : platform === "macos"
-        ? ["dmg", "pkg"]
-        : ["apk"];
-    const downloadSource = platform === "windows" && url.searchParams.get("arch") === "arm64"
-      ? release.arm64?.downloads ?? release.downloads
-      : release.downloads;
-    for (const kind of downloadKinds) {
+    const downloadSource = releaseDownloadSource(release, platform, arch);
+    for (const kind of releaseDownloadKinds(platform)) {
       const link = downloadSource?.[kind];
       if (typeof link !== "string" || link.length > 4096 || !link.trim().startsWith("https://")) continue;
       try {
@@ -750,9 +749,12 @@ function updateManifestResponse(request, url, config, updates) {
       }
     }
 
+    if (platform !== "windows" && platform !== "android" && platform !== "macos" && !Object.keys(downloads).length) {
+      return okJson(ERR.OK, null, 200, { Vary: "X-Client-Version" });
+    }
     return okJson(ERR.OK, {
       version: formatUpdateVersionForClient(version, request),
-      ...(platform === "android" ? {versionCode} : {}),
+      ...(usesVersionCode ? { versionCode } : {}),
       notes: notes?.trim().slice(0, 12000) ?? "",
       downloads
     }, 200, { Vary: "X-Client-Version" });
@@ -2347,6 +2349,27 @@ var OsmiumSignalingHub = class extends DurableObject {
     });
     return list;
   }
+  async _accountDevicesWithAnnotations(tracker, keys, userId, devices) {
+    if (devices.length === 0) return devices;
+    const placeholders = devices.map(() => "?").join(",");
+    const rows = await this._execD1(tracker, async () => tracker.recordResult(
+      await this.env.DB.prepare(`SELECT device_id,note_enc,tag_color FROM user_device_annotations
+        WHERE user_id=? AND device_id IN (${placeholders})`).bind(userId, ...devices.map(device => device.device_id)).all()
+    ));
+    const byId = new Map((rows?.results ?? []).map(row => [row.device_id, row]));
+    return await Promise.all(devices.map(async device => {
+      const annotation = byId.get(device.device_id);
+      if (!annotation) return device;
+      let note = null;
+      if (annotation.note_enc) {
+        try {
+          note = await decryptField(keys.dataAesKey, annotation.note_enc, `${userId}:${device.device_id}`);
+        } catch {
+        }
+      }
+      return { ...device, note, tag_color: annotation.tag_color };
+    }));
+  }
   _broadcastQuickLaunchSync(userId) {
     if (!userId) return;
     const onlineIds = this.userOnlineDevices.get(userId);
@@ -2375,7 +2398,8 @@ var OsmiumSignalingHub = class extends DurableObject {
     const tracker = new D1UsageTracker();
     let list;
     try {
-      list = await this._buildAccountDevicesList(tracker, keys, userId, false);
+      const devices = await this._buildAccountDevicesList(tracker, keys, userId, false);
+      list = await this._accountDevicesWithAnnotations(tracker, keys, userId, devices.slice(0, ACCOUNT_DEVICE_PAGE_SIZE));
     } catch {
       return;
     } finally {
@@ -2384,7 +2408,7 @@ var OsmiumSignalingHub = class extends DurableObject {
     const payload = {
       type: "account_devices_sync",
       userId,
-      devices: list.slice(0, ACCOUNT_DEVICE_PAGE_SIZE)
+      devices: list
     };
     for (const devId of onlineIds) {
       const entry = this.devices.get(devId);
@@ -2908,7 +2932,8 @@ var OsmiumSignalingHub = class extends DurableObject {
         try {
           const devices = await this._buildAccountDevicesList(tracker, keys, auth.userId, false);
           return okJson(ERR.OK, {
-            devices: devices.slice(offset, offset + ACCOUNT_DEVICE_PAGE_SIZE),
+            devices: await this._accountDevicesWithAnnotations(tracker, keys, auth.userId,
+              devices.slice(offset, offset + ACCOUNT_DEVICE_PAGE_SIZE)),
             total_devices: devices.length,
             next_offset: offset + ACCOUNT_DEVICE_PAGE_SIZE < devices.length ? offset + ACCOUNT_DEVICE_PAGE_SIZE : null,
             max_devices: MAX_USER_DEVICES
@@ -2943,7 +2968,7 @@ var OsmiumSignalingHub = class extends DurableObject {
             this.ctx.waitUntil(this._broadcastAccountDevicesSync(auth.userId));
             this._broadcastQuickLaunchSync(auth.userId);
             return okJson(ERR.OK, {
-              devices: devices.slice(0, ACCOUNT_DEVICE_PAGE_SIZE),
+              devices: await this._accountDevicesWithAnnotations(tracker, keys, auth.userId, devices.slice(0, ACCOUNT_DEVICE_PAGE_SIZE)),
               total_devices: devices.length,
               max_devices: MAX_USER_DEVICES
             });
@@ -3010,10 +3035,39 @@ var OsmiumSignalingHub = class extends DurableObject {
             }
             this.ctx.waitUntil(this._broadcastAccountDevicesSync(auth.userId));
             return okJson(ERR.OK, {
-              devices: devices.slice(0, ACCOUNT_DEVICE_PAGE_SIZE),
+              devices: await this._accountDevicesWithAnnotations(tracker, keys, auth.userId, devices.slice(0, ACCOUNT_DEVICE_PAGE_SIZE)),
               total_devices: devices.length,
               max_devices: MAX_USER_DEVICES
             });
+          } finally {
+            this._recordTracker(tracker, false);
+          }
+        });
+      }
+      if (pathname === deviceAnnotationsPath && method === "POST") {
+        const auth = this._authorizeAccountOperation(request, cfg, "acct_dev_annotations", clientIp);
+        const { parsed } = await readJsonBody(request, deviceAnnotationsBodyLimit);
+        validateAuthBody(parsed, ["device_id", "note", "tag_color"]);
+        const deviceId = requireValidDeviceId(parsed.device_id);
+        const note = parseDeviceNote(parsed.note);
+        const color = parsed.tag_color;
+        if (note === undefined || !validDeviceTagColor(color)) return errJson(400, ERR.INVALID_INPUT);
+        return await this._withUserWriteLock(auth.userId, async () => {
+          const tracker = new D1UsageTracker();
+          try {
+            const device = await this._execD1(tracker, async () => tracker.recordResult(
+              await this.env.DB.prepare("SELECT device_id FROM user_seen_devices WHERE user_id=? AND device_id=?")
+                .bind(auth.userId, deviceId).all()
+            ));
+            if (!device?.results?.length) return errJson(404, ERR.NOT_FOUND);
+            const statement = note || color
+              ? this.env.DB.prepare(`INSERT INTO user_device_annotations (user_id,device_id,note_enc,tag_color) VALUES (?,?,?,?)
+                  ON CONFLICT(user_id,device_id) DO UPDATE SET note_enc=excluded.note_enc, tag_color=excluded.tag_color`)
+                .bind(auth.userId, deviceId, note ? await encryptField(keys.dataAesKey, note, `${auth.userId}:${deviceId}`) : null, color)
+              : this.env.DB.prepare("DELETE FROM user_device_annotations WHERE user_id=? AND device_id=?").bind(auth.userId, deviceId);
+            await this._execD1(tracker, async () => tracker.recordResult(await statement.run()));
+            this.ctx.waitUntil(this._broadcastAccountDevicesSync(auth.userId));
+            return okJson(ERR.OK, { device_id: deviceId, note, tag_color: color });
           } finally {
             this._recordTracker(tracker, false);
           }

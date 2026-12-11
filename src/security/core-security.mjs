@@ -2083,6 +2083,11 @@ ${isAndroidHint ? `<script nonce="${nonce}">
       rateWindowMs: 15 * 6e4,
       requireUnlocked: true
     },
+    acct_dev_annotations: {
+      rateMax: 40,
+      rateWindowMs: 15 * 6e4,
+      requireUnlocked: true
+    },
     acct_dev_pwr: {
       rateMax: 30,
       rateWindowMs: 5 * 6e4,

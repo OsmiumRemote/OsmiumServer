@@ -1,25 +1,48 @@
 import { button, element, field, notice } from "./common.js";
 import { check, displayDate, form, section, select, textarea } from "./forms.js";
 
-const platforms = [["windows", "Windows"], ["android", "Android"], ["macos", "macOS"]];
-const platformNames = Object.fromEntries(platforms);
+const platformNames = { windows: "Windows", android: "Android", macos: "macOS", ios: "iOS", linux: "Linux", harmonyos: "HarmonyOS" };
+const packageFields = {
+  windows: [["installer", "安装包"], ["portable", "免安装包"]],
+  android: [["apk", "APK"]],
+  macos: [["dmg", "DMG"], ["pkg", "PKG"]],
+  ios: [["ipa", "IPA"]],
+  linux: [["deb", "DEB"]],
+  harmonyos: [["hap", "HAP"], ["app", "APP"]]
+};
 export const kinds = { version: "版本更新", limits: "版本限制", routes: "版本路由", announcement: "推送公告", upload: "R2上传" };
 const versionPattern = "[0-9]+\\.[0-9]+\\.[0-9]+(?:\\.[0-9]+)?";
 const limitedVersionPattern = "(?:0|[1-9][0-9]{0,8})(?:\\.(?:0|[1-9][0-9]{0,8})){2,3}";
 const maxBlockedVersions = 64;
 
+function platformOptions(state) {
+  return Object.keys(state.manifests).filter(platform => platform in platformNames)
+    .map(platform => [platform, platformNames[platform]]);
+}
+
+function hasArchitectureLinks(platform) {
+  return platform === "windows" || platform === "linux";
+}
+
+function needsBuildNumber(platform) {
+  return platform === "android" || platform === "ios" || platform === "harmonyos";
+}
+
 function versionInputs(platform, release = {}) {
-  const types = platform === "windows" ? [["installer", "安装包"], ["portable", "免安装包"]] :
-    platform === "macos" ? [["dmg", "DMG下载链接"], ["pkg", "PKG下载链接"]] : [["apk", "APK下载链接"]];
+  const architectureLinks = hasArchitectureLinks(platform);
   const downloadFields = [];
-  for (const [name, title] of types) {
-    downloadFields.push(field(platform === "windows" ? `x64${title}链接` : title, name,
+  for (const [name, title] of packageFields[platform]) {
+    const separator = platform === "linux" ? " " : "";
+    const label = title + "下载链接";
+    downloadFields.push(field(architectureLinks ? `x64${separator}${label}` : label, name,
       { type: "url", maxlength: 4096, value: release.downloads?.[name] ?? "" }));
-    if (platform === "windows") downloadFields.push(field(`ARM64${title}链接`, "arm_" + name,
-      { type: "url", maxlength: 4096, value: release.arm64?.downloads?.[name] ?? "" }));
+    if (architectureLinks) {
+      downloadFields.push(field(`ARM64${separator}${label}`, "arm_" + name,
+        { type: "url", maxlength: 4096, value: release.arm64?.downloads?.[name] ?? "" }));
+    }
   }
   const numberFields = [field("版本号", "version", { required: true, pattern: versionPattern, value: release.version ?? "" })];
-  if (platform === "android") numberFields.push(field("Android构建号", "versionCode",
+  if (needsBuildNumber(platform)) numberFields.push(field(`${platformNames[platform]}构建号`, "versionCode",
     { type: "number", min: 1, max: 2147483647, step: 1, value: release.versionCode ?? "", required: true }));
   return [element("div", { className: "field-grid" }, numberFields), element("div", { className: "field-grid" }, downloadFields),
     textarea("中文更新说明", "notes_zh", release.notes?.["zh-CN"], { maxlength: 12000 }),
@@ -28,13 +51,13 @@ function versionInputs(platform, release = {}) {
 
 function releaseFrom(platform, values) {
   const output = { version: values.get("version"), notes: { "zh-CN": values.get("notes_zh"), "en-US": values.get("notes_en") }, downloads: {} };
-  for (const name of ["installer", "portable", "apk", "dmg", "pkg"]) {
+  for (const [name] of packageFields[platform]) {
     if (values.get(name)?.trim()) output.downloads[name] = values.get(name).trim();
   }
-  if (platform === "android") output.versionCode = Number(values.get("versionCode"));
-  if (platform === "windows") {
+  if (needsBuildNumber(platform)) output.versionCode = Number(values.get("versionCode"));
+  if (hasArchitectureLinks(platform)) {
     output.arm64 = { downloads: {} };
-    for (const name of ["installer", "portable"]) {
+    for (const [name] of packageFields[platform]) {
       if (values.get("arm_" + name)?.trim()) output.arm64.downloads[name] = values.get("arm_" + name).trim();
     }
   }
@@ -42,7 +65,7 @@ function releaseFrom(platform, values) {
 }
 
 export function versionPage(state, action, submit, artifact) {
-  const platformField = select("客户端平台", "platform", platforms, artifact?.platform);
+  const platformField = select("客户端平台", "platform", platformOptions(state), artifact?.platform);
   const picker = platformField.querySelector("select");
   platformField.classList.add("narrow");
   const editor = element("div");
@@ -184,9 +207,9 @@ export function routePage(state, action, submit) {
   function edit(index = -1, platform = routes[index]?.platform || "windows") {
     const selected = routes[index];
     const matching = selected?.platform === platform ? selected : null;
-    const platformField = select("客户端平台", "platform", platforms, platform);
+    const platformField = select("客户端平台", "platform", platformOptions(state), platform);
     platformField.querySelector("select").onchange = event => edit(index, event.target.value);
-    const arches = platform === "windows" ? [["any", "全部"], ["x64", "x64"], ["arm64", "ARM64"]] : [["any", "全部"]];
+    const arches = hasArchitectureLinks(platform) ? [["any", "全部"], ["x64", "x64"], ["arm64", "ARM64"]] : [["any", "全部"]];
     editor.replaceChildren(element("h3", {}, index < 0 ? "新增规则" : "编辑规则"), form([
       element("div", { className: "field-grid" }, platformField, select("架构", "arch", arches, matching?.arch),
         field("起始版本", "from", { pattern: versionPattern, value: matching?.from ?? "" }),

@@ -190,6 +190,16 @@ export const SQLITE_SCHEMA_STATEMENTS = [
         PRIMARY KEY (user_id, device_id)
     )`,
 
+    `CREATE TABLE IF NOT EXISTS user_device_annotations (
+        user_id TEXT NOT NULL,
+        device_id TEXT NOT NULL,
+        note_enc TEXT,
+        tag_color TEXT CHECK (tag_color IN ('blue', 'green', 'orange', 'red', 'purple')),
+        PRIMARY KEY (user_id, device_id),
+        FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+        FOREIGN KEY (user_id, device_id) REFERENCES user_seen_devices(user_id, device_id) ON DELETE CASCADE
+    )`,
+
     `CREATE TABLE IF NOT EXISTS device_id_claims (
         device_id TEXT PRIMARY KEY,
         secret_hmac TEXT NOT NULL,

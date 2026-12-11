@@ -22,6 +22,7 @@ import { startAccountBackups } from "./account-storage-backup.mjs";
 import { MainStorageLink } from "./storage-link.mjs";
 import { isReleasePath, openReleasePortal } from "./release/portal.mjs";
 import { isWindowsUpdateRequest } from "./release/windows-updates.mjs";
+import { deviceAnnotationsBodyLimit, deviceAnnotationsPath } from "./device-annotations.mjs";
 import { openLayoutExchange, submissionBodyLimit } from "./layout-exchange/store.mjs";
 import { openLayoutReview } from "./layout-exchange/review.mjs";
 
@@ -325,6 +326,7 @@ async function bootstrap() {
             }
             const path = req.url?.split("?", 1)[0];
             const bodyLimit = path === "/api/account/layout-exchange/submit" ? submissionBodyLimit
+                : path === deviceAnnotationsPath ? deviceAnnotationsBodyLimit
                 : path === "/api/account/layout-exchange/import" || path === "/api/account/layout-exchange/delete" ||
                     path === "/api/account/layout-exchange/engagement" ||
                     path === "/api/account/devices/update" ? 512 : undefined;

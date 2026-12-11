@@ -1,6 +1,14 @@
 import { requireRelease } from "./data.mjs";
 
-export const releasePlatforms = ["windows", "android", "macos"];
+const platformDownloadKinds = Object.freeze({
+  windows: ["installer", "portable"],
+  android: ["apk"],
+  macos: ["dmg", "pkg"],
+  ios: ["ipa"],
+  linux: ["deb"],
+  harmonyos: ["hap", "app"]
+});
+export const releasePlatforms = Object.keys(platformDownloadKinds);
 export const releaseKinds = ["version", "limits", "routes", "announcement"];
 export const minimumClientVersion = "1.3.0.0";
 const versionPattern = /^(0|[1-9]\d{0,8})(\.(0|[1-9]\d{0,8})){2,3}$/;
@@ -27,6 +35,23 @@ export function compareReleaseVersions(left, right) {
   return 0;
 }
 
+export function releaseDownloadKinds(platform) {
+  return platformDownloadKinds[platform];
+}
+
+export function releaseUsesVersionCode(platform) {
+  return platform === "android" || platform === "ios" || platform === "harmonyos";
+}
+
+export function releaseUsesArchDownloads(platform) {
+  return platform === "windows" || platform === "linux";
+}
+
+export function releaseDownloadSource(release, platform, arch) {
+  if (arch !== "arm64" || !releaseUsesArchDownloads(platform)) return release.downloads;
+  return release.arm64?.downloads ?? (platform === "windows" ? release.downloads : undefined);
+}
+
 export function httpsUrl(raw) {
   requireRelease(typeof raw === "string" && raw.length <= 4096 && !/[\x00-\x20\x7f]/.test(raw));
   let url;
@@ -48,17 +73,20 @@ function downloads(input, kinds, allowEmpty = false) {
 
 function manifest(platform, input) {
   requireRelease(releasePlatforms.includes(platform));
-  const kinds = platform === "windows" ? ["installer", "portable"] : platform === "macos" ? ["dmg", "pkg"] : ["apk"];
+  const kinds = releaseDownloadKinds(platform);
   const result = {
     version: releaseVersion(input?.version),
-    downloads: downloads(input.downloads, kinds),
+    downloads: downloads(input.downloads, kinds, platform === "linux"),
     notes: { "zh-CN": text(input.notes?.["zh-CN"] ?? "", 12000), "en-US": text(input.notes?.["en-US"] ?? "", 12000) }
   };
-  if (platform === "windows") {
+  if (releaseUsesArchDownloads(platform)) {
     const arm = downloads(input.arm64?.downloads, kinds, true);
-    if (Object.keys(arm).length) result.arm64 = { downloads: { ...result.downloads, ...arm } };
+    if (Object.keys(arm).length) {
+      result.arm64 = { downloads: platform === "windows" ? { ...result.downloads, ...arm } : arm };
+    }
+    requireRelease(Object.keys(result.downloads).length > 0 || result.arm64);
   }
-  if (platform === "android") {
+  if (releaseUsesVersionCode(platform)) {
     requireRelease(Number.isSafeInteger(input.versionCode) && input.versionCode > 0 && input.versionCode <= 2147483647);
     result.versionCode = input.versionCode;
   }
@@ -81,11 +109,15 @@ function route(value) {
   const platform = value?.platform;
   const arch = value?.arch || "any";
   requireRelease(releasePlatforms.includes(platform) &&
-    (arch === "any" || (platform === "windows" && ["x64", "arm64"].includes(arch))));
+    (arch === "any" || (releaseUsesArchDownloads(platform) && ["x64", "arm64"].includes(arch))));
   const from = value.from ? releaseVersion(value.from) : "";
   const through = value.through ? releaseVersion(value.through) : "";
   requireRelease(!from || !through || compareReleaseVersions(from, through) <= 0);
-  return { platform, arch, from, through, release: manifest(platform, value.release) };
+  const release = manifest(platform, value.release);
+  if (platform === "linux" && arch !== "any") {
+    requireRelease(releaseDownloadSource(release, platform, arch)?.deb);
+  }
+  return { platform, arch, from, through, release };
 }
 
 export function routeRelease(routes, platform, arch, clientVersion) {
@@ -93,6 +125,7 @@ export function routeRelease(routes, platform, arch, clientVersion) {
   const core = clientVersion.trim().replace(/^[vV]/, "").split(/[+-]/)[0];
   if (!versionPattern.test(core)) return null;
   return routes.find(item => item.platform === platform && (item.arch === "any" || item.arch === arch) &&
+    (platform !== "linux" || releaseDownloadSource(item.release, platform, arch)?.deb) &&
     (!item.from || compareReleaseVersions(core, item.from) >= 0) &&
     (!item.through || compareReleaseVersions(core, item.through) <= 0))?.release ?? null;
 }

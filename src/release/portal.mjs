@@ -8,7 +8,7 @@ import { expectMobileArtifact, mobileArtifactContentType, mobileArtifactKind, mo
 import { checkFileSize, openReleaseObjects, releaseChunkLimit } from "./objects.mjs";
 import { digestPattern } from "./processor-protocol.mjs";
 import { openRemoteReleaseObjects } from "./remote-objects.mjs";
-import { openReleaseVersions, releaseKinds, validateReleaseChange } from "./versions.mjs";
+import { openReleaseVersions, releaseKinds, releasePlatforms, validateReleaseChange } from "./versions.mjs";
 import { openDownloadPage } from "./download-page.mjs";
 import { openWindowsUpdates } from "./windows-updates.mjs";
 
@@ -302,7 +302,7 @@ export function openReleasePortal(db, env, { origin, secure, peerIp, host,
       announcements: env.ANNOUNCEMENTS.listAll(), r2: account.role === "admin" ? objects.bindingView() : null,
       grants: objects.grants(account), storage: objects.usage(), uploadOrigin: objects.origin,
       windowsUpdates: windows.available && Boolean(objects.bindingView()), mobileArtifacts: Boolean(objects.bindingView()),
-      policy: store.getSetting("policy", []), platforms: ["windows", "android", "macos"] };
+      policy: store.getSetting("policy", []), platforms: releasePlatforms };
   });
 
   add("GET", "requests", ready, (ctx, _, account) => {
