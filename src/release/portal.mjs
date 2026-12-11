@@ -9,6 +9,7 @@ import { checkFileSize, openReleaseObjects, releaseChunkLimit } from "./objects.
 import { digestPattern } from "./processor-protocol.mjs";
 import { openRemoteReleaseObjects } from "./remote-objects.mjs";
 import { openReleaseVersions, releaseKinds, releasePlatforms, validateReleaseChange } from "./versions.mjs";
+import { parseMessageId } from "../message-center.mjs";
 import { openDownloadPage } from "./download-page.mjs";
 import { openWindowsUpdates } from "./windows-updates.mjs";
 
@@ -238,7 +239,7 @@ export function openReleasePortal(db, env, { origin, secure, peerIp, host,
     else {
       releases.refresh();
       if (kind === "version") syncDownloadPage();
-      if (kind === "announcement") env.BROADCAST_ANNOUNCEMENTS?.();
+      if (kind === "message") env.BROADCAST_MESSAGE_CENTER?.();
     }
     wakeMail();
   }
@@ -299,11 +300,21 @@ export function openReleasePortal(db, env, { origin, secure, peerIp, host,
     await objects.sync?.();
     const account = ready(ctx);
     return { ...auth.view(ctx.auth), ...releases.snapshot(),
-      announcements: env.ANNOUNCEMENTS.listAll(), r2: account.role === "admin" ? objects.bindingView() : null,
+      r2: account.role === "admin" ? objects.bindingView() : null,
       grants: objects.grants(account), storage: objects.usage(), uploadOrigin: objects.origin,
       windowsUpdates: windows.available && Boolean(objects.bindingView()), mobileArtifacts: Boolean(objects.bindingView()),
       policy: store.getSetting("policy", []), platforms: releasePlatforms };
   });
+
+  add("GET", "messages", ready, ctx => {
+    const before = cursor(ctx.url.searchParams.get("before"));
+    return env.MESSAGE_CENTER.listForAdmin(before);
+  }, { audit: false });
+  add("GET", "messages/detail", ready, ctx => {
+    const item = env.MESSAGE_CENTER.getForAdmin(parseMessageId(ctx.url.searchParams.get("id")));
+    requireRelease(item, 404);
+    return item;
+  }, { audit: false });
 
   add("GET", "requests", ready, (ctx, _, account) => {
     const query = ctx.url.searchParams;
@@ -335,7 +346,7 @@ export function openReleasePortal(db, env, { origin, secure, peerIp, host,
     const kind = input.kind;
     requireRelease(releaseKinds.includes(kind));
     const data = validateReleaseChange(kind, input);
-    if (kind === "version" || kind === "announcement") await verifyPublication(ctx, input.captcha, kind);
+    if (kind === "version" || kind === "message") await verifyPublication(ctx, input.captcha, kind);
     else await auth.human(input.captcha, ctx);
     const account = ready(ctx);
     auth.limit("request-account", account.id, 20, 60 * minute);

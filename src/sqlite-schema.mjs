@@ -207,15 +207,15 @@ export const SQLITE_SCHEMA_STATEMENTS = [
         updated_at INTEGER NOT NULL
     )`,
 
-    `CREATE TABLE IF NOT EXISTS announcements (
-        id TEXT PRIMARY KEY,
+    `CREATE TABLE IF NOT EXISTS message_center (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
         title TEXT NOT NULL,
-        content TEXT NOT NULL,
-        important INTEGER NOT NULL DEFAULT 0,
-        close_delay_sec INTEGER NOT NULL DEFAULT 0,
-        enabled INTEGER NOT NULL DEFAULT 1,
+        preview TEXT NOT NULL,
+        markdown TEXT NOT NULL,
+        blocks TEXT NOT NULL,
+        enabled INTEGER NOT NULL DEFAULT 1 CHECK(enabled IN (0,1)),
         created_at INTEGER NOT NULL,
-        updated_at INTEGER NOT NULL
+        revision INTEGER NOT NULL DEFAULT 1
     )`,
 
     
@@ -236,7 +236,7 @@ export const SQLITE_SCHEMA_STATEMENTS = [
     "CREATE INDEX IF NOT EXISTS idx_device_registry_owner ON device_registry(owner_user_id)",
     "CREATE INDEX IF NOT EXISTS idx_user_seen_devices_user ON user_seen_devices(user_id, last_active_at DESC)",
     "CREATE INDEX IF NOT EXISTS idx_device_id_claims_owner ON device_id_claims(owner_user_id)",
-    "CREATE INDEX IF NOT EXISTS idx_announcements_active ON announcements(enabled, important DESC, created_at DESC)"
+    "CREATE INDEX IF NOT EXISTS idx_message_center_active ON message_center(enabled, id DESC)"
 ];
 
 export function initSqliteSchema(db) {

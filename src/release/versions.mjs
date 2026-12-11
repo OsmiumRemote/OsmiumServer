@@ -1,4 +1,5 @@
 import { requireRelease } from "./data.mjs";
+import { normalizeMessageChange } from "../message-center.mjs";
 
 const platformDownloadKinds = Object.freeze({
   windows: ["installer", "portable"],
@@ -9,7 +10,7 @@ const platformDownloadKinds = Object.freeze({
   harmonyos: ["hap", "app"]
 });
 export const releasePlatforms = Object.keys(platformDownloadKinds);
-export const releaseKinds = ["version", "limits", "routes", "announcement"];
+export const releaseKinds = ["version", "limits", "routes", "message"];
 export const minimumClientVersion = "1.3.0.0";
 const versionPattern = /^(0|[1-9]\d{0,8})(\.(0|[1-9]\d{0,8})){2,3}$/;
 const rangeToken = /^(?:>=|<=|!=|==|>|<|=|\^|~)?[vV]?(?:\d{1,9}|[xX*])(?:\.(?:\d{1,9}|[xX*])){0,3}$/;
@@ -130,20 +131,12 @@ export function routeRelease(routes, platform, arch, clientVersion) {
     (!item.through || compareReleaseVersions(core, item.through) <= 0))?.release ?? null;
 }
 
-function announcement(input) {
-  if (input?.action === "toggle") {
-    requireRelease(typeof input.id === "string" && /^[a-f0-9-]{36}$/i.test(input.id) && typeof input.enabled === "boolean");
-    return { action: "toggle", id: input.id, enabled: input.enabled };
-  }
-  requireRelease(input?.action === "create");
-  const closeDelaySec = input.important === true ? input.closeDelaySec : 0;
-  requireRelease(Number.isInteger(closeDelaySec) && closeDelaySec >= (input.important === true ? 1 : 0) && closeDelaySec <= 60);
-  return { action: "create", title: text(input.title, 120, true), content: text(input.content, 8000, true),
-    important: input.important === true, closeDelaySec, enabled: true };
-}
-
 export function validateReleaseChange(kind, input) {
-  if (kind === "announcement") return { value: announcement(input?.value) };
+  if (kind === "message") {
+    const value = normalizeMessageChange(input?.value);
+    requireRelease(value);
+    return { value };
+  }
   requireRelease(Number.isSafeInteger(input?.revision) && input.revision >= 0);
   const revision = input.revision;
   if (kind === "version") {
@@ -184,12 +177,11 @@ export function openReleaseVersions(store, env) {
   }
 
   function apply(kind, data) {
-    if (kind === "announcement") {
-      const value = data.value;
-      const outcome = value.action === "toggle"
-        ? env.ANNOUNCEMENTS.setEnabled(value.id, value.enabled) : env.ANNOUNCEMENTS.create(value);
+    requireRelease(releaseKinds.includes(kind), 409);
+    if (kind === "message") {
+      const outcome = env.MESSAGE_CENTER.apply(data.value);
       requireRelease(outcome.status === 200 || outcome.status === 201, outcome.status);
-      return { announcementId: outcome.announcement.id };
+      return { messageId: outcome.id };
     }
     const name = kind === "version" ? "manifest:" + data.platform : kind;
     requireRelease(store.getSetting(name, null).revision === data.revision, 409, 2001);

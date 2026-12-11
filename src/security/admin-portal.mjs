@@ -146,12 +146,6 @@ export function openAdminPortal(relay, env, styles, { clock = Date.now, log = co
         if (!env.RUNTIME_SETTINGS) return fail(503);
         return send(200, { fields: env.RUNTIME_SETTINGS.snapshot() });
       }
-      if (path === "/api/announcements") {
-        if (!actor) return fail(401);
-        if (actor.needsRotation) return fail(403);
-        if (!env.ANNOUNCEMENTS) return fail(503);
-        return send(200, { announcements: env.ANNOUNCEMENTS.listAll() });
-      }
       return fail(404);
     }
     if (req.method !== "POST" || req.headers.origin !== origin.origin) return fail(403);
@@ -197,28 +191,6 @@ export function openAdminPortal(relay, env, styles, { clock = Date.now, log = co
       if (!allowWindow("bandwidth", 30, now)) return fail(429);
       const status = relay.setBandwidthLimit(input.id, input.uploadLimitMbps, input.downloadLimitMbps);
       return status === 200 ? send(status, { ok: true }) : fail(status);
-    }
-    if (path === "/api/announcements") {
-      if (!env.ANNOUNCEMENTS) return fail(503);
-      if (!allowWindow("announcements", 20, now)) return fail(429);
-      const action = typeof input.action === "string" ? input.action.trim() : "create";
-      if (action === "create") {
-        const resCreate = env.ANNOUNCEMENTS.create(input);
-        if (resCreate.status !== 201) return fail(resCreate.status);
-        const pushed = Number(env.BROADCAST_ANNOUNCEMENTS?.() ?? 0);
-        return send(201, { ok: true, announcement: resCreate.announcement, pushed });
-      }
-      if (action === "toggle") {
-        const resToggle = env.ANNOUNCEMENTS.setEnabled(input.id, input.enabled === true);
-        if (resToggle.status !== 200) return fail(resToggle.status);
-        const pushed = resToggle.announcement?.enabled ? Number(env.BROADCAST_ANNOUNCEMENTS?.() ?? 0) : 0;
-        return send(200, { ok: true, announcement: resToggle.announcement, pushed });
-      }
-      if (action === "delete") {
-        const resDel = env.ANNOUNCEMENTS.remove(input.id);
-        return resDel.status === 200 ? send(200, { ok: true }) : fail(resDel.status);
-      }
-      return fail(400);
     }
     if (path !== "/api/contributors") return fail(404);
     if (!allowWindow("contributors", 20, now)) return fail(429);

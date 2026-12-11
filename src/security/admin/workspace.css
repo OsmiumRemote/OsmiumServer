@@ -29,9 +29,3 @@
 .combo-option:focus-visible { outline-offset: -2px; }
 .config-toggle { display: flex; justify-content: space-between; align-items: center; min-height: 32px; }
 .config-toggle input { min-height: 0; width: 18px; height: 18px; accent-color: var(--accent); }
-#announcement-form textarea { width: 100%; resize: vertical; font: inherit; padding: 8px 10px; border-radius: 6px; border: 1px solid var(--border); background: var(--bg); color: var(--fg); }
-.announcement-list { display: grid; gap: 10px; margin-top: 8px; }
-.announcement-item { padding: 12px; border: 1px solid var(--border); border-radius: 8px; display: grid; gap: 6px; }
-.announcement-meta { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; font-size: 12px; color: var(--muted); }
-.announcement-badge { padding: 2px 7px; border-radius: 999px; font-size: 11px; font-weight: 600; background: var(--selection); color: var(--fg); }
-.announcement-body { white-space: pre-wrap; word-break: break-word; margin: 0; font-size: 13px; }

@@ -16,7 +16,7 @@ import { openAdminPortal } from "./security/admin-portal.mjs";
 import { createRuntimeSettings } from "./runtime-settings.mjs";
 import { createSmtpUpstreamRouter, readSmtpUpstreams } from "./smtp-upstreams.mjs";
 import { monitorRegistrationQuota } from "./registration-quota.mjs";
-import { createAnnouncementStore } from "./announcements.mjs";
+import { createMessageCenter } from "./message-center.mjs";
 import { openAccountStorage } from "./account-storage.mjs";
 import { startAccountBackups } from "./account-storage-backup.mjs";
 import { MainStorageLink } from "./storage-link.mjs";
@@ -211,14 +211,13 @@ async function bootstrap() {
     const doCtx = new NodeDurableObjectCtx(stateStore);
     const registrationQuota = monitorRegistrationQuota(process.env.SMTP_REGISTRATION_QUOTA_URL, { db });
     await registrationQuota?.refresh();
-    const announcements = createAnnouncementStore(db);
     let hub;
     const env = {
         ...process.env,
         DB: dbAdapter,
         ACCOUNT_STORAGE: accountStorage,
-        ANNOUNCEMENTS: announcements,
-        BROADCAST_ANNOUNCEMENTS: () => hub?.broadcastActiveAnnouncements?.() ?? 0,
+        MESSAGE_CENTER: createMessageCenter(db),
+        BROADCAST_MESSAGE_CENTER: () => hub?.broadcastMessageCenterChanged(),
         SMTP_UPSTREAM_ROUTER: createSmtpUpstreamRouter(db, readSmtpUpstreams(process.env.SMTP_UPSTREAMS_JSON)),
         REGISTRATION_QUOTA: registrationQuota,
         COMMUNITY_RELAY: communityRelay,

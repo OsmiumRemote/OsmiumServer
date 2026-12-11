@@ -6,6 +6,7 @@ import { encodeTouchLayouts, validTouchLayoutId, TOUCH_LAYOUTS_MAX_BYTES } from 
 import { LayoutExchangeError, readLayoutSubmission, readListingCursor, readListingId, submissionBodyLimit } from "./layout-exchange/store.mjs";
 import { readStoragePage, STORAGE_LAYOUT_PAGE_LIMIT, STORAGE_PAGE_LIMIT } from "./storage-protocol.mjs";
 import { deviceAnnotationsBodyLimit, deviceAnnotationsPath, parseDeviceNote, validDeviceTagColor } from "./device-annotations.mjs";
+import { messageCenterPath, parseMessageId } from "./message-center.mjs";
 import { isIP } from "node:net";
 var __defProp = Object.defineProperty;
 var __name = (target, value) => __defProp(target, "name", { value, configurable: true });
@@ -4016,28 +4017,13 @@ var OsmiumSignalingHub = class extends DurableObject {
     });
     return true;
   }
-  getActiveAnnouncements() {
-    try {
-      return this.env?.ANNOUNCEMENTS ? this.env.ANNOUNCEMENTS.listActive() : [];
-    } catch {
-      return [];
-    }
-  }
-  broadcastActiveAnnouncements() {
-    const announcements = this.getActiveAnnouncements();
-    if (!announcements.length) return 0;
-    const payload = {
-      type: "announcement_push",
-      announcements
-    };
-    let sent = 0;
+  broadcastMessageCenterChanged() {
+    const payload = { type: "message_center_changed" };
     for (const entry of this.devices.values()) {
       if (entry?.ws && !entry.info?.heartbeatOffline) {
         sendJson(entry.ws, payload);
-        sent++;
       }
     }
-    return sent;
   }
 
   async fetch(request) {
@@ -4589,13 +4575,7 @@ var OsmiumSignalingHub = class extends DurableObject {
             userId: authUser?.id || null,
             userName: authUser?.username || null
           });
-          const activeAnnouncements = this.getActiveAnnouncements();
-          if (activeAnnouncements.length > 0) {
-            sendJson(ws, {
-              type: "announcement_push",
-              announcements: activeAnnouncements
-            });
-          }
+          sendJson(ws, { type: "message_center_changed" });
           if (cooldownRemainingMs > 0) {
             sendJson(ws, {
               type: "connect_cooldown",
@@ -6687,7 +6667,7 @@ var worker_default = {
       }
       return updateManifestResponse(request, url, env.OSMIUM_UPDATE_MANIFEST_JSON, env.RELEASE_UPDATES);
     }
-    if (url.pathname === "/api/announcements/active") {
+    if (url.pathname === messageCenterPath || url.pathname.startsWith(messageCenterPath + "/")) {
       if (request.method !== "GET") {
         return errJson(405, ERR.INVALID_INPUT, { Allow: "GET" });
       }
@@ -6695,8 +6675,16 @@ var worker_default = {
       if (!isSupportedClientVersion(reqClientVer, env.RELEASE_UPDATES?.limits)) {
         return errJson(426, ERR.VERSION_UNSUPPORTED);
       }
-      const list = env.ANNOUNCEMENTS ? env.ANNOUNCEMENTS.listActive() : [];
-      return okJson(ERR.OK, { announcements: list });
+      if (!env.MESSAGE_CENTER) return errJson(503, ERR.INTERNAL_ERROR);
+      if (url.pathname === messageCenterPath) {
+        const rawCursor = url.searchParams.get("before");
+        const before = parseMessageId(rawCursor);
+        if (rawCursor !== null && before === null) return errJson(400, ERR.INVALID_INPUT);
+        return okJson(ERR.OK, env.MESSAGE_CENTER.list(before));
+      }
+      const id = parseMessageId(url.pathname.slice(messageCenterPath.length + 1));
+      const item = id ? env.MESSAGE_CENTER.get(id) : null;
+      return item ? okJson(ERR.OK, item) : errJson(404, ERR.NOT_FOUND);
     }
     if ((request.method === "GET" || request.method === "HEAD") && url.pathname === "/" && !request.headers.has("Upgrade")) {
       return new Response(null, {

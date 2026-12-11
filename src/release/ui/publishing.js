@@ -1,5 +1,5 @@
 import { button, element, field, notice } from "./common.js";
-import { check, displayDate, form, section, select, textarea } from "./forms.js";
+import { displayDate, form, section, select, textarea } from "./forms.js";
 
 const platformNames = { windows: "Windows", android: "Android", macos: "macOS", ios: "iOS", linux: "Linux", harmonyos: "HarmonyOS" };
 const packageFields = {
@@ -10,7 +10,7 @@ const packageFields = {
   linux: [["deb", "DEB"]],
   harmonyos: [["hap", "HAP"], ["app", "APP"]]
 };
-export const kinds = { version: "版本更新", limits: "版本限制", routes: "版本路由", announcement: "推送公告", upload: "R2上传" };
+export const kinds = { version: "版本更新", limits: "版本限制", routes: "版本路由", message: "消息中心", upload: "R2上传" };
 const versionPattern = "[0-9]+\\.[0-9]+\\.[0-9]+(?:\\.[0-9]+)?";
 const limitedVersionPattern = "(?:0|[1-9][0-9]{0,8})(?:\\.(?:0|[1-9][0-9]{0,8})){2,3}";
 const maxBlockedVersions = 64;
@@ -246,16 +246,45 @@ export function routePage(state, action, submit) {
     rows, element("div", { className: "actions" }, add, save), editor);
 }
 
-export function announcementPage(state, action, submit) {
-  const create = form([field("标题", "title", { required: true, maxlength: 120 }),
-    textarea("正文", "content", "", { required: true, maxlength: 8000 }), check("重要公告", "important"),
-    field("重要公告关闭等待秒数", "closeDelaySec", { type: "number", min: 1, max: 60, value: 5, required: true })],
-  "提交公告", (_, values) => submit({ kind: "announcement", value: { action: "create", title: values.get("title"),
-    content: values.get("content"), important: values.has("important"), closeDelaySec: Number(values.get("closeDelaySec")) } }), action);
-  const rows = state.announcements.map(item => element("div", { className: "row" },
-    element("div", { className: "row-title" }, element("strong", {}, item.title), element("span", {}, displayDate(item.createdAt))),
-    element("p", {}, item.content), element("div", { className: "actions" },
-      button(item.enabled ? "下线公告" : "启用公告", event => void action(event.currentTarget, () =>
-        submit({ kind: "announcement", value: { action: "toggle", id: item.id, enabled: !item.enabled } }))))));
-  return [section("新公告", create), section("近期公告", rows.length ? rows : element("p", { className: "muted" }, "暂无公告。"))];
+export async function messagePage(api, action, submit) {
+  const editor = element("div");
+  const rows = element("div", { className: "rows" });
+
+  function edit(item) {
+    const fields = [
+      field("标题", "title", { required: true, maxlength: 120, value: item?.title ?? "" }),
+      textarea("Markdown正文", "markdown", item?.markdown ?? "", { required: true, maxlength: 12000 })
+    ];
+    if (item) fields.push(button("取消编辑", () => edit()));
+    editor.replaceChildren(section(item ? "编辑消息" : "新建消息", form(fields, item ? "提交修改" : "发布消息",
+      (_, values) => submit({ kind: "message", value: {
+        ...(item && { id: item.id, revision: item.revision }),
+        action: item ? "edit" : "create",
+        title: values.get("title"), markdown: values.get("markdown")
+      } }), action)));
+  }
+
+  async function load(before) {
+    const page = await api(before ? `messages?before=${before}` : "messages");
+    const cards = page.items.map(item => element("div", { className: "row" },
+      element("div", { className: "row-title" }, element("strong", {}, item.title),
+        element("span", {}, displayDate(item.publishedAt)), element("span", {}, item.enabled ? "已发布" : "已撤回")),
+      element("p", {}, item.preview),
+      element("div", { className: "actions" }, button("编辑", event => void action(event.currentTarget, async () => {
+        edit(await api(`messages/detail?id=${item.id}`));
+        editor.querySelector("input").focus();
+      })), button(item.enabled ? "撤回" : "重新发布", event => void action(event.currentTarget, () =>
+        submit({ kind: "message", value: {
+          action: "visibility", id: item.id, revision: item.revision, enabled: !item.enabled
+        } }))))));
+    if (!cards.length) cards.push(element("p", { className: "muted" }, "暂无消息。"));
+    const pagination = element("div", { className: "actions" });
+    if (before) pagination.append(button("返回最新", event => void action(event.currentTarget, () => load())));
+    if (page.nextBefore) pagination.append(button("下一页", event => void action(event.currentTarget, () => load(page.nextBefore))));
+    rows.replaceChildren(...cards, pagination);
+  }
+
+  edit();
+  await load();
+  return [editor, section("已发布消息", rows)];
 }

@@ -1,6 +1,6 @@
 import { api, button, byId, element, errorCode, field, notice, verifyHuman, verifyPublication } from "./common.js";
 import { check, details, displayDate, form, section, select } from "./forms.js";
-import { announcementPage, kinds, limitsPage, routePage, versionPage } from "./publishing.js";
+import { kinds, limitsPage, messagePage, routePage, versionPage } from "./publishing.js";
 import { artifactVersionLink, bindingPage, statuses, storagePage, watchProgress } from "./storage.js";
 
 const content = byId("content");
@@ -22,8 +22,8 @@ const pages = {
     () => limitsPage(state, action, submit)),
   routes: group("版本路由", "M3 10h4m0 0c3 0 3-5 6-5h4m-10 5c3 0 3 5 6 5h4m-2-12 2 2-2 2m0 6 2 2-2 2",
     () => routePage(state, action, submit)),
-  announcements: group("推送公告", "M4 11V7l10-3v10L4 11zm2 1 1 4h2l-1-3m8-6 1-.5M16 10l1 .5",
-    () => announcementPage(state, action, submit)),
+  messages: group("消息中心", "M3 4h14v10H9l-4 3v-3H3zM6 8h8m-8 3h5",
+    () => messagePage(api, action, submit)),
   approvals: group("审批与记录", "M7 4H5a1 1 0 0 0-1 1v11a1 1 0 0 0 1 1h10a1 1 0 0 0 1-1V5a1 1 0 0 0-1-1h-2M7 3h6v3H7zm0 8 2 2 4-4",
     requestPage),
   storage: group("R2文件", "M3 15V5a1 1 0 0 1 1-1h4l2 2h6a1 1 0 0 1 1 1v8a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1Z",
@@ -93,7 +93,7 @@ async function render() {
 }
 
 async function submit(input) {
-  const verify = input.kind === "version" || input.kind === "announcement" ? verifyPublication : verifyHuman;
+  const verify = input.kind === "version" || input.kind === "message" ? verifyPublication : verifyHuman;
   const result = await api("requests", { ...input, captcha: await verify(state.captchaId) });
   await refresh(result.status === "pending" ? "变更已提交，等待管理员审批。" : "变更已发布。");
 }

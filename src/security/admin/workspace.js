@@ -9,11 +9,6 @@ export function mount({ root, state, request, exit }) {
   const tokenLink = item("token-link");
   const bandwidthLink = item("bandwidth-link");
   const configLink = item("config-link");
-  const announcementsLink = item("announcements-link");
-  const announcementForm = item("announcement-form");
-  const announcementImportant = item("announcement-important");
-  const announcementDelayWrap = item("announcement-delay-wrap");
-  const announcementList = item("announcement-list");
   const configForm = item("config-form");
   let configInputs = [];
   const bandwidthForm = item("bandwidth-form");
@@ -40,18 +35,17 @@ export function mount({ root, state, request, exit }) {
     if (selected !== "access") clearToken();
     if (selected !== "bandwidth") closeOptions();
     for (const [panel, link] of [[accounts, accountLink], [access, tokenLink], [bandwidth, bandwidthLink],
-      [item("config"), configLink], [item("announcements"), announcementsLink]]) {
+      [item("config"), configLink]]) {
       panel.hidden = panel.id !== selected;
       if (panel.hidden) link.removeAttribute("aria-current");
       else link.setAttribute("aria-current", "location");
     }
     item("workspace-title").textContent =
-      { accounts: "贡献者账户", bandwidth: "节点带宽", config: "主服务设置", announcements: "公告推送", access: "管理员令牌" }[selected];
+      { accounts: "贡献者账户", bandwidth: "节点带宽", config: "主服务设置", access: "管理员令牌" }[selected];
     item("rotation-required").hidden = !needsRotation;
     accountLink.hidden = needsRotation;
     bandwidthLink.hidden = needsRotation;
     configLink.hidden = needsRotation;
-    announcementsLink.hidden = needsRotation;
   }
 
   function showBandwidth() {
@@ -262,77 +256,6 @@ export function mount({ root, state, request, exit }) {
       const { email } = await post("contributors", input);
       form.reset();
       notify(`已创建 ${email}`);
-    });
-  };
-  announcementImportant.onchange = () => {
-    announcementDelayWrap.hidden = !announcementImportant.checked;
-  };
-  async function loadAnnouncements() {
-    const { announcements } = await (await request("/api/announcements")).json();
-    if (!announcements.length) {
-      const empty = document.createElement("p");
-      empty.className = "muted";
-      empty.textContent = "暂无已发布公告。";
-      announcementList.replaceChildren(empty);
-      return;
-    }
-    announcementList.replaceChildren(...announcements.map(ann => {
-      const card = document.createElement("div");
-      card.className = "announcement-item";
-      const header = document.createElement("div");
-      header.className = "announcement-meta";
-      const title = document.createElement("strong");
-      title.textContent = ann.title;
-      const badge = document.createElement("span");
-      badge.className = "announcement-badge";
-      badge.textContent = ann.important ? `重要公告 · 等待 ${ann.closeDelaySec}s` : "普通公告";
-      const stateBadge = document.createElement("span");
-      stateBadge.textContent = ann.enabled ? "生效中" : "已停用";
-      header.append(title, badge, stateBadge);
-      const body = document.createElement("p");
-      body.className = "announcement-body";
-      body.textContent = ann.content;
-      const actions = document.createElement("div");
-      actions.className = "actions";
-      const toggleBtn = document.createElement("button");
-      toggleBtn.type = "button";
-      toggleBtn.textContent = ann.enabled ? "停用" : "启用并推送";
-      toggleBtn.onclick = () => void perform(toggleBtn, async () => {
-        await post("announcements", { action: "toggle", id: ann.id, enabled: !ann.enabled });
-        await loadAnnouncements();
-        notify(ann.enabled ? "公告已停用" : "公告已重新启用并推送");
-      });
-      const delBtn = document.createElement("button");
-      delBtn.type = "button";
-      delBtn.textContent = "删除";
-      delBtn.onclick = () => void perform(delBtn, async () => {
-        await post("announcements", { action: "delete", id: ann.id });
-        await loadAnnouncements();
-        notify("公告已删除");
-      });
-      actions.append(toggleBtn, delBtn);
-      card.append(header, body, actions);
-      return card;
-    }));
-  }
-  announcementsLink.onclick = event => {
-    event.preventDefault();
-    choose("announcements");
-    void perform(item("announcements-refresh"), loadAnnouncements);
-  };
-  item("announcements-refresh").onclick = event => void perform(event.currentTarget, loadAnnouncements);
-  announcementForm.onsubmit = event => {
-    event.preventDefault();
-    const title = announcementForm.elements.title.value.trim();
-    const content = announcementForm.elements.content.value.trim();
-    const important = announcementImportant.checked;
-    const closeDelaySec = important ? Math.max(1, Math.min(60, announcementForm.elements.closeDelaySec.valueAsNumber || 5)) : 0;
-    void perform(event.submitter, async () => {
-      const res = await post("announcements", { action: "create", title, content, important, closeDelaySec });
-      announcementForm.reset();
-      announcementDelayWrap.hidden = true;
-      await loadAnnouncements();
-      notify(`公告已发布，已实时推送给 ${res.pushed ?? 0} 台在线设备`);
     });
   };
   item("logout").onclick = event => void perform(event.currentTarget, async () => {
