@@ -4,6 +4,7 @@ import {
   LINK_HANDSHAKE_TIMEOUT, STORAGE_LINK_PATH, STORAGE_LINK_PROTOCOL, verifyUpgradeProof
 } from "./storage-channel.mjs";
 import { storageKey } from "./storage-protocol.mjs";
+import { sqliteTransaction } from "./storage-records.mjs";
 
 const maxPending = 16;
 const heartbeatMs = 15_000;
@@ -24,6 +25,7 @@ function rejectUpgrade(socket, status, reason) {
 export class MainStorageLink {
   constructor(WebSocketServer, rawKey, db) {
     this.key = storageKey(rawKey);
+    this.db = db;
     this.socket = null;
     this.pending = new Map();
     db.exec(`CREATE TABLE IF NOT EXISTS account_storage_link_nonces (
@@ -65,8 +67,11 @@ export class MainStorageLink {
     if (!client) return rejectUpgrade(socket, 401, "Unauthorized");
     if (this.socket) return rejectUpgrade(socket, 409, "Conflict");
     const now = Date.now();
-    this.expireNonce.run(now);
-    if (!this.reserveNonce.run(client.nonce, now + 100_000).changes) return rejectUpgrade(socket, 401, "Unauthorized");
+    const reserved = sqliteTransaction(this.db, () => {
+      this.expireNonce.run(now);
+      return this.reserveNonce.run(client.nonce, now + 100_000).changes;
+    }, { durable: true });
+    if (!reserved) return rejectUpgrade(socket, 401, "Unauthorized");
     this.server.handleUpgrade(req, socket, head, ws => this.bind(ws, client));
     return true;
   }

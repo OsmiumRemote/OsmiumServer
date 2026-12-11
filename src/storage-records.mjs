@@ -32,15 +32,22 @@ export function validArchiveJob(job) {
   }
 }
 
-export function sqliteTransaction(db, run) {
-  db.exec("BEGIN IMMEDIATE");
+export function sqliteTransaction(db, run, { durable = false } = {}) {
+  const previous = durable ? db.prepare("PRAGMA main.synchronous").get().synchronous : null;
+  const restore = previous === 0 || previous === 1;
+  if (restore) db.exec("PRAGMA main.synchronous = FULL");
   try {
-    const result = run();
-    db.exec("COMMIT");
-    return result;
-  } catch (error) {
-    db.exec("ROLLBACK");
-    throw error;
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      const result = run();
+      db.exec("COMMIT");
+      return result;
+    } catch (error) {
+      try { db.exec("ROLLBACK"); } catch {}
+      throw error;
+    }
+  } finally {
+    if (restore) db.exec("PRAGMA main.synchronous = " + previous);
   }
 }
 

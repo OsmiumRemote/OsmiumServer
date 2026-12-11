@@ -22,6 +22,10 @@ export function createRelaySecurity(dependencies) {
   } = dependencies;
 
   const HEARTBEAT_TIMEOUT = 10_000;
+  const CONTROL_PING_INTERVAL = 5_000;
+
+  const controlTimedOut = (state, now) => now - Math.min(state.last, state.heartbeatAckAt ?? state.last) >= HEARTBEAT_TIMEOUT ||
+    (state.controlPing !== undefined && now >= state.controlPing.deadline);
 
   const ROTATION_INTERVAL = 30 * 86_400_000;
 
@@ -343,7 +347,7 @@ export function createRelaySecurity(dependencies) {
         this.pendingNodes.get(id)?.terminate();
         this.pendingNodes.delete(id);
         if (state) {
-          this.offline(state, false, false);
+          this.offline(state, false);
           for (const pending of this.inFlight.values()) if (pending.ws === state.ws) pending.finish(false);
           state.ws.terminate();
           this.nodes.delete(id);
@@ -364,7 +368,7 @@ export function createRelaySecurity(dependencies) {
       if (req.url !== relaySocketPath) return false;
       socket.on("error", () => {});
       const reject = (status = "403 Forbidden") => socket.end(`HTTP/1.1 ${status}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`);
-      if (this.cdnControlOrigin && !viaCdn) {
+      if (this.stopping || (this.cdnControlOrigin && !viaCdn)) {
         reject();
         return true;
       }
@@ -412,7 +416,8 @@ export function createRelaySecurity(dependencies) {
       }
       const previous = this.nodes.get(id);
       if (this.pendingNodes.has(id) ||
-          previous?.ws.readyState === WebSocket.OPEN && (!node.ddns || previous.node.ip === ip)) {
+          previous?.ws.readyState === WebSocket.OPEN && !controlTimedOut(previous, this.clock()) &&
+          (!node.ddns || previous.node.ip === ip)) {
         reject();
         return true;
       }
@@ -480,6 +485,9 @@ export function createRelaySecurity(dependencies) {
       const nonce = secret(), proof = secret();
       const deadline = setTimeout(() => { if (!state.verified && state.ws === ws) ws.terminate(); }, 15_000).unref();
       ws.on("error", () => {});
+      ws.on("pong", data => {
+        if (state.controlPing?.token.equals(data)) state.controlPing = undefined;
+      });
       ws.on("close", () => {
         clearTimeout(deadline);
         if (this.pendingNodes.get(node.id) === ws) this.pendingNodes.delete(node.id);
@@ -492,7 +500,7 @@ export function createRelaySecurity(dependencies) {
       let msgWindowUntil = 0;
       let msgWindowCount = 0;
       ws.on("message", (data, binary) => {
-        if (binary || state.ws !== ws) return;
+        if (binary || this.stopping || ws.readyState !== WebSocket.OPEN) return;
         const msgNow = this.clock();
         if (msgNow >= msgWindowUntil) {
           msgWindowUntil = msgNow + 10_000;
@@ -544,7 +552,7 @@ export function createRelaySecurity(dependencies) {
             }
             const old = this.nodes.get(node.id);
             if (old) {
-              this.offline(old, false);
+              this.offline(old);
               old.ws.terminate();
             }
             this.pendingNodes.delete(node.id);
@@ -552,6 +560,9 @@ export function createRelaySecurity(dependencies) {
             state.node = confirmed;
             clearTimeout(deadline);
             state.verified = true;
+            state.last = verifiedAt;
+            state.heartbeatAckAt = verifiedAt;
+            state.nextControlPingAt = verifiedAt + CONTROL_PING_INTERVAL;
             state.bandwidthSentAt ??= this.clock();
             if (node.upload_limit_mbps !== confirmed.upload_limit_mbps || node.download_limit_mbps !== confirmed.download_limit_mbps) {
               this.send(state, { type: "bandwidth_limit", ...this.bandwidthLimits(confirmed) });
@@ -595,7 +606,7 @@ export function createRelaySecurity(dependencies) {
         }
         const bootId = typeof msg.bootId === "string" && /^[a-f0-9-]{36}$/.test(msg.bootId) ? msg.bootId : "";
         if (state.lastTraffic?.bootId === bootId) {
-          this.record(state.node.id, { region: "", isp: "", traffic: true }, 0, 0,
+          this.recordTraffic(state.node.id, now,
             Math.min(25_000_000_000, Math.max(0, metrics.inBytes - state.lastTraffic.inBytes)),
             Math.min(25_000_000_000, Math.max(0, metrics.outBytes - state.lastTraffic.outBytes)));
         }
@@ -606,8 +617,10 @@ export function createRelaySecurity(dependencies) {
           state.bandwidthApplied = false;
           state.bandwidthSentAt ??= now;
         }
-        this.quotaHeartbeat(state, msg.seq);
-        this.offerUpdate(state, msg.updateFloor, now);
+        if (this.quotaHeartbeat(state, msg.seq)) {
+          state.heartbeatAckAt = now;
+          this.offerUpdate(state, msg.updateFloor, now);
+        }
       } else if (msg.type === "quota_revoked") {
         const grant = this.accountLimits.grants.get(msg.routeId);
         if (grant?.retired && grant.ws === state.ws) {
@@ -650,9 +663,9 @@ export function createRelaySecurity(dependencies) {
       }
     },
 
-    offline(state, notify = true, countFailure = true) {
+    offline(state, countFailure = true) {
       if (state.online) {
-        this.lifecycle.disconnected(state, this.clock(), notify);
+        this.lifecycle.disconnected(state, this.clock());
         this.audit(state.node.owner, "offline", state.node.id);
       }
       state.online = false;
@@ -664,7 +677,7 @@ export function createRelaySecurity(dependencies) {
 
     connected(state, now) {
       return state.online && state.verified &&
-        now - state.last < HEARTBEAT_TIMEOUT && state.ws.readyState === WebSocket.OPEN;
+        !controlTimedOut(state, now) && state.ws.readyState === WebSocket.OPEN;
     },
 
     available(state, now) {
@@ -680,16 +693,20 @@ export function createRelaySecurity(dependencies) {
         this.pruneUnconnectedNodes(now);
       }
       for (const state of this.nodes.values()) {
+        if (state.ws.readyState !== WebSocket.OPEN) continue;
+        if (controlTimedOut(state, now) ||
+            (state.bandwidthSentAt !== null && now - state.bandwidthSentAt >= 4000)) {
+          this.closeControlSocket(state.ws, 1011);
+          this.offline(state);
+          continue;
+        }
+        if (!state.controlPing && now >= state.nextControlPingAt) {
+          const token = randomBytes(8);
+          state.controlPing = { token, deadline: now + HEARTBEAT_TIMEOUT };
+          state.nextControlPingAt = now + CONTROL_PING_INTERVAL;
+          state.ws.ping(token);
+        }
         if (state.node.hostname && this.connected(state, now) && now >= state.dnsCheckAt) this.refreshDns(state);
-        if (state.bandwidthSentAt !== null && now - state.bandwidthSentAt >= 4000 &&
-            state.ws.readyState === WebSocket.OPEN) {
-          this.offline(state);
-          state.ws.terminate();
-        }
-        if (state.online && now - state.last >= HEARTBEAT_TIMEOUT) {
-          this.offline(state);
-          state.ws.terminate();
-        }
         this.inspectRoutingHealth(state, now);
         if (this.connected(state, now) && now - state.node.rotated >= ROTATION_INTERVAL &&
             (!state.rotation || now - state.rotation.at > 60_000)) {
@@ -714,6 +731,7 @@ export function createRelaySecurity(dependencies) {
       this.lifecycle.notices(this, now);
       sampleRelayNodes(this, now);
       this.drainQueue();
+      this.flushTelemetry(now);
     },
 
     candidates(route) {

@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { initSqliteSchema } from "./sqlite-schema.mjs";
+import { sqliteTransaction } from "./storage-records.mjs";
 
 const SRC_DIR = path.dirname(fileURLToPath(import.meta.url));
 const PROJECT_ROOT = path.resolve(SRC_DIR, "..");
@@ -161,11 +162,10 @@ export class SqliteD1Adapter {
         return new SqlitePreparedStatement(this, sql, []);
     }
 
-    async batch(statements) {
+    async batch(statements, options) {
         if (!Array.isArray(statements) || statements.length === 0) return [];
-        const out = [];
-        this.db.exec("BEGIN IMMEDIATE");
-        try {
+        return sqliteTransaction(this.db, () => {
+            const out = [];
             for (const s of statements) {
                 const sql = s._sql;
                 const stmt = this._getCachedStmt(sql);
@@ -192,12 +192,8 @@ export class SqliteD1Adapter {
                     });
                 }
             }
-            this.db.exec("COMMIT");
             return out;
-        } catch (err) {
-            try { this.db.exec("ROLLBACK"); } catch {}
-            throw err;
-        }
+        }, options);
     }
 
     async close() {

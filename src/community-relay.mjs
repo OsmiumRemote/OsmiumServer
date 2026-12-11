@@ -6,6 +6,7 @@ import { RelayRoutingHealth, relayNetwork } from "./relay-routing-health.mjs";
 import { RelayPathHistory, compareRelayPaths, relayLatencyToleranceMs } from "./relay-path-history.mjs";
 import { RelayNodeLifecycle, chinaDate } from "./relay-node-lifecycle.mjs";
 import { relayHostname, relayResolver } from "./relay-dns.mjs";
+import { sqliteTransaction } from "./storage-records.mjs";
 import { createHash, createHmac, createPublicKey, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { Resolver } from "node:dns/promises";
 import { openSync, closeSync, readSync, fstatSync } from "node:fs";
@@ -19,6 +20,7 @@ const mainlandChina = "CN";
 const queueLifetimeMs = 120_000;
 const queueLimit = 1000;
 const relayPrepareTimeoutMs = 1_800;
+const telemetryIntervalMs = 5_000;
 const requestedBandwidth = { video: 9_000_000, audio: 250_000 };
 const maxRelayUpdateMessageBytes = 90 * 1024;
 const validBandwidth = value => Number.isSafeInteger(value) && value >= 1 && value <= 100_000;
@@ -70,7 +72,7 @@ const nodeDefinition = `(
   download_limit_mbps INTEGER NOT NULL DEFAULT 8 CHECK(download_limit_mbps BETWEEN 1 AND 100000),
   origin_key TEXT, pending_origin_key TEXT,
   last_seen_at INTEGER, total_online_ms INTEGER NOT NULL DEFAULT 0,
-  offline_since INTEGER, offline_notice INTEGER NOT NULL DEFAULT 0,
+  offline_since INTEGER, offline_notice INTEGER NOT NULL DEFAULT 0, offline_notice_at INTEGER,
   endpoint_verified INTEGER NOT NULL DEFAULT 0 CHECK(endpoint_verified IN (0,1))
 )`;
 
@@ -142,7 +144,7 @@ export function openCommunitySchema(db) {
     db.exec("ALTER TABLE community_nodes ADD COLUMN pending_origin_key TEXT");
   }
   for (const [name, definition] of Object.entries({ last_seen_at: "INTEGER", total_online_ms: "INTEGER NOT NULL DEFAULT 0",
-    offline_since: "INTEGER", offline_notice: "INTEGER NOT NULL DEFAULT 0" })) {
+    offline_since: "INTEGER", offline_notice: "INTEGER NOT NULL DEFAULT 0", offline_notice_at: "INTEGER" })) {
     if (!nodeColumns.has(name)) db.exec(`ALTER TABLE community_nodes ADD COLUMN ${name} ${definition}`);
   }
   const legacyUnique = db.prepare(`SELECT 1 FROM pragma_index_list('community_nodes') AS indexes WHERE origin='u'
@@ -150,7 +152,7 @@ export function openCommunitySchema(db) {
   if (legacyUnique) {
     const fields = `id,owner,name,name_key,ip,management_port,user_port,credential,pending,rotated,
       bandwidth_limit_mbps,created_at,first_online_at,hostname,ddns,paused,upload_limit_mbps,
-      download_limit_mbps,origin_key,pending_origin_key,last_seen_at,total_online_ms,offline_since,offline_notice`;
+      download_limit_mbps,origin_key,pending_origin_key,last_seen_at,total_online_ms,offline_since,offline_notice,offline_notice_at`;
     db.exec("SAVEPOINT relay_endpoint_claims");
     try {
       db.exec(`CREATE TABLE community_nodes_migrated ${nodeDefinition};
@@ -296,8 +298,13 @@ export class CommunityRelay {
     this.accountLimits = new RelayAccountLimits();
     this.quotaFenceUntil = 0;
     this.stopping = false;
+    this.pendingTraffic = new Map();
+    this.nextTelemetryFlush = this.clock() + telemetryIntervalMs;
     this.wss = new WebSocketServer({ noServer: true, maxPayload: 32 * 1024, perMessageDeflate: false });
     openCommunitySchema(db);
+    this.recordDaily = db.prepare(`INSERT INTO community_daily VALUES(?,?,?,?,?,?,?,?)
+      ON CONFLICT DO UPDATE SET succeeded=succeeded+excluded.succeeded, failed=failed+excluded.failed,
+      upstream=upstream+excluded.upstream, downstream=downstream+excluded.downstream`);
     this.attemptFeedback = new RelayAttemptFeedback(db);
     this.lifecycle = new RelayNodeLifecycle(db, clock);
   }
@@ -404,6 +411,13 @@ export class CommunityRelay {
     }
   }
 
+  closeControlSocket(ws, code) {
+    if (ws.readyState === WebSocket.CLOSED) return;
+    const deadline = setTimeout(() => ws.terminate(), 1500).unref();
+    ws.once("close", () => clearTimeout(deadline));
+    if (ws.readyState === WebSocket.OPEN) ws.close(code);
+  }
+
   offerUpdate(state, floor, now) {
     const release = this.updateRelease;
     if (!release || !Number.isSafeInteger(floor) || floor < 1 || floor >= release.revision ||
@@ -417,11 +431,37 @@ export class CommunityRelay {
 
   record(node, geo, succeeded, failed, input = 0, output = 0) {
     if (!(succeeded || failed || input || output)) return;
-    this.db.prepare(`INSERT INTO community_daily VALUES(?,?,?,?,?,?,?,?)
-      ON CONFLICT DO UPDATE SET succeeded=succeeded+excluded.succeeded, failed=failed+excluded.failed,
-      upstream=upstream+excluded.upstream, downstream=downstream+excluded.downstream`)
-      .run(node, chinaDate(this.clock()), geo.traffic ? "" : geo.region || "未知",
-        geo.traffic ? "" : geo.isp || "未知", succeeded, failed, input, output);
+    this.recordDaily.run(node, chinaDate(this.clock()), geo.traffic ? "" : geo.region || "未知",
+      geo.traffic ? "" : geo.isp || "未知", succeeded, failed, input, output);
+  }
+
+  recordTraffic(node, now, ingress, egress) {
+    if (!(ingress || egress)) return;
+    const day = chinaDate(now);
+    let nodes = this.pendingTraffic.get(day);
+    if (!nodes) {
+      nodes = new Map();
+      this.pendingTraffic.set(day, nodes);
+    }
+    const counts = nodes.get(node) ?? { ingress: 0, egress: 0 };
+    counts.ingress += ingress;
+    counts.egress += egress;
+    nodes.set(node, counts);
+  }
+
+  flushTelemetry(now, force = false) {
+    if (!force && now < this.nextTelemetryFlush) return;
+    this.nextTelemetryFlush = now + telemetryIntervalMs;
+    this.lifecycle.checkpointOnline(this.nodes.values());
+    if (!this.pendingTraffic.size) return;
+    sqliteTransaction(this.db, () => {
+      for (const [day, nodes] of this.pendingTraffic) {
+        for (const [node, { ingress, egress }] of nodes) {
+          this.recordDaily.run(node, day, "", "", 0, 0, ingress, egress);
+        }
+      }
+    });
+    this.pendingTraffic.clear();
   }
 
   recordAttemptFailure(state, route, stage) {
@@ -841,8 +881,12 @@ export class CommunityRelay {
     const node = this.db.prepare("SELECT paused FROM community_nodes WHERE id=? AND owner=?").get(id, owner);
     if (!node) return 404;
     if (Boolean(node.paused) === paused) return 200;
-    this.db.prepare("UPDATE community_nodes SET paused=?, offline_notice=0 WHERE id=?").run(Number(paused), id);
     const state = this.nodes.get(id);
+    const now = this.clock();
+    const reopenedAt = !paused && !(state && this.connected(state, now)) ? now : null;
+    this.db.prepare(`UPDATE community_nodes SET paused=?, offline_notice=0, offline_notice_at=NULL,
+      offline_since=CASE WHEN first_online_at IS NOT NULL THEN COALESCE(?,offline_since) ELSE NULL END
+      WHERE id=?`).run(Number(paused), reopenedAt, id);
     if (state) {
       state.node.paused = Number(paused);
       if (paused) {
@@ -923,7 +967,7 @@ export class CommunityRelay {
       spare += grant.bps - bps;
       return { grant, bps };
     });
-    if (!this.send(state, { type: "heartbeat_ack", seq, quotas: quotas.map(({ grant, bps }) => [grant.id, bps]) })) return;
+    if (!this.send(state, { type: "heartbeat_ack", seq, quotas: quotas.map(({ grant, bps }) => [grant.id, bps]) })) return false;
     for (const { grant, bps } of quotas) {
       grant.until = state.last + relayLeaseMs;
       const priorKbps = this.videoKbps(grant);
@@ -931,6 +975,7 @@ export class CommunityRelay {
       const currentKbps = this.videoKbps(grant);
       if (grant.route.grant === grant && currentKbps !== priorKbps) grant.route.notifyQuota?.(grant.id, currentKbps);
     }
+    return true;
   }
 
   videoKbps(grant) {
@@ -1208,6 +1253,11 @@ export class CommunityRelay {
       COALESCE(sum(failed) FILTER (WHERE node=''),0) AS unassigned`;
     const dayTotals = this.db.prepare(`SELECT COALESCE(sum(upstream),0) AS ingress,
       COALESCE(sum(downstream),0) AS egress, ${channelTotals} FROM community_daily WHERE day=?`).get(day);
+    const pending = this.pendingTraffic.get(day);
+    for (const { ingress, egress } of pending?.values() ?? []) {
+      dayTotals.ingress += ingress;
+      dayTotals.egress += egress;
+    }
     const by = field => this.db.prepare(`SELECT ${field} AS name, ${channelTotals}
       FROM community_daily WHERE day=? AND ${field}<>'' GROUP BY ${field} ORDER BY name`).all(day);
     const publicNodes = data.map(({ row, geo, available, health, connection, forwarding, relayRevision, tier, activeUsers, inBps, outBps }) =>
@@ -1219,7 +1269,16 @@ export class CommunityRelay {
         sum(d.upstream) AS ingress, sum(d.downstream) AS egress FROM community_daily d
         INNER JOIN community_nodes n ON n.id=d.node WHERE d.day=? AND n.owner=? GROUP BY d.node`)
         .all(day, owner).map(row => [row.node, row]));
-      nodes = data.filter(entry => entry.row.owner === owner).map(({ row, state, geo, ...metrics }) => ({
+      const ownNodes = data.filter(entry => entry.row.owner === owner);
+      for (const { row } of ownNodes) {
+        const traffic = pending?.get(row.id);
+        if (!traffic) continue;
+        const today = daily.get(row.id) ?? { succeeded: 0, failed: 0, ingress: 0, egress: 0 };
+        today.ingress += traffic.ingress;
+        today.egress += traffic.egress;
+        daily.set(row.id, today);
+      }
+      nodes = ownNodes.map(({ row, state, geo, ...metrics }) => ({
         id: row.id, name: row.name, ip: row.ip, managementPort: row.management_port, userPort: row.user_port,
         hostname: row.hostname, ddns: Boolean(row.ddns), paused: Boolean(row.paused),
         uploadLimitMbps: row.upload_limit_mbps, downloadLimitMbps: row.download_limit_mbps,
@@ -1264,11 +1323,13 @@ export class CommunityRelay {
   shutdown() {
     this.stopping = true;
     clearInterval(this.timer);
-    for (const state of this.nodes.values()) {
-      if (state.online) this.lifecycle.checkpoint(state, state.last);
+    try {
+      this.flushTelemetry(this.clock(), true);
+    } catch {
+      console.error("[community-relay] Final telemetry write failed");
     }
-    for (const ws of this.wss.clients) ws.terminate();
-    this.wss.close();
+    for (const ws of this.wss.clients) this.closeControlSocket(ws, 1012);
+    return Promise.all([new Promise(resolve => this.wss.close(resolve)), this.lifecycle.noticeJob]);
   }
 }
 

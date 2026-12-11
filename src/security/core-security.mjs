@@ -1492,15 +1492,20 @@ ${isAndroidHint ? `<script nonce="${nonce}">
     const brand = appName && String(appName).trim() ? String(appName).trim() : "Osmium";
     const normalizedPurpose = purpose === "reset_password" ? "reset" : purpose === "lock_account" ? "lock" : purpose === "unlock_account" ? "unlock" : purpose;
     const tpl = OTP_EMAIL_TEMPLATES[normalizedPurpose] || OTP_EMAIL_TEMPLATES.register;
-    const safeApp = escapeHtmlAttr(brand);
-    const safeHeadline = escapeHtmlAttr(tpl.headline);
-    const safeDesc = escapeHtmlAttr(tpl.description(brand));
+    const safeTtl = Math.max(1, Math.trunc(ttlMinutes));
+    return renderAccountEmail({ appName: brand, email, headline: tpl.headline, description: tpl.description(brand),
+      subject: `[${brand}] ${tpl.subjectTag}`, body: tpl.plainText(otp, safeTtl, actionUrl),
+      otp, ttlMinutes: safeTtl, actionUrl, actionLabel: "查看待审批变更" });
+  }
+
+  function renderAccountEmail({ appName, email, headline, description, subject, body, otp = "", ttlMinutes,
+    actionUrl, actionLabel, footer }) {
+    const safeApp = escapeHtmlAttr(appName);
+    const safeHeadline = escapeHtmlAttr(headline);
+    const safeDesc = escapeHtmlAttr(description);
     const safeEmail = escapeHtmlAttr(email);
     const safeOtp = escapeHtmlAttr(otp);
-    const safeTtl = Math.max(1, Math.trunc(ttlMinutes));
     const year = (  new Date()).getUTCFullYear();
-    const subject = `[${brand}] ${tpl.subjectTag}`;
-    const body = tpl.plainText(otp, safeTtl, actionUrl);
     const html = `<!doctype html>
 <html lang="zh-CN">
 <head>
@@ -1527,11 +1532,11 @@ ${isAndroidHint ? `<script nonce="${nonce}">
             </div>
             <div style="border-top:1px solid #dadce0;font-size:0;line-height:0;margin:0 0 24px 0;">&nbsp;</div>
             <p style="margin:0 0 26px 0;font-size:14px;line-height:22px;color:#202124;text-align:center;">${safeDesc}</p>
-            ${actionUrl ? `<div style="margin:0 0 22px 0;text-align:center;"><a href="${escapeHtmlAttr(actionUrl)}" style="display:inline-block;background-color:#0b57d0;color:#fff;padding:12px 30px;border-radius:24px;text-decoration:none;">查看待审批变更</a></div>` : `<div style="margin:0 0 22px 0;text-align:center;">
+            ${actionUrl ? `<div style="margin:0 0 22px 0;text-align:center;"><a href="${escapeHtmlAttr(actionUrl)}" style="display:inline-block;background-color:#0b57d0;color:#fff;padding:12px 30px;border-radius:24px;text-decoration:none;">${escapeHtmlAttr(actionLabel)}</a></div>` : `<div style="margin:0 0 22px 0;text-align:center;">
               <span style="display:inline-block;background-color:#0b57d0;color:#ffffff;font-size:22px;font-weight:600;line-height:28px;letter-spacing:6px;padding:12px 32px;border-radius:24px;font-family:'Google Sans',Roboto,'Segoe UI',Arial,monospace;">${safeOtp}</span>
             </div>
             <div style="margin:0;font-size:12px;line-height:18px;color:#5f6368;">
-              \u8BE5\u9A8C\u8BC1\u7801\u5C06\u5728 <span style="color:#1a73e8;font-weight:500;">${safeTtl} \u5206\u949F</span>\u540E\u5931\u6548\uFF0C\u8BF7\u52FF\u6CC4\u9732\u7ED9\u4ED6\u4EBA\u3002
+              \u8BE5\u9A8C\u8BC1\u7801\u5C06\u5728 <span style="color:#1a73e8;font-weight:500;">${ttlMinutes} \u5206\u949F</span>\u540E\u5931\u6548\uFF0C\u8BF7\u52FF\u6CC4\u9732\u7ED9\u4ED6\u4EBA\u3002
             </div>`}
           </td>
         </tr>
@@ -1539,7 +1544,7 @@ ${isAndroidHint ? `<script nonce="${nonce}">
       <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="max-width:516px;width:100%;margin:14px auto 0 auto;">
         <tr>
           <td style="text-align:center;font-family:'Google Sans',Roboto,'PingFang SC','Microsoft YaHei','Helvetica Neue',Arial,sans-serif;font-size:11px;line-height:18px;color:#70757a;">
-            <div>\u6211\u4EEC\u5411\u60A8\u53D1\u9001\u8FD9\u5C01\u7535\u5B50\u90AE\u4EF6\uFF0C\u76EE\u7684\u662F\u8BA9\u60A8\u4E86\u89E3\u5E76\u786E\u8BA4\u60A8\u7684 ${safeApp} \u8D26\u53F7\u4E0E\u8FDC\u63A7\u5B89\u5168\u64CD\u4F5C\u3002</div>
+            <div>${footer ? escapeHtmlAttr(footer) : `\u6211\u4EEC\u5411\u60A8\u53D1\u9001\u8FD9\u5C01\u7535\u5B50\u90AE\u4EF6\uFF0C\u76EE\u7684\u662F\u8BA9\u60A8\u4E86\u89E3\u5E76\u786E\u8BA4\u60A8\u7684 ${safeApp} \u8D26\u53F7\u4E0E\u8FDC\u63A7\u5B89\u5168\u64CD\u4F5C\u3002`}</div>
             <div style="margin-top:4px;">&copy; ${year} ${safeApp}</div>
           </td>
         </tr>
@@ -1703,7 +1708,7 @@ ${isAndroidHint ? `<script nonce="${nonce}">
     }
   }
 
-  var DEFAULT_DAILY_CAPTCHA_STEP = 50;
+  var DEFAULT_DAILY_CAPTCHA_STEP = 50_000;
 
   var LOGIN_KEY_MAX_COUNT = 10;
 
@@ -1991,16 +1996,29 @@ ${isAndroidHint ? `<script nonce="${nonce}">
     await sendViaConfiguredSmtp(env, smtp, { to, ...message });
   }
 
-  async function sendCommunityOfflineNotice(env, to, name, offlineSince) {
+  async function sendCommunityNotice(env, to, headline, description, actionLabel) {
     const { smtp } = getConfig(env);
+    const origin = new URL(env.CONTRIBUTOR_ORIGIN || env.PUBLIC_ORIGIN || "https://osmium.fufu.skin");
+    if (!env.CONTRIBUTOR_ORIGIN) origin.port = "49382";
+    if (origin.protocol !== "https:" || origin.username || origin.password) throw new Error("Invalid contributor portal origin");
+    const actionUrl = new URL("/workspace/nodes", origin).href;
+    const message = renderAccountEmail({ appName: "Osmium", email: to, headline, description,
+      subject: `Osmium${headline}`, body: `${description}\n${actionUrl}`, actionUrl, actionLabel,
+      footer: "这是一封由Osmium贡献平台自动发送的通知。" });
+    await sendViaConfiguredSmtp(env, smtp, { to, ...message });
+  }
+
+  async function sendCommunityOfflineNotice(env, to, name, offlineSince) {
     const time = new Intl.DateTimeFormat("zh-CN", {
       timeZone: "Asia/Shanghai", dateStyle: "long", timeStyle: "medium"
     }).format(offlineSince);
-    await sendViaConfiguredSmtp(env, smtp, {
-      to,
-      subject: "Osmium 社区中继节点掉线提醒",
-      body: "你的中继节点" + name + "于 " + time + "（北京时间）离线。请在贡献平台查看节点状态。"
-    });
+    await sendCommunityNotice(env, to, "社区中继节点离线提醒",
+      `你的中继节点“${name}”自${time}（北京时间）起持续离线。请在贡献平台查看状态并恢复连接。`, "查看我的节点");
+  }
+
+  async function sendCommunityUpgradeNotice(env, to, version) {
+    await sendCommunityNotice(env, to, "社区中继节点升级通知",
+      `请将你维护的Osmium社区中继节点升级到${version}。请登录贡献平台，在我的节点下载部署包。更新时请保留原有节点配置、数据和证书，完成后重启中继服务。`, "前往贡献平台");
   }
 
   async function sendReleaseEmail(env, to, { code = "", url = "" }) {
@@ -2029,7 +2047,9 @@ ${isAndroidHint ? `<script nonce="${nonce}">
   async function sendViaConfiguredSmtp(env, smtp, message) {
     if (!env.SMTP_UPSTREAM_ROUTER) return sendEmailSmtp(smtp, message);
     if (!await env.SMTP_UPSTREAM_ROUTER(smtp.fromName, message, sendEmailSmtp)) {
-      throw new AppError(503, ERR.SMTP_SEND_FAILED);
+      const failure = new AppError(503, ERR.SMTP_SEND_FAILED);
+      failure.smtpRetryable = true;
+      throw failure;
     }
   }
 
@@ -4798,7 +4818,7 @@ ${isAndroidHint ? `<script nonce="${nonce}">
           const submitMode = String(form.get("mode") || "").trim().toLowerCase();
           const isWebSubmit = submitMode === "web";
           const ticket = isWebSubmit ? "" : toBase64Url(randomBytes(24));
-          
+
           this._storeChallengeOutcome(
             challengeId,
             consumed.secretHash,
@@ -8054,7 +8074,7 @@ ${isAndroidHint ? `<script nonce="${nonce}">
                     this.env.DB.prepare("DELETE FROM user_blacklist WHERE user_id = ? OR blocked_user_id = ?").bind(user.id, user.id),
                     this.env.DB.prepare("DELETE FROM remote_daily_usage WHERE user_id = ?").bind(user.id),
                     this.env.DB.prepare("DELETE FROM users WHERE id = ?").bind(user.id)
-                  ])
+                  ], { durable: Boolean(this.env.ACCOUNT_STORAGE?.pool) })
                 )
               );
               await this._clearDeviceClaimOwner(tracker, user.id, null, now);
@@ -8551,5 +8571,5 @@ ${isAndroidHint ? `<script nonce="${nonce}">
       };
     }
   };
-  return { helpers: { DEFAULT_DAILY_CAPTCHA_STEP, base32Encode, buildOtpAuthUri, decryptField, encryptField, generateRandomToken, generateToken, getConfig, getKeyRing, hmacHex, maskEmailForDisplay, maskIpForDisplay, normalizeDeviceSecret, provisionAppAccount, randomBytes, registrationEnabled, sendCommunityOfflineNotice, sendCommunityVerification, sendLayoutShareEmail, sendReleaseEmail, timingSafeEqualStr, validateAuthBody, validateEmail, verifyGeetestV4, verifyTotpCode }, methods };
+  return { helpers: { DEFAULT_DAILY_CAPTCHA_STEP, base32Encode, buildOtpAuthUri, decryptField, encryptField, generateRandomToken, generateToken, getConfig, getKeyRing, hmacHex, maskEmailForDisplay, maskIpForDisplay, normalizeDeviceSecret, provisionAppAccount, randomBytes, registrationEnabled, sendCommunityOfflineNotice, sendCommunityUpgradeNotice, sendCommunityVerification, sendLayoutShareEmail, sendReleaseEmail, timingSafeEqualStr, validateAuthBody, validateEmail, verifyGeetestV4, verifyTotpCode }, methods };
 }

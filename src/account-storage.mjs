@@ -12,7 +12,6 @@ const maxPendingBytes = 256 * 1024 * 1024;
 export function openAccountStorage(db, env, pool = null) {
   const secret = env.APP_SECRET?.trim() ?? "";
   if (pool && secret.length < 32) throw new Error("Account storage requires APP_SECRET");
-  if (pool) db.exec("PRAGMA synchronous=FULL");
   return new AccountStorage(db, secret, pool);
 }
 
@@ -93,7 +92,7 @@ class AccountStorage {
   migrate() {
     const db = this.db;
     if (!this.pool && this.meta.get("externalized")) throw new Error("Account storage origin is required for this database");
-    sqliteTransaction(db, () => {
+    this.persist(() => {
       if (!this.meta.get("stream")) this.setMeta.run("stream", randomUUID());
       if (!this.meta.get("legacy_imported")) {
         for (const row of db.prepare("SELECT * FROM login_history WHERE created_at>=?").iterate(Date.now() - HISTORY_RETENTION_MS)) {
@@ -138,6 +137,10 @@ class AccountStorage {
     this.finishMigration();
   }
 
+  persist(run) {
+    return sqliteTransaction(this.db, run, { durable: Boolean(this.pool) });
+  }
+
   clearLegacy() {
     for (const table of legacyTables) this.db.exec(`DELETE FROM ${table}`);
     this.setMeta.run("legacy_cleared", "1");
@@ -149,7 +152,7 @@ class AccountStorage {
     const clearLegacy = !this.meta.get("legacy_cleared");
     if (!clearLegacy && !this.retainInitialArchive) return;
     if (this.db.prepare("SELECT 1 FROM account_storage_outbox WHERE seq<=? LIMIT 1").get(Number(cutoff.v))) return;
-    sqliteTransaction(this.db, () => {
+    this.persist(() => {
       if (this.retainInitialArchive) {
         const owners = this.db.prepare("SELECT kind,uid FROM account_archive_counts WHERE total>?").all(STORAGE_HOT_LIMIT);
         for (const { kind, uid } of owners) this.records.trimCache(kind, uid, STORAGE_HOT_LIMIT);
@@ -202,7 +205,7 @@ class AccountStorage {
   }
 
   appendHistory(entries) {
-    sqliteTransaction(this.db, () => {
+    this.persist(() => {
       for (const { kind, uid, id, at, value, ref } of entries) {
         if (this.hasUser.get(uid)) this.write(this.seal(kind, uid, id, at, value, ref));
       }
@@ -212,7 +215,7 @@ class AccountStorage {
 
   finishHistory(ref, ended, seconds) {
     const job = { op: "finish", ref, ended, seconds };
-    sqliteTransaction(this.db, () => {
+    this.persist(() => {
       this.queue("", job);
       this.records.apply(job);
     });
@@ -220,7 +223,7 @@ class AccountStorage {
   }
 
   setItem(kind, uid, id, value, at = Date.now()) {
-    const stored = sqliteTransaction(this.db, () => {
+    const stored = this.persist(() => {
       if (!this.hasUser.get(uid)) return false;
       if (!this.hasId.get(uid, kind, id) && this.total(kind, uid) >= STORAGE_LIMITS[kind]) return false;
       this.addId.run(uid, kind, id);
@@ -238,7 +241,7 @@ class AccountStorage {
   }
 
   deleteItem(kind, uid, id) {
-    sqliteTransaction(this.db, () => this.dropItem(kind, uid, id));
+    this.persist(() => this.dropItem(kind, uid, id));
     void this.flush();
   }
 
@@ -251,7 +254,7 @@ class AccountStorage {
   }
 
   allowReads(uid, device, now) {
-    this.grantRead.run(uid, device, now + 5 * 60_000, 12);
+    this.grantRead.run(uid, device, now + 5 * 60_000, 12_000);
   }
 
   consumeReadGrant(uid, device, now) {
@@ -259,7 +262,7 @@ class AccountStorage {
   }
 
   changeLayouts(uid, revision, upserts, removes, replace = false) {
-    const result = sqliteTransaction(this.db, () => {
+    const result = this.persist(() => {
       if (!this.hasUser.get(uid) || this.revision(uid) !== revision) return { error: "conflict" };
       const replaceIds = new Set(upserts.map(item => item.id));
       if (replace) {
@@ -289,7 +292,7 @@ class AccountStorage {
 
   importLayout(uid, preset, accepted) {
     if (encodeTouchLayouts([preset]).error) throw Object.assign(new Error("Invalid layout"), { storageLimit: true });
-    const result = sqliteTransaction(this.db, () => {
+    const result = this.persist(() => {
       if (!this.hasUser.get(uid)) throw Object.assign(new Error("Account unavailable"), { status: 401 });
       if (!this.hasId.get(uid, "layout", preset.id)) {
         if (this.total("layout", uid) >= STORAGE_LIMITS.layout) {
@@ -400,7 +403,7 @@ class AccountStorage {
       const expected = jobs.at(-1).seq;
       const result = await this.pool.request("/v1/sync", { stream: this.stream, jobs });
       if (!Number.isSafeInteger(result.applied) || result.applied !== expected) throw new Error("Invalid storage acknowledgement");
-      this.acknowledge.run(expected);
+      this.persist(() => this.acknowledge.run(expected));
       this.finishMigration();
       this.failures = 0;
       this.retryAt = 0;

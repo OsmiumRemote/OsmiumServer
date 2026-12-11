@@ -657,8 +657,7 @@ var QUICK_LAUNCH_MAX_ICON_CHARS = 96e3;
 var QUICK_LAUNCH_EXE_PATH_RE = /^[A-Za-z]:\\[^\u0000-\u001F\u007F<>:"|?*]{1,500}\.exe$/i;
 
 var MAX_AVATAR_BYTES = 65536;
-var USERNAME_CHANGE_COOLDOWN_MS = 3600 * 1e3;
-var AVATAR_CHANGE_COOLDOWN_MS = 3600 * 1e3;
+const PROFILE_CHANGE_COOLDOWN_MS = 60_000;
 
 
 var DO_CACHE_TTL_MS = 5 * 60 * 1e3;
@@ -994,8 +993,8 @@ function mergeOptimizedBridgeCandidates(existingList, incomingList) {
     else nonLanList.push(c);
   }
   nonLanList.sort((a, b) => getBridgeCandidatePriority(a) - getBridgeCandidatePriority(b));
-  
-  
+
+
   const keptLan = lanList.slice(0, 10);
   const keptNonLan = nonLanList.slice(0, Math.max(0, MAX_BRIDGE_CANDIDATES - keptLan.length));
   return [...keptLan, ...keptNonLan];
@@ -1555,7 +1554,7 @@ var OsmiumSignalingHub = class extends DurableObject {
     return evaluateVersionCompatibility(policy, clientVersion, hostVersion);
   }
   _initDoSqliteSchema() {
-    
+
   }
   _hydrateRuntimeState() {
     const now = Date.now();
@@ -1901,7 +1900,7 @@ var OsmiumSignalingHub = class extends DurableObject {
       tripped: 0
     };
   }
-  
+
   _addD1Usage(today, readsDelta, writesDelta, trip = false) {
     this._ensureTodayD1Row(today);
     const r = Math.max(0, Math.trunc(readsDelta || 0));
@@ -2650,7 +2649,7 @@ var OsmiumSignalingHub = class extends DurableObject {
       let readAuth;
       if (readOperation) {
         readAuth = this._authorizeAccountOperation(request, cfg, readOperation, clientIp);
-        const allowance = this._checkIpRate(`storage_read:${readAuth.userId}`, 24, 60_000, now);
+        const allowance = this._checkIpRate(`storage_read:${readAuth.userId}`, 24_000, 60_000, now);
         if (!allowance.ok && !store.consumeReadGrant(readAuth.userId, readAuth.deviceId, now)) {
           if (!cfg.geetestId || !cfg.geetestKey) return errJson(503, ERR.GEETEST_NOT_CONFIGURED);
           const challenge = await this._createEncryptedChallenge(url.origin, cfg, keys, "account_storage_read", {
@@ -2830,7 +2829,7 @@ var OsmiumSignalingHub = class extends DurableObject {
               );
               const usernameWaitSec = this._computeCooldownRemainingSec(
                 lastUsernameAt,
-                USERNAME_CHANGE_COOLDOWN_MS,
+                PROFILE_CHANGE_COOLDOWN_MS,
                 now
               );
               if (usernameWaitSec > 0) {
@@ -2845,7 +2844,7 @@ var OsmiumSignalingHub = class extends DurableObject {
               );
               const avatarWaitSec = this._computeCooldownRemainingSec(
                 lastAvatarAt,
-                AVATAR_CHANGE_COOLDOWN_MS,
+                PROFILE_CHANGE_COOLDOWN_MS,
                 now
               );
               if (avatarWaitSec > 0) {
@@ -3523,7 +3522,7 @@ var OsmiumSignalingHub = class extends DurableObject {
     }
     return errJson(404, ERR.NOT_FOUND);
   }
-  
+
   _detachUserDeviceSocket(userId, deviceId, notifyRevoked) {
     const live = this.devices.get(deviceId);
     if (live && live.info.userId === userId) {
@@ -3986,7 +3985,7 @@ var OsmiumSignalingHub = class extends DurableObject {
     }
     return sent;
   }
-  
+
   async fetch(request) {
     const now = Date.now();
     this._pruneTimedOutDevices(now);
@@ -4292,8 +4291,8 @@ var OsmiumSignalingHub = class extends DurableObject {
               requestedDeviceId: newDeviceId,
               secretHmac: effectiveSecretHmac,
               ownerUserId: authUser?.id || "",
-              
-              
+
+
               allowReassign: !authUser && supportsDeviceIdReassign && Boolean(effectiveSecretHmac),
               forceReassign: isOccupiedByOtherLive,
               rateIp: meta.observedIp || "",
@@ -6769,6 +6768,7 @@ const {
   randomBytes,
   registrationEnabled,
   sendCommunityOfflineNotice,
+  sendCommunityUpgradeNotice,
   sendCommunityVerification,
   sendLayoutShareEmail,
   sendReleaseEmail,
@@ -6781,7 +6781,7 @@ const {
 Object.defineProperties(OsmiumSignalingHub.prototype, Object.fromEntries(
   Object.entries(methods).map(([name, value]) => [name, { value, configurable: true, writable: true }])
 ));
-export { registrationEnabled, provisionAppAccount, sendCommunityOfflineNotice, sendCommunityVerification,
+export { registrationEnabled, provisionAppAccount, sendCommunityOfflineNotice, sendCommunityUpgradeNotice, sendCommunityVerification,
   verifyGeetestV4, sendReleaseEmail, sendLayoutShareEmail, base32Encode, buildOtpAuthUri, verifyTotpCode };
 
 export {

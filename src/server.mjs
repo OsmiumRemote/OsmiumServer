@@ -430,6 +430,7 @@ async function bootstrap() {
         shuttingDown = true;
         console.log(`[OsmiumServer] Received ${signal}, shutting down gracefully...`);
         server.close();
+        const relayShutdown = communityRelay.shutdown();
         contributor.close();
         admin.server.close();
         review?.close();
@@ -437,7 +438,7 @@ async function bootstrap() {
         await release?.close();
         await layoutExchange?.close();
         registrationQuota?.close();
-        communityRelay.shutdown();
+        await relayShutdown;
         doCtx.shutdown();
         await accountBackups?.close();
         storageLink?.close();
