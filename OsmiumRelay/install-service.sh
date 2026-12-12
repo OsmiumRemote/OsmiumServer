@@ -31,7 +31,7 @@ Wants=network-online.target
 StartLimitIntervalSec=0
 
 [Service]
-WorkingDirectory="$root"
+WorkingDirectory=$root
 ExecStart="$node" --env-file-if-exists=.env src/node.mjs
 User=$account
 NoNewPrivileges=true
