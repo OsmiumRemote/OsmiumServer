@@ -5184,6 +5184,8 @@ var OsmiumSignalingHub = class extends DurableObject {
             return;
           }
           if (!session.authVerified) {
+            // The client retries candidates sent with connect_auth while the host is still verifying.
+            if (deviceId === session.clientId && session.clientCandidatesReported) return;
             this._sendError(ws, ERR.SIGNALING_PROTOCOL_ERROR, msg.sessionId);
             return;
           }
