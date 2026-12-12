@@ -652,6 +652,10 @@ const accountStorageReads = new Map([
   ["/api/account/quick-launch/apps", "acct_ql_list"]
 ]);
 var PENDING_TTL_MS = 90 * 1e3;
+const FILE_WORKSPACE_PURPOSE = "file-workspace-v1";
+const FILE_WORKSPACE_SIGNALS = new Set([
+  "connect_challenge", "connect_auth", "connect_auth_verified", "bridge_candidates", "candidate_trickle"
+]);
 var BRIDGE_READY_REPLAY_WINDOW_MS = 30 * 1e3;
 var MAX_BRIDGE_CANDIDATES = 24;
 var QUICK_LAUNCH_MAX_APPS = 100;
@@ -2172,10 +2176,22 @@ var OsmiumSignalingHub = class extends DurableObject {
     }
     return null;
   }
+  _allowsFileWorkspace(clientId, hostId, userId) {
+    const host = this.devices.get(hostId)?.info;
+    if (!userId || !host || !this.policy.direct || !this.policy.controllers || !this.policy.hosts) return false;
+    // Older hosts can check file access locally only when remote requests are already allowed.
+    if (host.allowStandaloneFiles !== true && !(host.allowStandaloneFiles === undefined && host.allowRemote)) return false;
+    const now = Date.now();
+    return [clientId, hostId].every(id => {
+      const info = this.devices.get(id)?.info;
+      return info?.userId === userId && info.tokenScope === "client" && !info.accountLocked &&
+        !isMobileOsVersion(info.osVersion) && this._hasActiveLtokenSession(userId, id, now, "client");
+    });
+  }
   _hasReverseSession(clientId, hostId) {
     for (const sessions of [this.pendingSessions, this.activeSessions]) {
       for (const session of sessions.values()) {
-        if (session.clientId === hostId && session.hostId === clientId) return true;
+        if (!session.fileWorkspace && session.clientId === hostId && session.hostId === clientId) return true;
       }
     }
     return false;
@@ -3974,6 +3990,7 @@ var OsmiumSignalingHub = class extends DurableObject {
       hostAudioCandidates: finalHostAudioCandidates,
       clientTransportCaps,
       hostTransportCaps,
+      fileWorkspace: session.fileWorkspace,
       encryptedKeyExchange: session.encryptedKeyExchange === true,
       relayOnly: session.relayOnly === true,
       webController: session.webController === true,
@@ -4206,6 +4223,17 @@ var OsmiumSignalingHub = class extends DurableObject {
     if (isWebWsSession && !WEB_ALLOWED_WS_TYPES.has(msg.type)) {
       this._sendError(ws, ERR.FORBIDDEN, typeof msg.sessionId === "string" ? msg.sessionId : null);
       return;
+    }
+    const sid = typeof msg.sessionId === "string" ? msg.sessionId.trim() : "";
+    const tracked = sid && (this.pendingSessions.get(sid) ?? this.activeSessions.get(sid));
+    // File transfers use signaling only to authenticate and exchange direct candidates.
+    if (tracked?.fileWorkspace && msg.type !== "session_end" && msg.type !== "connect_reject") {
+      if (!FILE_WORKSPACE_SIGNALS.has(msg.type) || msg.channel === "audio" ||
+          (deviceId !== tracked.clientId && deviceId !== tracked.hostId) ||
+          !this._allowsFileWorkspace(tracked.clientId, tracked.hostId, tracked.clientUserId)) return;
+      msg.transportCaps = [];
+      msg.audioCandidates = [];
+      msg.webrtcSupported = false;
     }
     const tracker = new D1UsageTracker();
     try {
@@ -4490,6 +4518,7 @@ var OsmiumSignalingHub = class extends DurableObject {
             clientVersion: clientVerStr,
             deviceName: sanitizeDeviceText(msg.deviceName, isWebToken ? "Osmium Web" : "Osmium PC", 64),
             allowRemote: isWebToken ? false : Boolean(msg.allowRemote),
+            allowStandaloneFiles: msg.allowStandaloneFiles === undefined ? undefined : msg.allowStandaloneFiles === true,
             hasPowerProfile: Boolean(parsedPower) && !isMobileDev,
             allowRemotePower: !isMobileDev && Boolean(parsedPower?.allowRemotePower),
             allowQuickLaunch: !isMobileDev && Boolean(msg.allowQuickLaunch),
@@ -4599,6 +4628,9 @@ var OsmiumSignalingHub = class extends DurableObject {
           const entry = this.devices.get(deviceId);
           if (!entry) return;
           if (typeof msg.allowRemote === "boolean") entry.info.allowRemote = msg.allowRemote;
+          if (msg.allowStandaloneFiles !== undefined || (msg.allowRemote === false && entry.info.allowStandaloneFiles)) {
+            entry.info.allowStandaloneFiles = msg.allowStandaloneFiles === true;
+          }
           if (typeof msg.deviceName === "string") entry.info.deviceName = sanitizeDeviceText(msg.deviceName, entry.info.deviceName || "Osmium PC", 64);
           if (msg.capabilities !== void 0) entry.info.capabilities = sanitizeCapabilities(msg.capabilities);
           let quickLaunchUpdated = false;
@@ -4678,7 +4710,8 @@ var OsmiumSignalingHub = class extends DurableObject {
             sendJson(ws, { type: "connect_reject", sessionId: msg.sessionId, code: ERR.FORBIDDEN });
             return;
           }
-          const forceEncryption = webController || this._requiresRelayEncryption(msg);
+          const fileWorkspace = msg.requestedProfile?.purpose === FILE_WORKSPACE_PURPOSE;
+          const forceEncryption = fileWorkspace || webController || this._requiresRelayEncryption(msg);
           if (!this._allowsRelayKey(forceEncryption, msg.clientPublicKey, msg.enableEncryption)) {
             this._sendError(ws, ERR.SIGNALING_PROTOCOL_ERROR, msg.sessionId);
             return;
@@ -4779,7 +4812,15 @@ var OsmiumSignalingHub = class extends DurableObject {
             this._sendError(ws, ERR.DEVICE_OFFLINE, msg.sessionId);
             return;
           }
-          if (!target.info.allowRemote || (target.info.userId ? !this.policy.hosts : !this.policy.guestHosts)) {
+          if (fileWorkspace) {
+            if (relayOnly || webrtcRequested || extendedDisplayRequested || msg.viewOnly ||
+                msg.sameAccountConnect !== true || msg.enableEncryption !== true || msg.boundAuth !== true ||
+                !this._allowsFileWorkspace(deviceId, targetId, authUser.id)) {
+              sendJson(ws, { type: "connect_reject", sessionId: msg.sessionId,
+                hostDeviceId: targetId, code: "FILE_TRANSFER_NOT_ALLOWED" });
+              return;
+            }
+          } else if (!target.info.allowRemote || (target.info.userId ? !this.policy.hosts : !this.policy.guestHosts)) {
             this._sendError(ws, ERR.REMOTE_DISABLED, msg.sessionId);
             return;
           }
@@ -4804,7 +4845,7 @@ var OsmiumSignalingHub = class extends DurableObject {
             hostDeviceId: targetId,
             code: ERR.REVERSE_SESSION
           });
-          if (this._hasReverseSession(deviceId, targetId)) {
+          if (!fileWorkspace && this._hasReverseSession(deviceId, targetId)) {
             rejectReverseSession();
             return;
           }
@@ -4872,12 +4913,23 @@ var OsmiumSignalingHub = class extends DurableObject {
           } catch {
           }
           const hostDisplayName = sameOwner ? resolvedHostDevName : target.info.userName ? `${target.info.userName} \xB7 ${resolvedHostDevName}` : resolvedHostDevName;
-          if (this._hasReverseSession(deviceId, targetId)) {
+          if (!fileWorkspace && this._hasReverseSession(deviceId, targetId)) {
             rejectReverseSession();
+            return;
+          }
+          if (this.pendingSessions.has(msg.sessionId) || this.activeSessions.has(msg.sessionId)) {
+            this._sendError(ws, ERR.DUPLICATE_SESSION, msg.sessionId);
+            return;
+          }
+          if (fileWorkspace && (this.devices.get(deviceId)?.ws !== ws || this.devices.get(targetId) !== target ||
+              !this._allowsFileWorkspace(deviceId, targetId, authUser.id))) {
+            sendJson(ws, { type: "connect_reject", sessionId: msg.sessionId,
+              hostDeviceId: targetId, code: "FILE_TRANSFER_NOT_ALLOWED" });
             return;
           }
           this._savePendingSession({
             sessionId: msg.sessionId,
+            fileWorkspace,
             clientId: deviceId,
             clientUserId: authUser.id,
             clientUserName: authUser.username,
@@ -4916,7 +4968,8 @@ var OsmiumSignalingHub = class extends DurableObject {
           });
           const safeClientPubKey = typeof msg.clientPublicKey === "string" ? msg.clientPublicKey.slice(0, 512) : msg.clientPublicKey === null || msg.clientPublicKey === void 0 ? msg.clientPublicKey : "";
           const safeInitialCandidates = !relayOnly ? mergeOptimizedBridgeCandidates(msg.candidates) : [];
-          const safeRequestedProfile = sanitizeBoundedPlainObject(msg.requestedProfile, 2048, 3);
+          const safeRequestedProfile = fileWorkspace ? { purpose: FILE_WORKSPACE_PURPOSE }
+            : sanitizeBoundedPlainObject(msg.requestedProfile, 2048, 3);
           sendJson(target.ws, {
             type: "incoming_connect",
             sessionId: msg.sessionId,
@@ -4952,7 +5005,9 @@ var OsmiumSignalingHub = class extends DurableObject {
           if (!session || session.hostId !== deviceId) return;
           const client = this.devices.get(session.clientId);
           if (!client) return;
-          if (!this._allowsRelayKey(session.forceEncryption, msg.hostPublicKey, msg.enableEncryption)) {
+          if (!this._allowsRelayKey(session.forceEncryption, msg.hostPublicKey, msg.enableEncryption) ||
+              (session.fileWorkspace && (session.challengeAt || msg.relayOnly || msg.boundAuth !== true || msg.enableEncryption !== true ||
+                typeof msg.hostChallengeNonce !== "string" || !msg.hostChallengeNonce.startsWith(FILE_WORKSPACE_PURPOSE + ":")))) {
             this._sendError(client.ws, ERR.SIGNALING_PROTOCOL_ERROR, msg.sessionId);
             this._sendError(ws, ERR.SIGNALING_PROTOCOL_ERROR, msg.sessionId);
             this._deletePendingSession(msg.sessionId);
@@ -5003,6 +5058,10 @@ var OsmiumSignalingHub = class extends DurableObject {
           if (!session || session.clientId !== deviceId) return;
           const hostEntry = this.devices.get(session.hostId);
           if (!hostEntry) return;
+          if (session.fileWorkspace) {
+            if (!session.boundAuth || typeof msg.authTag !== "string" || !/^[A-Za-z0-9+/]{43}=$/.test(msg.authTag)) return;
+            session.fileProofSent = true;
+          }
           const clientEntry = this.devices.get(deviceId);
           if (session.challengeAt > 0 && now >= session.challengeAt) {
             this._recordDeviceRtt(clientEntry, now - session.challengeAt);
@@ -5019,7 +5078,7 @@ var OsmiumSignalingHub = class extends DurableObject {
           if (authCaps.length > 0) {
             session.clientTransportCaps = normalizeTransportCaps([...session.clientTransportCaps || [], ...authCaps]);
           }
-          if (session.clientCandidatesReported || authCaps.length > 0) {
+          if (session.fileWorkspace || session.clientCandidatesReported || authCaps.length > 0) {
             this._savePendingSession(session);
           }
           sendJson(hostEntry.ws, {
@@ -5042,6 +5101,7 @@ var OsmiumSignalingHub = class extends DurableObject {
               hostDeviceId: deviceId, code: ERR.VERSION_UNSUPPORTED });
             return;
           }
+          if (session.fileWorkspace && !session.fileProofSent) return;
           session.authVerified = true;
           const mergeCandidates = this.policy.direct && !session.relayOnly ? mergeOptimizedBridgeCandidates : () => [];
           if (Array.isArray(msg.candidates)) {
