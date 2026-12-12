@@ -653,6 +653,11 @@ const accountStorageReads = new Map([
   ["/api/account/quick-launch/apps", "acct_ql_list"]
 ]);
 var PENDING_TTL_MS = 90 * 1e3;
+const STALE_BRIDGING_TTL_MS = 45 * 1e3;
+// A queued relay gets one confirmation window. Keep bridgedAt for candidate replay.
+function bridgeConfirmationStart(session) {
+  return Number(session.firstVideoRelayAt ?? (session.bridgedAt || session.startedAt || 0));
+}
 const FILE_WORKSPACE_PURPOSE = "file-workspace-v1";
 const FILE_WORKSPACE_SIGNALS = new Set([
   "connect_challenge", "connect_auth", "connect_auth_verified", "bridge_candidates", "candidate_trickle"
@@ -1646,7 +1651,6 @@ var OsmiumSignalingHub = class extends DurableObject {
       } catch {
       }
     }
-    const STALE_BRIDGING_TTL_MS = 45 * 1e3;
     for (const row of this.ctx.storage.sql.exec("SELECT session_id, payload_json FROM active_sessions").toArray()) {
       try {
         const parsed = JSON.parse(String(row.payload_json));
@@ -1654,7 +1658,7 @@ var OsmiumSignalingHub = class extends DurableObject {
           if (typeof parsed.established !== "boolean") {
             parsed.established = Boolean(parsed.startedAt && Number(parsed.startedAt) > 0);
           }
-          if (!parsed.established && now - Number(parsed.bridgedAt || parsed.startedAt || 0) > STALE_BRIDGING_TTL_MS) {
+          if (!parsed.established && now - bridgeConfirmationStart(parsed) > STALE_BRIDGING_TTL_MS) {
             this.ctx.storage.sql.exec("DELETE FROM active_sessions WHERE session_id = ?", String(row.session_id));
             continue;
           }
@@ -3709,11 +3713,11 @@ var OsmiumSignalingHub = class extends DurableObject {
     this._purgeStaleBridgingSessions(now);
   }
   _purgeStaleBridgingSessions(now = Date.now()) {
-    const STALE_BRIDGING_TTL_MS = 45 * 1e3;
     for (const [sid, sess] of Array.from(this.activeSessions.entries())) {
       if (sess.established === true) continue;
-      const ts = Number(sess.bridgedAt || sess.startedAt || 0);
-      if (ts > 0 && now - ts > STALE_BRIDGING_TTL_MS && !this.env.COMMUNITY_RELAY?.pending(sid)) {
+      const ts = bridgeConfirmationStart(sess);
+      if (ts > 0 && now - ts > STALE_BRIDGING_TTL_MS &&
+          (sess.firstVideoRelayAt != null || !this.env.COMMUNITY_RELAY?.pending(sid))) {
         this._deleteActiveSession(sid);
         this._closeRelaySession(sid);
       }

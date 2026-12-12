@@ -806,6 +806,7 @@ export function createRelaySecurity(dependencies) {
           this.attemptFeedback.observe(route.node, route, true, this.clock());
           this.record(route.node.node.id, route.clientGeo, 1, 0);
           route.tried.clear();
+          return true;
         }
       }
     }
