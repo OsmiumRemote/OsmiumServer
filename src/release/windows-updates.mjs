@@ -159,6 +159,8 @@ export function openWindowsUpdates(store, env) {
     const arch = query.get("arch");
     if (!windowsArchitectures.includes(arch)) return send(400, { ok: false, code: "RP-400" });
     const route = routeRelease(env.RELEASE_UPDATES?.routes, "windows", arch, req.headers["x-client-version"]);
+    // Older updaters cannot replace themselves. 426 selects the existing full download flow.
+    if (route?.fullPackageOnly) return send(426, { ok: false, code: "RP-426" });
     const setting = route ? versionSetting(arch, route.version) : buildSetting(arch);
     const release = publishedPackage(arch, route?.version);
     if (!release) return send(200, { ok: true, data: null });
