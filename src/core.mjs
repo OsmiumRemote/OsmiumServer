@@ -5844,36 +5844,49 @@ var OsmiumSignalingHub = class extends DurableObject {
             this._sendError(ws, ERR.FORBIDDEN);
             return;
           }
-          let devSet = this.deviceBlacklist.get(targetHostDeviceId);
-          if (!devSet) {
-            devSet =   new Set();
-            this.deviceBlacklist.set(targetHostDeviceId, devSet);
-          }
-          if (active.clientUserId) {
-            devSet.add(`u:${active.clientUserId}`);
-            this.ctx.storage.sql.exec(
-              "INSERT OR IGNORE INTO device_blacklist (host_device_id, target_key) VALUES (?, ?)",
-              targetHostDeviceId,
-              `u:${active.clientUserId}`
-            );
-          }
-          if (active.clientId) {
-            devSet.add(`d:${active.clientId}`);
-            this.ctx.storage.sql.exec(
-              "INSERT OR IGNORE INTO device_blacklist (host_device_id, target_key) VALUES (?, ?)",
-              targetHostDeviceId,
-              `d:${active.clientId}`
-            );
+          // Peer actions must be reversible from the account blacklist. Only local
+          // controls also block device keys, which that list cannot display.
+          if (isSelfHost) {
+            let devSet = this.deviceBlacklist.get(targetHostDeviceId);
+            if (!devSet) {
+              devSet = new Set();
+              this.deviceBlacklist.set(targetHostDeviceId, devSet);
+            }
+            if (active.clientUserId) {
+              devSet.add(`u:${active.clientUserId}`);
+              this.ctx.storage.sql.exec(
+                "INSERT OR IGNORE INTO device_blacklist (host_device_id, target_key) VALUES (?, ?)",
+                targetHostDeviceId,
+                `u:${active.clientUserId}`
+              );
+            }
+            if (active.clientId) {
+              devSet.add(`d:${active.clientId}`);
+              this.ctx.storage.sql.exec(
+                "INSERT OR IGNORE INTO device_blacklist (host_device_id, target_key) VALUES (?, ?)",
+                targetHostDeviceId,
+                `d:${active.clientId}`
+              );
+            }
+          } else if (!active.clientUserId) {
+            this._sendError(ws, ERR.FORBIDDEN);
+            return;
           }
           if (ownerUserId && active.clientUserId) {
             try {
               const cfg = getConfig(this.env);
               const keys = await getKeyRing(cfg.appSecret);
               const nameEnc = await encryptField(keys.dataAesKey, active.clientUserName || "Osmium User", ownerUserId);
-              await this._execD1(
+              const saved = await this._execD1(
                 tracker,
                 async () => {
-                  if (!isSelfHost && (this._findActiveHostSession(targetHostDeviceId) !== active || !matches())) return;
+                  if (!isSelfHost) {
+                    const sender = this.devices.get(deviceId);
+                    if (this._findActiveHostSession(targetHostDeviceId) !== active || !matches() ||
+                        sender?.ws !== ws || sender.info.userId !== ownerUserId ||
+                        !this._hasActiveLtokenSession(ownerUserId, deviceId, Date.now(), "client") ||
+                        this._getUserLockState(ownerUserId).locked) return;
+                  }
                   return tracker.recordResult(await this.env.DB.prepare(
                     `INSERT INTO user_blacklist (user_id, blocked_user_id, blocked_username_enc, created_at)
                                          VALUES (?, ?, ?, ?)
@@ -5883,7 +5896,12 @@ var OsmiumSignalingHub = class extends DurableObject {
                   ).bind(ownerUserId, active.clientUserId, nameEnc, Date.now()).run());
                 }
               );
+              if (!isSelfHost && !saved?.success) return;
             } catch {
+              if (!isSelfHost) {
+                this._sendError(ws, ERR.INTERNAL_ERROR);
+                return;
+              }
             }
           }
           if (matches()) await this._forceDisconnectHostSession(active);
