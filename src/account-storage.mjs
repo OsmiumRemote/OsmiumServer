@@ -9,6 +9,14 @@ import { encodeTouchLayouts } from "./touch-layouts.mjs";
 const legacyTables = ["login_history", "remote_history", "account_touch_layouts", "shell_credentials", "quick_launch_apps"];
 const maxPendingBytes = 256 * 1024 * 1024;
 
+export class StorageReadUnavailable extends Error {
+  constructor(retryAt) {
+    super("Account record temporarily unavailable");
+    this.status = 503;
+    this.retryAfterSec = Math.max(1, Math.ceil((retryAt - Date.now()) / 1000));
+  }
+}
+
 export function openAccountStorage(db, env, pool = null) {
   const secret = env.APP_SECRET?.trim() ?? "";
   if (pool && secret.length < 32) throw new Error("Account storage requires APP_SECRET");
@@ -360,7 +368,8 @@ class AccountStorage {
         this.backoff(error);
       }
     }
-    if (!row || row.id !== id || !this.hasId.get(uid, kind, id)) return null;
+    if (!this.hasId.get(uid, kind, id)) return null;
+    if (!row || row.id !== id) throw new StorageReadUnavailable(this.retryAt);
     const value = this.decode(row, kind, uid);
     if (touch && this.pool) {
       sqliteTransaction(this.db, () => {
