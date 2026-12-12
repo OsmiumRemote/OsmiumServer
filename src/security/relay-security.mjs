@@ -730,7 +730,8 @@ export function createRelaySecurity(dependencies) {
       if (this.lastUnconnectedPrune === now) this.lifecycle.prune(this, now);
       this.lifecycle.notices(this, now);
       sampleRelayNodes(this, now);
-      this.drainQueue();
+      // Coalesce total-only queue updates on the 500 ms maintenance tick.
+      this.drainQueue({ flushTotals: true });
       this.flushTelemetry(now);
     },
 

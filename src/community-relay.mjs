@@ -295,6 +295,7 @@ export class CommunityRelay {
     this.routes = new Map();
     this.inFlight = new Map();
     this.waiting = new Map();
+    this.queuedSessionCount = 0;
     this.accountLimits = new RelayAccountLimits();
     this.quotaFenceUntil = 0;
     this.stopping = false;
@@ -794,6 +795,7 @@ export class CommunityRelay {
     this.routes.delete(route.id);
     route.node.sessions.delete(route.id);
     route.id = parent.id;
+    route.notifyQueue = parent.notifyQueue;
     route.parent = null;
     route.nextMoveAt = this.clock() + 60_000;
     route.node.sessions.add(route.id);
@@ -1005,7 +1007,10 @@ export class CommunityRelay {
       }
       if (notifyQueue) existing.notifyQueue = notifyQueue;
       if (existing.status === "offered") deliver(existing);
-      if (existing.status === "queued" && notifyQueue) notifyQueue(existing.queueStatus);
+      if (existing.status === "queued" && notifyQueue) {
+        existing.queueStatus = { position: existing.queueStatus.position, total: this.queuedSessionCount };
+        notifyQueue(existing.queueStatus);
+      }
       return;
     }
     const accounts = [...new Set([user, hostUser].filter(Boolean))];
@@ -1028,22 +1033,26 @@ export class CommunityRelay {
     route.queueDeadline ??= this.clock() + queueLifetimeMs;
     if (this.waiting.size >= queueLimit || route.queueDeadline <= this.clock()) return this.finishUnavailable(route);
     this.waiting.set(route.id, route);
-    this.notifyQueue();
+    this.notifyQueue({ immediate: route });
   }
 
-  notifyQueue() {
-    const sessions = [...new Set(Array.from(this.waiting.values(), route => route.sid))];
-    const positions = new Map(sessions.map((sid, index) => [sid, index + 1]));
+  notifyQueue({ immediate, flushTotals = false } = {}) {
+    const positions = new Map();
+    for (const { sid } of this.waiting.values()) {
+      if (!positions.has(sid)) positions.set(sid, positions.size + 1);
+    }
+    const total = positions.size;
+    this.queuedSessionCount = total;
     for (const route of this.waiting.values()) {
       const position = positions.get(route.sid);
-      const total = sessions.length;
-      if (position === route.queueStatus?.position && total === route.queueStatus.total) continue;
+      if (route !== immediate && position === route.queueStatus?.position &&
+          (!flushTotals || total === route.queueStatus.total)) continue;
       route.queueStatus = { position, total };
       route.notifyQueue(route.queueStatus);
     }
   }
 
-  drainQueue() {
+  drainQueue({ flushTotals = false } = {}) {
     for (const route of this.waiting.values()) {
       const candidates = this.candidates(route);
       if (route.queueDeadline <= this.clock() || !this.canWait(route)) {
@@ -1053,7 +1062,7 @@ export class CommunityRelay {
         void this.assign(route);
       }
     }
-    this.notifyQueue();
+    this.notifyQueue({ flushTotals });
   }
 
   finishUnavailable(route) {
