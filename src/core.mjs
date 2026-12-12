@@ -1316,6 +1316,9 @@ function isMissingTableError(err) {
 }
 __name(isMissingTableError, "isMissingTableError");
 __name2(isMissingTableError, "isMissingTableError");
+function allowsRemoteInput(info) {
+  return info.allowRemote === true && info.allowInput !== false;
+}
 function isMobileOsVersion(osVersion) {
   return /(android|ios|iphone|ipad|harmonyos|\bweb\b)/i.test(String(osVersion || ""));
 }
@@ -2275,6 +2278,7 @@ var OsmiumSignalingHub = class extends DurableObject {
         last_ip: maskedIp,
         is_online: isLiveForUser,
         allow_remote: isLiveForUser ? Boolean(live.info.allowRemote) : false,
+        allow_input: isLiveForUser && allowsRemoteInput(live.info),
         allow_remote_power: allowPower,
         allow_quick_launch: allowQuickLaunch,
         supports_remote_update: isLiveForUser && supportsRemoteUpdate(live.info),
@@ -2333,6 +2337,7 @@ var OsmiumSignalingHub = class extends DurableObject {
           last_ip: maskedIp,
           is_online: true,
           allow_remote: Boolean(entry.info.allowRemote),
+          allow_input: allowsRemoteInput(entry.info),
           allow_remote_power: allowPower,
           allow_quick_launch: allowQuickLaunch,
           supports_remote_update: supportsRemoteUpdate(entry.info),
@@ -3389,6 +3394,7 @@ var OsmiumSignalingHub = class extends DurableObject {
               device_cached: Boolean(dev),
               device_online: Boolean(dev?.is_online),
               allow_remote: Boolean(dev?.allow_remote),
+              allow_input: Boolean(dev?.allow_input),
               allow_quick_launch: Boolean(dev?.allow_quick_launch),
               name: appName || "App",
               exe_path: exePath,
@@ -3474,6 +3480,7 @@ var OsmiumSignalingHub = class extends DurableObject {
                 device_cached: true,
                 device_online: Boolean(targetDev.is_online),
                 allow_remote: Boolean(targetDev.allow_remote),
+                allow_input: Boolean(targetDev.allow_input),
                 allow_quick_launch: Boolean(targetDev.allow_quick_launch),
                 name: appName,
                 exe_path: exePath,
@@ -3634,6 +3641,27 @@ var OsmiumSignalingHub = class extends DurableObject {
       if (entry.info.userId === userId) {
         this._detachUserDeviceSocket(userId, devId, true);
       }
+    }
+  }
+  _restrictPendingInput(hostId, remoteDisabled) {
+    for (const [sessionId, pending] of this.pendingSessions) {
+      if (pending.hostId !== hostId || !pending.remoteDesktop) continue;
+      if (!remoteDisabled && pending.viewOnlyRequested) continue;
+      if (!remoteDisabled && !pending.challengeAt) {
+        pending.viewOnlyRequested = true;
+        this._savePendingSession(pending);
+        continue;
+      }
+      // A challenge already delivered to the controller cannot be downgraded in place.
+      this._deletePendingSession(sessionId);
+      const client = this.devices.get(pending.clientId);
+      const host = this.devices.get(hostId);
+      if (client) sendJson(client.ws, {
+        type: "connect_reject", sessionId, hostDeviceId: hostId,
+        code: remoteDisabled ? ERR.REMOTE_DISABLED : ERR.FORBIDDEN,
+        reason: "Host permissions changed. Please reconnect."
+      });
+      if (host) sendJson(host.ws, { type: "session_end", sessionId, fromDeviceId: pending.clientId });
     }
   }
   _savePendingSession(sess) {
@@ -4501,6 +4529,7 @@ var OsmiumSignalingHub = class extends DurableObject {
             deviceId: newDeviceId,
             clientVersion: clientVerStr,
             deviceName: sanitizeDeviceText(msg.deviceName, isWebToken ? "Osmium Web" : "Osmium PC", 64),
+            allowInput: msg.allowInput === undefined || msg.allowInput === true,
             allowRemote: isWebToken ? false : Boolean(msg.allowRemote),
             hasPowerProfile: Boolean(parsedPower) && !isMobileDev,
             allowRemotePower: !isMobileDev && Boolean(parsedPower?.allowRemotePower),
@@ -4543,6 +4572,9 @@ var OsmiumSignalingHub = class extends DurableObject {
             ws,
             info
           });
+          if ((existing || existingOffline) && !allowsRemoteInput(info)) {
+            this._restrictPendingInput(newDeviceId, !info.allowRemote);
+          }
           this.nextOnlineHeartbeatCheckAt = Math.min(
             this.nextOnlineHeartbeatCheckAt, regNow + this.heartbeatTimeoutMs
           );
@@ -4610,6 +4642,11 @@ var OsmiumSignalingHub = class extends DurableObject {
           }
           const entry = this.devices.get(deviceId);
           if (!entry) return;
+          const remoteDisabled = msg.allowRemote === false && entry.info.allowRemote;
+          if (remoteDisabled || (msg.allowInput === false && entry.info.allowInput !== false)) {
+            this._restrictPendingInput(deviceId, remoteDisabled);
+          }
+          if (typeof msg.allowInput === "boolean") entry.info.allowInput = msg.allowInput;
           if (typeof msg.allowRemote === "boolean") entry.info.allowRemote = msg.allowRemote;
           if (typeof msg.deviceName === "string") entry.info.deviceName = sanitizeDeviceText(msg.deviceName, entry.info.deviceName || "Osmium PC", 64);
           if (msg.capabilities !== void 0) entry.info.capabilities = sanitizeCapabilities(msg.capabilities);
@@ -4795,6 +4832,9 @@ var OsmiumSignalingHub = class extends DurableObject {
             this._sendError(ws, ERR.REMOTE_DISABLED, msg.sessionId);
             return;
           }
+          const fileRequest = msg.requestedProfile?.purpose === "file-workspace-v1";
+          const remoteDesktop = !extendedDisplayRequested && !fileRequest;
+          let viewOnlyRequested = Boolean(msg.viewOnly) || (remoteDesktop && !allowsRemoteInput(target.info));
           const verCheck = this._peerVersionCompatibility(meta, target.info);
           if (!verCheck.compatible) {
             sendJson(ws, { type: "connect_reject", sessionId: msg.sessionId, hostDeviceId: targetId,
@@ -4862,7 +4902,6 @@ var OsmiumSignalingHub = class extends DurableObject {
           }
           const isSameAccount = Boolean((msg.sameAccountConnect || extendedDisplayRequested) && sameOwner);
           const sameAccountAuthSecret = isSameAccount ? generateRandomToken(24) : null;
-          const viewOnlyRequested = Boolean(msg.viewOnly);
           const extendedDisplaySpec = extendedDisplayRequested
             ? (sanitizeExtendedDisplaySpec(msg.extendedDisplaySpec) || {
               width: 1920,
@@ -4883,6 +4922,13 @@ var OsmiumSignalingHub = class extends DurableObject {
             }
           } catch {
           }
+          if (remoteDesktop) {
+            if (this.devices.get(targetId) !== target || !target.info.allowRemote) {
+              this._sendError(ws, target.info.allowRemote ? ERR.DEVICE_OFFLINE : ERR.REMOTE_DISABLED, msg.sessionId);
+              return;
+            }
+            viewOnlyRequested ||= !allowsRemoteInput(target.info);
+          }
           const hostDisplayName = sameOwner ? resolvedHostDevName : target.info.userName ? `${target.info.userName} \xB7 ${resolvedHostDevName}` : resolvedHostDevName;
           if (this._hasReverseSession(deviceId, targetId)) {
             rejectReverseSession();
@@ -4900,6 +4946,7 @@ var OsmiumSignalingHub = class extends DurableObject {
             hostAccountUserName: target.info.userName || "",
             hostDeviceName: resolvedHostDevName,
             sameAccountAuthSecret,
+            remoteDesktop,
             viewOnlyRequested,
             extendedDisplay: extendedDisplayRequested,
             extendedDisplaySpec,
@@ -4951,7 +4998,7 @@ var OsmiumSignalingHub = class extends DurableObject {
             webrtcRequested,
             relayOnly,
             candidates: safeInitialCandidates,
-            requestedProfile: safeRequestedProfile,
+            requestedProfile: fileRequest ? { purpose: msg.requestedProfile.purpose } : safeRequestedProfile,
             observedClientIp: maskIpForDisplay(meta.observedIp) || "unknown",
             stunHost: this.stunHost,
             stunPort: this.stunPort,
@@ -4969,6 +5016,15 @@ var OsmiumSignalingHub = class extends DurableObject {
             this._sendError(ws, ERR.SIGNALING_PROTOCOL_ERROR, msg.sessionId);
             this._deletePendingSession(msg.sessionId);
             return;
+          }
+          if (session.remoteDesktop) {
+            const host = this.devices.get(deviceId).info;
+            if (!host.allowRemote) {
+              this._sendError(client.ws, ERR.REMOTE_DISABLED, msg.sessionId);
+              this._deletePendingSession(msg.sessionId);
+              return;
+            }
+            session.viewOnlyRequested ||= !allowsRemoteInput(host) || msg.viewOnly === true;
           }
           if (!session.webrtcRequested && msg.relayOnly === true) {
             if (!this.policy.relay) {
@@ -4991,6 +5047,7 @@ var OsmiumSignalingHub = class extends DurableObject {
           sendJson(client.ws, {
             type: "connect_challenge",
             sessionId: msg.sessionId,
+            ...session.remoteDesktop ? { viewOnly: session.viewOnlyRequested } : {},
             hostDeviceId: deviceId,
             hostName: session.hostUserName || this.devices.get(deviceId)?.info.deviceName || "Osmium Host",
             controllerUserName: session.clientUserName,
