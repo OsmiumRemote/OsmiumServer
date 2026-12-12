@@ -211,6 +211,8 @@ export function openLayoutExchange(db, accountStorage, secret, mail) {
   const publicPublisher = db.prepare("SELECT id,username_enc,avatar_enc FROM users WHERE id=? AND locked=0");
   const findCopy = db.prepare("SELECT listing FROM layout_exchange_copies WHERE uid=? AND copy=?");
   const putCopy = db.prepare("INSERT OR IGNORE INTO layout_exchange_copies VALUES(?,?,?)");
+  const replacementCopies = db.prepare(`SELECT copy FROM layout_exchange_copies
+    WHERE uid=? AND listing=? AND copy GLOB ? ORDER BY copy DESC`);
   const addEngagement = db.prepare("INSERT OR IGNORE INTO layout_exchange_engagement VALUES(?,?,?)");
   const removeEngagement = db.prepare("DELETE FROM layout_exchange_engagement WHERE listing=? AND uid=? AND action=?");
   const engagement = db.prepare(`SELECT
@@ -441,17 +443,45 @@ export function openLayoutExchange(db, accountStorage, secret, mail) {
     return { id };
   }
 
-  function importLayout(view, uid, id, now, previous) {
+  async function marketCopy(uid, id, row, layout, revision) {
+    const matches = saved => saved?.name === layout.name && fingerprint(saved) === row.fingerprint;
+    const legacy = "market-" + id;
+    if (matches(await accountStorage.getItem("layout", uid, legacy))) return legacy;
+    const original = "market-" + createHash("sha256").update(id).update(row.fingerprint)
+      .update(layout.name).digest("hex").slice(0, 36);
+    // Keep the 43-character ID budget. A revision suffix orders replacements for the same preset.
+    const prefix = original.slice(0, -12) + "-";
+    const candidates = replacementCopies.all(uid, id, prefix + "*");
+    candidates.push({ copy: original });
+    let available;
+    for (const { copy } of candidates) {
+      const saved = await accountStorage.getItem("layout", uid, copy);
+      if (matches(saved)) return copy;
+      if (!saved) available ??= copy;
+    }
+    if (available) return available;
+    const next = prefix + revision.toString(36).padStart(11, "0");
+    return await accountStorage.getItem("layout", uid, next) ? null : next;
+  }
+
+  async function importLayout(view, uid, id, now, authorized) {
     requireInput(activeUser.get(uid), 403, "FORBIDDEN");
     if (view === "market") {
       const row = getListing.get(id);
       requireInput(row?.status === "published", 404, "NOT_FOUND");
       const { layout } = open("listing:" + id, row.payload);
-      // Review and description edits also bump revision. Only a different preset needs a new copy.
-      const copy = previous?.name === layout.name && fingerprint(previous) === row.fingerprint
-        ? previous.id
-        : "market-" + createHash("sha256").update(id).update(row.fingerprint)
-          .update(layout.name).digest("hex").slice(0, 36);
+      let copy;
+      for (let attempt = 0; ; attempt++) {
+        const revision = accountStorage.revision(uid);
+        copy = await marketCopy(uid, id, row, layout, revision);
+        requireInput(authorized(), 401, "ACCOUNT_AUTH_REQUIRED");
+        requireInput(activeUser.get(uid), 403, "FORBIDDEN");
+        requireInput(listingMeta.get(id)?.revision === row.revision, 409, "CONCURRENT_OPERATION");
+        if (accountStorage.revision(uid) === revision) break;
+        // A parallel import or edit won the race. Read it once before reporting a conflict.
+        requireInput(attempt === 0, 409, "CONCURRENT_OPERATION");
+      }
+      requireInput(copy, 409, "CONCURRENT_OPERATION");
       const imported = accountStorage.importLayout(uid, { ...layout, id: copy }, () => {
         putCopy.run(uid, copy, id);
         recordUse(id, uid);
