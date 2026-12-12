@@ -295,6 +295,7 @@ export class CommunityRelay {
     this.routes = new Map();
     this.inFlight = new Map();
     this.waiting = new Map();
+    this.queuedSessionCount = 0;
     this.accountLimits = new RelayAccountLimits();
     this.quotaFenceUntil = 0;
     this.stopping = false;
@@ -1005,7 +1006,10 @@ export class CommunityRelay {
       }
       if (notifyQueue) existing.notifyQueue = notifyQueue;
       if (existing.status === "offered") deliver(existing);
-      if (existing.status === "queued" && notifyQueue) this.notifyQueue({ immediate: existing });
+      if (existing.status === "queued" && notifyQueue) {
+        existing.queueStatus = { position: existing.queueStatus.position, total: this.queuedSessionCount };
+        notifyQueue(existing.queueStatus);
+      }
       return;
     }
     const accounts = [...new Set([user, hostUser].filter(Boolean))];
@@ -1037,6 +1041,7 @@ export class CommunityRelay {
       if (!positions.has(sid)) positions.set(sid, positions.size + 1);
     }
     const total = positions.size;
+    this.queuedSessionCount = total;
     for (const route of this.waiting.values()) {
       const position = positions.get(route.sid);
       if (route !== immediate && position === route.queueStatus?.position &&
