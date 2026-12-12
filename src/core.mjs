@@ -5804,20 +5804,25 @@ var OsmiumSignalingHub = class extends DurableObject {
         }
         case "account_force_disconnect":
         case "account_blacklist_user": {
+          const requestId = typeof msg.requestId === "string" ? msg.requestId.slice(0, 64) : "";
+          const reply = (status, code) => {
+            if (requestId) sendJson(ws, { type: "peer_session_result", requestId, status });
+            else if (code) this._sendError(ws, code);
+          };
           const rlOp = this._limitSignaling("ws_acct_op", deviceId, now);
           if (!rlOp.ok) {
-            this._sendError(ws, ERR.RATE_LIMITED);
+            reply("failed", ERR.RATE_LIMITED);
             return;
           }
           const targetHostDeviceId = normalizeId(msg.targetHostDeviceId || deviceId);
           const active = this._findActiveHostSession(targetHostDeviceId);
-          if (!active) return;
+          if (!active) return reply("changed");
           const isSelfHost = deviceId === targetHostDeviceId;
           const isCrossDeviceOwner = !isSelfHost && Boolean(
             meta.userId && active.hostUserId && meta.userId === active.hostUserId && this._hasActiveLtokenSession(meta.userId, deviceId, now, "client")
           );
           if (!isSelfHost && !isCrossDeviceOwner) {
-            this._sendError(ws, ERR.FORBIDDEN);
+            reply("failed", ERR.FORBIDDEN);
             return;
           }
           // Local controls and legacy mobile disconnects act on the current host.
@@ -5830,18 +5835,18 @@ var OsmiumSignalingHub = class extends DurableObject {
             msg.expectedControllerDeviceId === active.clientId &&
             msg.expectedControllerUserId === (active.clientUserId || "")
           );
-          if (!matches()) return;
+          if (!matches()) return reply("changed");
           if (disconnect) {
-            await this._forceDisconnectHostSession(active);
+            reply(await this._forceDisconnectHostSession(active) ? "ok" : "changed");
             break;
           }
           const ownerUserId = active.hostUserId || meta.userId;
           if (ownerUserId && this._getUserLockState(ownerUserId).locked) {
-            this._sendError(ws, ERR.ACCOUNT_LOCKED);
+            reply("failed", ERR.ACCOUNT_LOCKED);
             return;
           }
           if (ownerUserId && active.clientUserId && ownerUserId === active.clientUserId) {
-            this._sendError(ws, ERR.FORBIDDEN);
+            reply("failed", ERR.FORBIDDEN);
             return;
           }
           // Peer actions must be reversible from the account blacklist. Only local
@@ -5869,7 +5874,7 @@ var OsmiumSignalingHub = class extends DurableObject {
               );
             }
           } else if (!active.clientUserId) {
-            this._sendError(ws, ERR.FORBIDDEN);
+            reply("failed", ERR.FORBIDDEN);
             return;
           }
           if (ownerUserId && active.clientUserId) {
@@ -5896,15 +5901,17 @@ var OsmiumSignalingHub = class extends DurableObject {
                   ).bind(ownerUserId, active.clientUserId, nameEnc, Date.now()).run());
                 }
               );
-              if (!isSelfHost && !saved?.success) return;
+              if (!isSelfHost && !saved?.success) {
+                return reply(this._findActiveHostSession(targetHostDeviceId) === active && matches() ? "failed" : "changed");
+              }
             } catch {
               if (!isSelfHost) {
-                this._sendError(ws, ERR.INTERNAL_ERROR);
+                reply("failed", ERR.INTERNAL_ERROR);
                 return;
               }
             }
           }
-          if (matches()) await this._forceDisconnectHostSession(active);
+          reply(matches() && await this._forceDisconnectHostSession(active) ? "ok" : "changed");
           break;
         }
         case "remote_update_res": {
