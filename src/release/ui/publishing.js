@@ -77,7 +77,10 @@ export function versionPage(state, action, submit, artifact) {
     const uploaded = artifact?.platform === platform ? artifact : null;
     if (uploaded) {
       const current = release.version === uploaded.version ? release : {};
-      release = { ...current, version: uploaded.version, downloads: { ...current.downloads, [uploaded.kind]: uploaded.urls[0] } };
+      // A matching short version does not prove that a second Mac package is the same build.
+      const downloads = platform === "macos" ? {} : { ...current.downloads };
+      downloads[uploaded.kind] = uploaded.urls[0];
+      release = { ...current, version: uploaded.version, downloads };
       if (platform === "macos") delete release.versionCode;
     }
     const controls = versionInputs(platform, release);
