@@ -795,6 +795,7 @@ export class CommunityRelay {
     this.routes.delete(route.id);
     route.node.sessions.delete(route.id);
     route.id = parent.id;
+    route.notifyQueue = parent.notifyQueue;
     route.parent = null;
     route.nextMoveAt = this.clock() + 60_000;
     route.node.sessions.add(route.id);
