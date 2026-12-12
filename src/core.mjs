@@ -741,7 +741,7 @@ function updateManifestResponse(request, url, config, updates) {
     }
 
     const versionCode = release.versionCode;
-    const usesVersionCode = releaseUsesVersionCode(platform);
+    const usesVersionCode = releaseUsesVersionCode(platform, versionCode);
     if (usesVersionCode && (!Number.isSafeInteger(versionCode) || versionCode < 1 || versionCode > 2147483647)) {
       return okJson(ERR.OK, null, 200, { Vary: "X-Client-Version" });
     }

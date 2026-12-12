@@ -40,8 +40,9 @@ export function releaseDownloadKinds(platform) {
   return platformDownloadKinds[platform];
 }
 
-export function releaseUsesVersionCode(platform) {
-  return platform === "android" || platform === "ios" || platform === "harmonyos";
+export function releaseUsesVersionCode(platform, versionCode) {
+  return platform === "android" || platform === "ios" || platform === "harmonyos" ||
+    (platform === "macos" && versionCode !== undefined);
 }
 
 export function releaseUsesArchDownloads(platform) {
@@ -87,7 +88,7 @@ function manifest(platform, input) {
     }
     requireRelease(Object.keys(result.downloads).length > 0 || result.arm64);
   }
-  if (releaseUsesVersionCode(platform)) {
+  if (releaseUsesVersionCode(platform, input.versionCode)) {
     requireRelease(Number.isSafeInteger(input.versionCode) && input.versionCode > 0 && input.versionCode <= 2147483647);
     result.versionCode = input.versionCode;
   }
