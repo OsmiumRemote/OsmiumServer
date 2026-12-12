@@ -5,6 +5,7 @@ import { REGISTRATION_LIMIT_MESSAGE } from "./registration-quota.mjs";
 import { encodeTouchLayouts, validTouchLayoutId, TOUCH_LAYOUTS_MAX_BYTES } from "./touch-layouts.mjs";
 import { LayoutExchangeError, readLayoutSubmission, readListingCursor, readListingId, submissionBodyLimit } from "./layout-exchange/store.mjs";
 import { readStoragePage, STORAGE_LAYOUT_PAGE_LIMIT, STORAGE_PAGE_LIMIT } from "./storage-protocol.mjs";
+import { StorageReadUnavailable } from "./account-storage.mjs";
 import { deviceAnnotationsBodyLimit, deviceAnnotationsPath, parseDeviceNote, validDeviceTagColor } from "./device-annotations.mjs";
 import { messageCenterPath, parseMessageId } from "./message-center.mjs";
 import { isIP } from "node:net";
@@ -4112,6 +4113,7 @@ var OsmiumSignalingHub = class extends DurableObject {
       try {
         return await this._handleHttpApi(request, url);
       } catch (err) {
+        if (err instanceof StorageReadUnavailable) err = new AppError(err.status, ERR.INTERNAL_ERROR, err.retryAfterSec);
         if (err instanceof AppError) {
           const extra = err.retryAfterSec ? {
             "Retry-After": String(err.retryAfterSec)
