@@ -24,8 +24,8 @@ function hasArchitectureLinks(platform) {
   return platform === "windows" || platform === "linux";
 }
 
-function needsBuildNumber(platform) {
-  return platform === "android" || platform === "ios" || platform === "harmonyos";
+function usesBuildNumber(platform) {
+  return platform === "android" || platform === "ios" || platform === "harmonyos" || platform === "macos";
 }
 
 function versionInputs(platform, release = {}) {
@@ -42,8 +42,9 @@ function versionInputs(platform, release = {}) {
     }
   }
   const numberFields = [field("版本号", "version", { required: true, pattern: versionPattern, value: release.version ?? "" })];
-  if (needsBuildNumber(platform)) numberFields.push(field(`${platformNames[platform]}构建号`, "versionCode",
-    { type: "number", min: 1, max: 2147483647, step: 1, value: release.versionCode ?? "", required: true }));
+  if (usesBuildNumber(platform)) numberFields.push(field(
+    platform === "macos" ? "macOS 构建号（CFBundleVersion，可选）" : `${platformNames[platform]}构建号`, "versionCode",
+    { type: "number", min: 1, max: 2147483647, step: 1, value: release.versionCode ?? "", required: platform !== "macos" }));
   return [element("div", { className: "field-grid" }, numberFields), element("div", { className: "field-grid" }, downloadFields),
     textarea("中文更新说明", "notes_zh", release.notes?.["zh-CN"], { maxlength: 12000 }),
     textarea("英文更新说明", "notes_en", release.notes?.["en-US"], { maxlength: 12000 })];
@@ -54,7 +55,7 @@ function releaseFrom(platform, values) {
   for (const [name] of packageFields[platform]) {
     if (values.get(name)?.trim()) output.downloads[name] = values.get(name).trim();
   }
-  if (needsBuildNumber(platform)) output.versionCode = Number(values.get("versionCode"));
+  if (usesBuildNumber(platform) && values.get("versionCode")) output.versionCode = Number(values.get("versionCode"));
   if (hasArchitectureLinks(platform)) {
     output.arm64 = { downloads: {} };
     for (const [name] of packageFields[platform]) {
@@ -77,6 +78,7 @@ export function versionPage(state, action, submit, artifact) {
     if (uploaded) {
       const current = release.version === uploaded.version ? release : {};
       release = { ...current, version: uploaded.version, downloads: { ...current.downloads, [uploaded.kind]: uploaded.urls[0] } };
+      if (platform === "macos") delete release.versionCode;
     }
     const controls = versionInputs(platform, release);
     const editorForm = form(controls, "提交版本更新", (_, values) =>
