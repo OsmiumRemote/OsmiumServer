@@ -115,6 +115,12 @@ function route(value) {
   const through = value.through ? releaseVersion(value.through) : "";
   requireRelease(!from || !through || compareReleaseVersions(from, through) <= 0);
   const release = manifest(platform, value.release);
+  if (value.release.fullPackageOnly === true) {
+    requireRelease(platform === "windows" && through && compareReleaseVersions(through, release.version) < 0);
+    if (arch !== "arm64") requireRelease(Object.keys(release.downloads).length > 0);
+    if (arch !== "x64") requireRelease(release.arm64);
+    release.fullPackageOnly = true;
+  }
   if (platform === "linux" && arch !== "any") {
     requireRelease(releaseDownloadSource(release, platform, arch)?.deb);
   }

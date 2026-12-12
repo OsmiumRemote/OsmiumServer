@@ -1,5 +1,5 @@
 import { button, element, field, notice } from "./common.js";
-import { displayDate, form, section, select, textarea } from "./forms.js";
+import { check, displayDate, form, section, select, textarea } from "./forms.js";
 
 const platformNames = { windows: "Windows", android: "Android", macos: "macOS", ios: "iOS", linux: "Linux", harmonyos: "HarmonyOS" };
 const packageFields = {
@@ -214,9 +214,11 @@ export function routePage(state, action, submit) {
       element("div", { className: "field-grid" }, platformField, select("架构", "arch", arches, matching?.arch),
         field("起始版本", "from", { pattern: versionPattern, value: matching?.from ?? "" }),
         field("结束版本", "through", { pattern: versionPattern, value: matching?.through ?? "" })),
+      platform === "windows" ? check("仅提供完整包（结束版本须低于目标版本）", "fullPackageOnly", matching?.release.fullPackageOnly) : null,
       ...versionInputs(platform, matching?.release ?? state.manifests[platform].value ?? {})
     ], "保存到当前规则列表", (_, values) => {
       const next = { platform, arch: values.get("arch"), from: values.get("from"), through: values.get("through"), release: releaseFrom(platform, values) };
+      if (values.has("fullPackageOnly")) next.release.fullPackageOnly = true;
       if (index < 0) routes.push(next);
       else routes[index] = next;
       editor.replaceChildren();
@@ -226,7 +228,7 @@ export function routePage(state, action, submit) {
   function draw() {
     rows.replaceChildren(...routes.map((rule, index) => element("div", { className: "row" },
       element("div", { className: "row-title" }, element("strong", {}, `${platformNames[rule.platform]} / ${rule.arch}`),
-        element("span", {}, `${rule.from || "不限"} 至 ${rule.through || "不限"} → ${rule.release.version}`)),
+        element("span", {}, `${rule.from || "不限"} 至 ${rule.through || "不限"} → ${rule.release.version}${rule.release.fullPackageOnly ? "（仅完整包）" : ""}`)),
       element("div", { className: "actions" }, button("编辑", () => edit(index)),
         button("上移", () => {
           [routes[index - 1], routes[index]] = [routes[index], routes[index - 1]];
