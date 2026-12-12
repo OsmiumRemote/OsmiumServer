@@ -2297,8 +2297,13 @@ ${isAndroidHint ? `<script nonce="${nonce}">
           !Number.isFinite(msg.loss) || msg.loss < 0 || msg.loss > 100)) return;
       if (msg.status === "diagnosis" && !["relay_unreachable", "media_timeout", "transport_closed", "unknown"].includes(msg.reason)) return;
       const rate = this._limitSignaling(quality ? "ws_relay_quality" : "ws_relay_status", deviceId, now);
-      if (rate.ok) this.env.COMMUNITY_RELAY?.report(msg.sessionId, msg.channel, msg.routeId, role, msg.status,
+      if (!rate.ok) return;
+      const activated = this.env.COMMUNITY_RELAY?.report(msg.sessionId, msg.channel, msg.routeId, role, msg.status,
         quality ? msg.loss : msg.reason);
+      if (activated && msg.channel === "video" && !active.established && active.firstVideoRelayAt == null) {
+        active.firstVideoRelayAt = now;
+        this._saveActiveSession(active);
+      }
     },
 
     async _handleRelayAuthVerification(ws, msg, deviceId, now) {
