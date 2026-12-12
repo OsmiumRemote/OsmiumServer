@@ -2964,8 +2964,8 @@ var OsmiumSignalingHub = class extends DurableObject {
             await this._clearDeviceClaimOwner(tracker, auth.userId, targetDevId, now);
             this._revokeDeviceLtoken(auth.userId, targetDevId);
             this._deleteSeenUserDevice(auth.userId, targetDevId);
-            await this._terminateSessionsForUser(auth.userId, { includeHost: true, deviceId: targetDevId, now });
             this._detachUserDeviceSocket(auth.userId, targetDevId, true);
+            await this._terminateSessionsForUser(auth.userId, { includeHost: true, deviceId: targetDevId, now });
             this._invalidateUserDevicesCache(auth.userId);
             const devices = await this._buildAccountDevicesList(tracker, keys, auth.userId, true);
             this.ctx.waitUntil(this._broadcastAccountDevicesSync(auth.userId));
@@ -3591,6 +3591,7 @@ var OsmiumSignalingHub = class extends DurableObject {
       if (notifyRevoked) {
         sendJson(live.ws, {
           type: "account_revoked",
+          userId,
           code: ERR.FORBIDDEN
         });
       }
@@ -3607,6 +3608,7 @@ var OsmiumSignalingHub = class extends DurableObject {
       if (notifyRevoked) {
         sendJson(offline.ws, {
           type: "account_revoked",
+          userId,
           code: ERR.FORBIDDEN
         });
       }

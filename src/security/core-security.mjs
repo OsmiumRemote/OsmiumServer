@@ -6656,8 +6656,8 @@ ${isAndroidHint ? `<script nonce="${nonce}">
         this.ctx.storage.sql.exec("DELETE FROM two_fa_login_sessions WHERE user_id = ?", targetUserId);
         this.ctx.storage.sql.exec("DELETE FROM qr_login_sessions WHERE mobile_user_id = ?", targetUserId);
         this.ctx.storage.sql.exec("DELETE FROM oauth_login_sessions WHERE bind_user_id = ?", targetUserId);
-        await this._terminateSessionsForUser(targetUserId, { includeHost: true, now });
         this._detachAllUserSockets(targetUserId);
+        await this._terminateSessionsForUser(targetUserId, { includeHost: true, now });
         return okJson(ERR.OK);
       }
       if (pathname === "/api/auth/recovery-login/send-code" && method === "POST") {
@@ -6976,8 +6976,8 @@ ${isAndroidHint ? `<script nonce="${nonce}">
               )
             );
             this.ctx.storage.sql.exec("DELETE FROM qr_login_sessions WHERE mobile_user_id = ?", auth.userId);
-            await this._terminateSessionsForUser(auth.userId, { includeHost: true, now });
             this._detachAllUserSockets(auth.userId);
+            await this._terminateSessionsForUser(auth.userId, { includeHost: true, now });
           } else {
             this._revokeDeviceLtoken(auth.userId, deviceId);
             this._deleteSeenUserDevice(auth.userId, deviceId);
@@ -8083,9 +8083,9 @@ ${isAndroidHint ? `<script nonce="${nonce}">
                 )
               );
               await this._clearDeviceClaimOwner(tracker, user.id, null, now);
+              this._detachAllUserSockets(user.id);
               await this._terminateSessionsForUser(user.id, { includeHost: true, now });
               this._purgeDeletedAccountInDo(user.id, String(user.email_hmac));
-              this._detachAllUserSockets(user.id);
               return okJson(ERR.OK);
             } finally {
               this._recordTracker(tracker, false);
