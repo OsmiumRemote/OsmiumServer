@@ -1077,6 +1077,10 @@ export class CommunityRelay {
     route.deliver(null);
   }
 
+  hasRoute(sid) {
+    return this.routes.has(`${sid}:video`) || this.routes.has(`${sid}:audio`);
+  }
+
   pending(sid) {
     return ["video", "audio"].some(channel =>
       ["assigning", "queued", "offered"].includes(this.routes.get(`${sid}:${channel}`)?.status));

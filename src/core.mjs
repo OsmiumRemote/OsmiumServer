@@ -4465,6 +4465,11 @@ var OsmiumSignalingHub = class extends DurableObject {
             this._sendError(ws, ERR.FORBIDDEN);
             return;
           }
+          if (!this._canAdmitOnline(newDeviceId, authUser?.id, deviceId)) {
+            this._sendError(ws, ERR.RATE_LIMITED);
+            ws.close(1008);
+            return;
+          }
           if (deviceId && deviceId !== newDeviceId) {
             const prevSelf = this.devices.get(deviceId);
             const prevSelfUserId = prevSelf?.info?.userId || null;
@@ -4519,12 +4524,12 @@ var OsmiumSignalingHub = class extends DurableObject {
             this.offlineDevices.delete(newDeviceId);
             const previous = existingOffline.info;
             const differentInstance = previous.instanceId && instanceId && previous.instanceId !== instanceId;
-            if (differentInstance || previous.relayRecoveryUntil && (previous.relayRecoveryUntil <= regNow ||
+            if (differentInstance || previous.sessionRecoveryUntil && (previous.sessionRecoveryUntil <= Date.now() ||
                 previous.instanceId !== instanceId || !effectiveSecretHmac ||
                 !timingSafeEqualStr(previous.secretHmac, effectiveSecretHmac) ||
-                (authUser && previous.userId !== authUser.id))) {
+                previous.userId !== (authUser?.id || null))) {
               const affected = new Set();
-              this._teardownOfflineDeviceSessions(newDeviceId, previous.userId, affected, !differentInstance);
+              this._teardownOfflineDeviceSessions(newDeviceId, previous.userId, affected);
               for (const uid of affected) this.ctx.waitUntil(this._broadcastAccountDevicesSync(uid));
             }
             if (existingOffline.ws !== ws) {
@@ -4593,11 +4598,6 @@ var OsmiumSignalingHub = class extends DurableObject {
               ws.serializeAttachment(info);
             } catch {
             }
-          }
-          if (!this._canAdmitOnline(newDeviceId, info.userId, deviceId)) {
-            this._sendError(ws, ERR.RATE_LIMITED);
-            ws.close(1008);
-            return;
           }
           this.devices.set(newDeviceId, {
             ws,
@@ -5315,6 +5315,8 @@ var OsmiumSignalingHub = class extends DurableObject {
             return;
           }
           if (!session.authVerified) {
+            // The client retries candidates sent with connect_auth while the host is still verifying.
+            if (deviceId === session.clientId && session.clientCandidatesReported) return;
             this._sendError(ws, ERR.SIGNALING_PROTOCOL_ERROR, msg.sessionId);
             return;
           }
@@ -5512,8 +5514,8 @@ var OsmiumSignalingHub = class extends DurableObject {
           const community = this.env.COMMUNITY_RELAY;
           const clientPeer = this.devices.get(active.clientId);
           const hostPeer = this.devices.get(active.hostId);
-          if ((!clientPeer || !hostPeer) && this._canRecoverRelaySession(active) &&
-              [active.clientId, active.hostId].some(id => this.offlineDevices.get(id)?.info.relayRecoveryUntil > now)) {
+          if ((!clientPeer || !hostPeer) &&
+              [active.clientId, active.hostId].some(id => this.offlineDevices.get(id)?.info.sessionRecoveryUntil > now)) {
             break;
           }
           const capabilities = negotiateTransportCaps(active.clientTransportCaps, active.hostTransportCaps);
@@ -6398,7 +6400,7 @@ var OsmiumSignalingHub = class extends DurableObject {
     return Math.max(storedHb, baseAt, autoMs);
   }
   _resurrectOfflineDevice(deviceId, entry, hbAt, affectedUsers) {
-    if (!deviceId || !entry || entry.info.relayRecoveryUntil) return false;
+    if (!deviceId || !entry || entry.info.sessionRecoveryUntil) return false;
     const curOffline = this.offlineDevices.get(deviceId);
     if (!curOffline || curOffline.ws !== entry.ws) return false;
     this.offlineDevices.delete(deviceId);
@@ -6460,12 +6462,21 @@ var OsmiumSignalingHub = class extends DurableObject {
       session.clientTransportCaps?.includes("community-relay-recovery") &&
       session.hostTransportCaps?.includes("community-relay-recovery");
   }
-  _teardownOfflineDeviceSessions(deviceId, userId, affectedUsers, peerOffline = false, preserveRelay = false) {
+  _canRecoverSession(session, deviceId, info) {
+    const role = session.clientId === deviceId ? "client" : session.hostId === deviceId ? "host" : null;
+    if (!role || session[`${role}InstanceId`] !== info.instanceId ||
+        (session[`${role}UserId`] || null) !== info.userId) return false;
+    const relay = this.env.COMMUNITY_RELAY;
+    if (relay && this._canRecoverRelaySession(session)) return true;
+    return this.policy.direct && session.established === true && session.encryptedKeyExchange === true &&
+      !session.webrtc && !session.relayOnly && !session.webController && !relay?.hasRoute(session.sessionId);
+  }
+  _teardownOfflineDeviceSessions(deviceId, userId, affectedUsers, peerOffline = false, recoverable = null) {
     if (userId) affectedUsers.add(userId);
     this._cancelPendingSessionsForOfflineDevice(deviceId);
     for (const [sid, sess] of Array.from(this.activeSessions.entries())) {
       if (sess.clientId === deviceId || sess.hostId === deviceId) {
-        if (preserveRelay && this._canRecoverRelaySession(sess)) continue;
+        if (recoverable?.has(sid)) continue;
         const wasEstablished = sess.established === true;
         this._deleteActiveSession(sid);
         this._closeRelaySession(sid);
@@ -6520,7 +6531,7 @@ var OsmiumSignalingHub = class extends DurableObject {
         }
         continue;
       }
-      if (now >= (entry.info.relayRecoveryUntil || offlineAt + this.offlineEvictMs)) {
+      if (now >= (entry.info.sessionRecoveryUntil || offlineAt + this.offlineEvictMs)) {
         this.offlineDevices.delete(deviceId);
         try {
           entry.ws.serializeAttachment({
@@ -6541,7 +6552,7 @@ var OsmiumSignalingHub = class extends DurableObject {
           entry.ws.close(4e3, "Offline timeout");
         } catch {
         }
-        this._teardownOfflineDeviceSessions(deviceId, null, affectedUsers, true);
+        this._teardownOfflineDeviceSessions(deviceId, null, affectedUsers, !entry.info.sessionRecoveryUntil);
         stateChanged = true;
       }
     }
@@ -6657,7 +6668,7 @@ var OsmiumSignalingHub = class extends DurableObject {
     }
     for (const entry of this.offlineDevices.values()) {
       const offlineAt = Number(entry.info?.offlineAt || now);
-      const evictDeadline = entry.info.relayRecoveryUntil || offlineAt + this.offlineEvictMs;
+      const evictDeadline = entry.info.sessionRecoveryUntil || offlineAt + this.offlineEvictMs;
       const offlineAge = Math.max(0, now - offlineAt);
       const pollMs = offlineAge < 5 * 60 * 1e3 ? this.heartbeatIntervalMs : 60 * 1e3;
       const deadline = Math.min(evictDeadline, now + pollMs);
@@ -6727,11 +6738,14 @@ var OsmiumSignalingHub = class extends DurableObject {
     const online = this.devices.get(deviceId);
     const offline = this.offlineDevices.get(deviceId);
     const existing = online?.ws === ws ? online : offline?.ws === ws ? offline : null;
-    if (!existing || existing.info.relayRecoveryUntil) return;
+    if (!existing || existing.info.sessionRecoveryUntil) return;
     const info = existing.info;
-    const preserveRelay = Boolean(peerOffline && this.env.COMMUNITY_RELAY && info.secretHmac && info.instanceId &&
-      [...this.activeSessions.values()].some(session =>
-        (session.clientId === deviceId || session.hostId === deviceId) && this._canRecoverRelaySession(session)));
+    const recoverable = new Set();
+    if (peerOffline && info.secretHmac && info.instanceId) {
+      for (const [sid, session] of this.activeSessions) {
+        if (this._canRecoverSession(session, deviceId, info)) recoverable.add(sid);
+      }
+    }
     const userId = info.userId;
     const now = Date.now();
     if (online === existing) {
@@ -6745,21 +6759,22 @@ var OsmiumSignalingHub = class extends DurableObject {
         this._invalidateUserPresenceSnapshot(userId);
       }
     }
-    if (preserveRelay) {
+    if (recoverable.size) {
       this.offlineDevices.set(deviceId, { ws, info: { ...info,
-        heartbeatOffline: true, offlineAt: now, relayRecoveryUntil: now + 30_000
+        heartbeatOffline: true, offlineAt: now, sessionRecoveryUntil: now + 30_000
       } });
     } else if (offline === existing) {
       this.offlineDevices.delete(deviceId);
     }
     const affectedUsers = new Set();
-    this._teardownOfflineDeviceSessions(deviceId, userId, affectedUsers, peerOffline, preserveRelay);
+    this._teardownOfflineDeviceSessions(deviceId, userId, affectedUsers, peerOffline, recoverable);
     for (const uid of affectedUsers) {
       this.ctx.waitUntil(this._broadcastAccountDevicesSync(uid));
     }
   }
   async webSocketClose(ws, code) {
-    this._handleSocketClosed(ws, code === 1006);
+    // 4100: the client is replacing an unresponsive signaling socket.
+    this._handleSocketClosed(ws, code === 1006 || code === 4100);
     await this._syncHeartbeatAlarm(Date.now());
   }
   async webSocketError(ws) {
