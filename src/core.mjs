@@ -3768,9 +3768,8 @@ var OsmiumSignalingHub = class extends DurableObject {
     }
     return false;
   }
-  async _forceDisconnectHostSession(hostDeviceId) {
-    const active = this._findActiveHostSession(hostDeviceId);
-    if (!active) return false;
+  async _forceDisconnectHostSession(active) {
+    if (this._findActiveHostSession(active.hostId) !== active) return false;
     this._deleteActiveSession(active.sessionId);
     this._closeRelaySession(active.sessionId);
     if (active.established === true) {
@@ -4557,6 +4556,7 @@ var OsmiumSignalingHub = class extends DurableObject {
           sendJson(ws, {
             type: "registered",
             sessionEndAck: true,
+            peerSessionActions: true,
             guestControllerEnabled: this.policy.guestControllers && this.policy.direct,
             encryptionRequired: Boolean(this.env.COMMUNITY_RELAY),
             deviceId: newDeviceId,
@@ -5802,26 +5802,7 @@ var OsmiumSignalingHub = class extends DurableObject {
           if (clientUserId && clientUserId !== hostUserId) await this._broadcastAccountDevicesSync(clientUserId);
           break;
         }
-        case "account_force_disconnect": {
-          const rlOp = this._limitSignaling("ws_acct_op", deviceId, now);
-          if (!rlOp.ok) {
-            this._sendError(ws, ERR.RATE_LIMITED);
-            return;
-          }
-          const targetHostDeviceId = normalizeId(msg.targetHostDeviceId || deviceId);
-          const active = this._findActiveHostSession(targetHostDeviceId);
-          if (!active) return;
-          const isSelfHost = deviceId === targetHostDeviceId;
-          const isCrossDeviceOwner = !isSelfHost && Boolean(
-            meta.userId && active.hostUserId && meta.userId === active.hostUserId && this._hasActiveLtokenSession(meta.userId, deviceId, now, "client")
-          );
-          if (!isSelfHost && !isCrossDeviceOwner) {
-            this._sendError(ws, ERR.FORBIDDEN);
-            return;
-          }
-          await this._forceDisconnectHostSession(targetHostDeviceId);
-          break;
-        }
+        case "account_force_disconnect":
         case "account_blacklist_user": {
           const rlOp = this._limitSignaling("ws_acct_op", deviceId, now);
           if (!rlOp.ok) {
@@ -5838,6 +5819,21 @@ var OsmiumSignalingHub = class extends DurableObject {
           if (!isSelfHost && !isCrossDeviceOwner) {
             this._sendError(ws, ERR.FORBIDDEN);
             return;
+          }
+          // Local controls and legacy mobile disconnects act on the current host.
+          const disconnect = msg.type === "account_force_disconnect";
+          const unbound = msg.expectedSessionId === undefined && msg.expectedControllerDeviceId === undefined &&
+            msg.expectedControllerUserId === undefined;
+          const legacy = unbound && (isSelfHost || disconnect && isMobileOsVersion(meta.osVersion));
+          const matches = () => legacy || Boolean(
+            active.sessionId && active.clientId && msg.expectedSessionId === active.sessionId &&
+            msg.expectedControllerDeviceId === active.clientId &&
+            msg.expectedControllerUserId === (active.clientUserId || "")
+          );
+          if (!matches()) return;
+          if (disconnect) {
+            await this._forceDisconnectHostSession(active);
+            break;
           }
           const ownerUserId = active.hostUserId || meta.userId;
           if (ownerUserId && this._getUserLockState(ownerUserId).locked) {
@@ -5876,20 +5872,21 @@ var OsmiumSignalingHub = class extends DurableObject {
               const nameEnc = await encryptField(keys.dataAesKey, active.clientUserName || "Osmium User", ownerUserId);
               await this._execD1(
                 tracker,
-                async () => tracker.recordResult(
-                  await this.env.DB.prepare(
+                async () => {
+                  if (!isSelfHost && (this._findActiveHostSession(targetHostDeviceId) !== active || !matches())) return;
+                  return tracker.recordResult(await this.env.DB.prepare(
                     `INSERT INTO user_blacklist (user_id, blocked_user_id, blocked_username_enc, created_at)
                                          VALUES (?, ?, ?, ?)
                                          ON CONFLICT(user_id, blocked_user_id) DO UPDATE SET
                                            blocked_username_enc = excluded.blocked_username_enc,
                                            created_at = excluded.created_at`
-                  ).bind(ownerUserId, active.clientUserId, nameEnc, Date.now()).run()
-                )
+                  ).bind(ownerUserId, active.clientUserId, nameEnc, Date.now()).run());
+                }
               );
             } catch {
             }
           }
-          await this._forceDisconnectHostSession(targetHostDeviceId);
+          if (matches()) await this._forceDisconnectHostSession(active);
           break;
         }
         case "remote_update_res": {
