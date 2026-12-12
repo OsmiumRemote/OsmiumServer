@@ -657,6 +657,14 @@ var MAX_BRIDGE_CANDIDATES = 24;
 var QUICK_LAUNCH_MAX_APPS = 100;
 var QUICK_LAUNCH_MAX_ICON_CHARS = 96e3;
 var QUICK_LAUNCH_EXE_PATH_RE = /^[A-Za-z]:\\[^\u0000-\u001F\u007F<>:"|?*]{1,500}\.exe$/i;
+const QUICK_LAUNCH_APP_PATH_RE = /^\/(?:System\/|Users\/[^/]+\/)?Applications\/(?:[^/]+\/)*[^/]+\.app$/i;
+
+function validQuickLaunchPath(path, osVersion) {
+  if (!path || path.length > 520 || path.includes("..")) return false;
+  if (!/^macOS\b/i.test(osVersion)) return QUICK_LAUNCH_EXE_PATH_RE.test(path);
+  // The host resolves the bundle and verifies it against its own application directories.
+  return !/[\u0000-\u001F\u007F\\]/.test(path) && !path.includes("/./") && QUICK_LAUNCH_APP_PATH_RE.test(path);
+}
 
 var MAX_AVATAR_BYTES = 65536;
 const PROFILE_CHANGE_COOLDOWN_MS = 60_000;
@@ -3409,9 +3417,6 @@ var OsmiumSignalingHub = class extends DurableObject {
           return errJson(400, ERR.INVALID_INPUT);
         }
         const exePath = typeof parsed.exe_path === "string" ? parsed.exe_path.trim() : "";
-        if (!exePath || exePath.length > 520 || exePath.includes("..") || !QUICK_LAUNCH_EXE_PATH_RE.test(exePath)) {
-          return errJson(400, ERR.INVALID_INPUT);
-        }
         let iconData = null;
         if (parsed.icon_data !== void 0 && parsed.icon_data !== null && parsed.icon_data !== "") {
           if (typeof parsed.icon_data !== "string") {
@@ -3441,6 +3446,9 @@ var OsmiumSignalingHub = class extends DurableObject {
             }
             if (isMobileOsVersion(targetDev.os_version)) {
               return errJson(400, ERR.QUICK_LAUNCH_UNSUPPORTED);
+            }
+            if (!validQuickLaunchPath(exePath, targetDev.os_version)) {
+              return errJson(400, ERR.INVALID_INPUT);
             }
             if (!targetDev.allow_quick_launch) {
               return errJson(403, ERR.QUICK_LAUNCH_DISABLED);
@@ -6155,7 +6163,7 @@ var OsmiumSignalingHub = class extends DurableObject {
             return;
           }
           const exePath = typeof msg.exePath === "string" ? msg.exePath.trim() : "";
-          if (!exePath || exePath.length > 520 || exePath.includes("..") || !QUICK_LAUNCH_EXE_PATH_RE.test(exePath)) {
+          if (!validQuickLaunchPath(exePath, target.info.osVersion)) {
             sendStartFail(ERR.INVALID_INPUT);
             return;
           }
