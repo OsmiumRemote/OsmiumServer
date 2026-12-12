@@ -6642,7 +6642,8 @@ var OsmiumSignalingHub = class extends DurableObject {
     }
   }
   async webSocketClose(ws, code) {
-    this._handleSocketClosed(ws, code === 1006);
+    // 4100: the client is replacing an unresponsive signaling socket.
+    this._handleSocketClosed(ws, code === 1006 || code === 4100);
     await this._syncHeartbeatAlarm(Date.now());
   }
   async webSocketError(ws) {
