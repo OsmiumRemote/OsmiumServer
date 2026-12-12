@@ -1073,6 +1073,18 @@ ${isAndroidHint ? `<script nonce="${nonce}">
     }
   }
 
+  const oauthOsNames = { windows: "Windows", macos: "macOS", linux: "Linux", android: "Android", web: "Web" };
+
+  function resolveOAuthPlatform(value, intent, { listing = false } = {}) {
+    const platform = requireOptionalString(value).trim().toLowerCase() || "windows";
+    if (!Object.hasOwn(oauthOsNames, platform) || (intent === "bind" && platform === "web")) {
+      // Older iOS clients retry with Android after a successful legacy listing.
+      if (listing) return "windows";
+      throw new AppError(400, ERR.INVALID_INPUT);
+    }
+    return platform;
+  }
+
   function buildOAuthAuthorizeUrl(provider, provCfg, platform, state, codeChallenge = "") {
     if (provider === "google") {
       const qp2 = new URLSearchParams({
@@ -5402,8 +5414,7 @@ ${isAndroidHint ? `<script nonce="${nonce}">
       }
       if (pathname === "/api/auth/oauth/providers" && method === "GET") {
         this._preFlightCheck(cfg, `oauth_prov:${clientIp}`, 120, 15 * 6e4, now);
-        const rawPlatform = (url.searchParams.get("platform") || "windows").trim().toLowerCase();
-        const platform = rawPlatform === "android" ? "android" : rawPlatform === "web" ? "web" : "windows";
+        const platform = resolveOAuthPlatform(url.searchParams.get("platform"), "login", { listing: true });
         const google = getOAuthProviderRuntimeConfig(cfg, "google", url.origin, platform).configured;
         const qq = getOAuthProviderRuntimeConfig(cfg, "qq", url.origin, platform).configured;
         const wechat = getOAuthProviderRuntimeConfig(cfg, "wechat", url.origin, platform).configured;
@@ -5428,11 +5439,7 @@ ${isAndroidHint ? `<script nonce="${nonce}">
         if (provider !== "google" && provider !== "qq" && provider !== "wechat") {
           return errJson(400, ERR.OAUTH_PROVIDER_INVALID);
         }
-        const rawPlatformStr = requireOptionalString(parsed.platform);
-        const rawPlatform = rawPlatformStr.trim() ? rawPlatformStr.trim().toLowerCase() : "windows";
-        if (rawPlatform !== "windows" && rawPlatform !== "macos" && rawPlatform !== "android" && rawPlatform !== "web") {
-          return errJson(400, ERR.INVALID_INPUT);
-        }
+        const rawPlatform = resolveOAuthPlatform(parsed.platform, "login");
         const rawOAuthDevName = requireOptionalString(parsed.device_name);
         const rawOAuthOsVer = requireOptionalString(parsed.os_version);
         const reqOAuthScope = resolveRequestTokenScope(request, rawOAuthOsVer, rawPlatform);
@@ -5443,7 +5450,7 @@ ${isAndroidHint ? `<script nonce="${nonce}">
         }
         const deviceId = requireValidDeviceId(parsed.device_id);
         const defaultDevName = platform === "web" ? "Osmium Web" : "Osmium PC";
-        const defaultOsVer = { windows: "Windows", macos: "macOS", android: "Android", web: "Web" }[platform];
+        const defaultOsVer = oauthOsNames[platform];
         const deviceName = rawOAuthDevName.trim().replace(/[\u0000-\u001F\u007F]/g, "").slice(0, 64) || defaultDevName;
         const osVersion = platform === "web" ? "Web" : rawOAuthOsVer.trim().replace(/[\u0000-\u001F\u007F]/g, "").slice(0, 64) || defaultOsVer;
         const oauthRawDevSecret = platform === "web" ? "" : requireOptionalDeviceSecret(parsed.device_secret);
@@ -5523,8 +5530,8 @@ ${isAndroidHint ? `<script nonce="${nonce}">
         }
         const sessRow = rows[0];
         const provider = String(sessRow.provider || "");
-        const platform = String(sessRow.platform || "windows");
         const intent = String(sessRow.intent || "login");
+        const platform = resolveOAuthPlatform(sessRow.platform, intent);
         if (Number(sessRow.expires_at) <= now || String(sessRow.status) !== "pending" || Number(sessRow.launched || 0) !== 0) {
           return renderOAuthResultPage({
             ok: false,
@@ -5618,8 +5625,8 @@ ${isAndroidHint ? `<script nonce="${nonce}">
           });
         }
         const sessRow = rows[0];
-        const platform = String(sessRow.platform || "windows");
         const intent = String(sessRow.intent || "login");
+        const platform = resolveOAuthPlatform(sessRow.platform, intent);
         const bindUserId = String(sessRow.bind_user_id || "");
         if (String(sessRow.provider) !== cbProvider || Number(sessRow.expires_at) <= now || String(sessRow.status) !== "pending") {
           return renderOAuthResultPage({
@@ -5882,7 +5889,7 @@ ${isAndroidHint ? `<script nonce="${nonce}">
               String(userRow.id),
               String(sessRow.device_id || "000000"),
               sanitizeDeviceText(sessRow.device_name, "Osmium PC", 64),
-              sanitizeDeviceText(sessRow.os_version, "Windows", 64),
+              sanitizeDeviceText(sessRow.os_version, oauthOsNames[platform], 64),
               String(sessRow.ip || clientIp || "unknown").slice(0, 64),
               oauthTokenScope,
               oauthDevSecretHmac,
@@ -5930,7 +5937,7 @@ ${isAndroidHint ? `<script nonce="${nonce}">
           const sessRes = await this._issueSessionForDevice(tracker, cfg, keys, userRow, {
             deviceId: String(sessRow.device_id || "000000"),
             deviceName: String(sessRow.device_name || "Osmium PC"),
-            osVersion: String(sessRow.os_version || "Windows"),
+            osVersion: String(sessRow.os_version || oauthOsNames[platform]),
             ip: String(sessRow.ip || clientIp),
             eventType: `oauth_${cbProvider}`,
             tokenScope: oauthTokenScope,
@@ -7666,8 +7673,7 @@ ${isAndroidHint ? `<script nonce="${nonce}">
             requireUnlocked: false,
             countDailyOp: false
           });
-          const rawPlatform = (url.searchParams.get("platform") || "windows").trim().toLowerCase();
-          const platform = rawPlatform === "android" ? "android" : "windows";
+          const platform = resolveOAuthPlatform(url.searchParams.get("platform"), "bind", { listing: true });
           const available = {
             google: getOAuthProviderRuntimeConfig(cfg, "google", url.origin, platform).configured,
             qq: getOAuthProviderRuntimeConfig(cfg, "qq", url.origin, platform).configured,
@@ -7724,12 +7730,7 @@ ${isAndroidHint ? `<script nonce="${nonce}">
           if (provider !== "google" && provider !== "qq" && provider !== "wechat") {
             return errJson(400, ERR.OAUTH_PROVIDER_INVALID);
           }
-          const rawBindPlatStr = requireOptionalString(parsed.platform);
-          const rawPlatform = rawBindPlatStr.trim() ? rawBindPlatStr.trim().toLowerCase() : "windows";
-          if (rawPlatform !== "windows" && rawPlatform !== "macos" && rawPlatform !== "android") {
-            return errJson(400, ERR.INVALID_INPUT);
-          }
-          const platform = rawPlatform;
+          const platform = resolveOAuthPlatform(parsed.platform, "bind");
           const provCfg = getOAuthProviderRuntimeConfig(cfg, provider, url.origin, platform);
           if (!provCfg.configured) {
             return errJson(503, ERR.OAUTH_NOT_CONFIGURED);
