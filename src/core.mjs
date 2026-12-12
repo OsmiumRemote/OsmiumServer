@@ -2606,16 +2606,13 @@ var OsmiumSignalingHub = class extends DurableObject {
         const { parsed } = await readJsonBody(request, 512);
         validateAuthBody(parsed, deleting ? ["id"] : engagement ? ["id", "action", "enabled"] : ["view", "id"]);
         const id = readListingId(parsed.id);
-        const previous = parsed.view === "market"
-          ? await this.env.ACCOUNT_STORAGE.getItem("layout", auth.userId, "market-" + id) : null;
-        if (!this._hasActiveLtokenSession(auth.userId, auth.deviceId, Date.now(), auth.scope)) {
-          return errJson(401, ERR.ACCOUNT_AUTH_REQUIRED);
-        }
+        const authorized = () => this._hasActiveLtokenSession(auth.userId, auth.deviceId, Date.now(), auth.scope);
+        if (!authorized()) return errJson(401, ERR.ACCOUNT_AUTH_REQUIRED);
         if (engagement) {
           return okJson(ERR.OK, exchange.setEngagement(auth.userId, id, parsed.action, parsed.enabled));
         }
         return okJson(ERR.OK, deleting ? exchange.deleteListing(auth.userId, id) :
-          exchange.importLayout(parsed.view, auth.userId, id, Date.now(), previous));
+          await exchange.importLayout(parsed.view, auth.userId, id, Date.now(), authorized));
       }
       const { parsed, bytes } = await readJsonBody(request, submissionBodyLimit);
       const input = readLayoutSubmission(parsed, bytes, validateEmail);
@@ -2636,6 +2633,7 @@ var OsmiumSignalingHub = class extends DurableObject {
       }
       return okJson(ERR.OK, exchange.submit(auth, input, emailHash, Date.now()));
     } catch (error) {
+      if (error instanceof StorageReadUnavailable) throw error;
       if (error instanceof LayoutExchangeError) return errJson(error.status, ERR[error.code]);
       if (error.storageLimit) return errJson(409, ERR.TOUCH_LAYOUT_LIMIT_EXCEEDED);
       if (error.status === 503) return errJson(503, ERR.SERVICE_QUOTA_EXCEEDED);
