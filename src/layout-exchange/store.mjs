@@ -361,7 +361,7 @@ export function openLayoutExchange(db, accountStorage, secret, mail) {
   function marketPage(search, game, cursor, uid, favorites) {
     const query = listingQuery(search);
     const gameKey = listingQuery(game);
-    const exactId = query.startsWith("market-") ? query.slice(7) : query;
+    const exactId = query.startsWith("market-") ? findCopy.get(uid, query)?.listing ?? query.slice(7) : query;
     let beforeScore = Number.MAX_SAFE_INTEGER;
     let beforeSequence = Number.MAX_SAFE_INTEGER;
     if (cursor !== null) {
@@ -441,13 +441,17 @@ export function openLayoutExchange(db, accountStorage, secret, mail) {
     return { id };
   }
 
-  function importLayout(view, uid, id, now) {
+  function importLayout(view, uid, id, now, previous) {
     requireInput(activeUser.get(uid), 403, "FORBIDDEN");
     if (view === "market") {
       const row = getListing.get(id);
       requireInput(row?.status === "published", 404, "NOT_FOUND");
       const { layout } = open("listing:" + id, row.payload);
-      const copy = "market-" + id;
+      // Review and description edits also bump revision. Only a different preset needs a new copy.
+      const copy = previous?.name === layout.name && fingerprint(previous) === row.fingerprint
+        ? previous.id
+        : "market-" + createHash("sha256").update(id).update(row.fingerprint)
+          .update(layout.name).digest("hex").slice(0, 36);
       const imported = accountStorage.importLayout(uid, { ...layout, id: copy }, () => {
         putCopy.run(uid, copy, id);
         recordUse(id, uid);
