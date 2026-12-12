@@ -49,8 +49,18 @@ export function releaseUsesArchDownloads(platform) {
   return platform === "windows" || platform === "linux";
 }
 
+function windowsArmDownloads(release) {
+  const arm = release.arm64?.downloads ?? {};
+  if (release.arm64?.explicit) return arm;
+  // Old manifests merged x64 defaults with at least one explicit ARM link.
+  // Only strip inherited links when a distinct ARM download remains.
+  const distinct = Object.entries(arm).filter(([kind, link]) => link !== release.downloads?.[kind]);
+  return distinct.length ? Object.fromEntries(distinct) : arm;
+}
+
 export function releaseDownloadSource(release, platform, arch) {
   if (arch !== "arm64" || !releaseUsesArchDownloads(platform)) return release.downloads;
+  if (platform === "windows" && release.fullPackageOnly) return windowsArmDownloads(release);
   return release.arm64?.downloads ?? (platform === "windows" ? release.downloads : undefined);
 }
 
@@ -73,18 +83,18 @@ function downloads(input, kinds, allowEmpty = false) {
   return result;
 }
 
-function manifest(platform, input) {
+function manifest(platform, input, fullPackageArch) {
   requireRelease(releasePlatforms.includes(platform));
   const kinds = releaseDownloadKinds(platform);
   const result = {
     version: releaseVersion(input?.version),
-    downloads: downloads(input.downloads, kinds, platform === "linux"),
+    downloads: downloads(input.downloads, kinds, platform === "linux" || fullPackageArch === "arm64"),
     notes: { "zh-CN": text(input.notes?.["zh-CN"] ?? "", 12000), "en-US": text(input.notes?.["en-US"] ?? "", 12000) }
   };
   if (releaseUsesArchDownloads(platform)) {
     const arm = downloads(input.arm64?.downloads, kinds, true);
     if (Object.keys(arm).length) {
-      result.arm64 = { downloads: platform === "windows" ? { ...result.downloads, ...arm } : arm };
+      result.arm64 = { downloads: platform === "windows" && !fullPackageArch ? { ...result.downloads, ...arm } : arm };
     }
     requireRelease(Object.keys(result.downloads).length > 0 || result.arm64);
   }
@@ -115,12 +125,13 @@ function route(value) {
   const from = value.from ? releaseVersion(value.from) : "";
   const through = value.through ? releaseVersion(value.through) : "";
   requireRelease(!from || !through || compareReleaseVersions(from, through) <= 0);
-  const release = manifest(platform, value.release);
-  if (value.release.fullPackageOnly === true) {
+  const fullPackageArch = value.release?.fullPackageOnly === true ? arch : null;
+  const release = manifest(platform, value.release, fullPackageArch);
+  if (fullPackageArch) {
     requireRelease(platform === "windows" && through && compareReleaseVersions(through, release.version) < 0);
-    if (arch !== "arm64") requireRelease(Object.keys(release.downloads).length > 0);
-    if (arch !== "x64") requireRelease(release.arm64);
     release.fullPackageOnly = true;
+    if (arch !== "x64") requireRelease(release.arm64);
+    if (release.arm64) release.arm64.explicit = true;
   }
   if (platform === "linux" && arch !== "any") {
     requireRelease(releaseDownloadSource(release, platform, arch)?.deb);
@@ -165,7 +176,7 @@ export function openReleaseVersions(store, env) {
   const base = { minimum: versionPattern.test(minimum) ? minimum : minimumClientVersion,
     blocked: Array.isArray(previousLimits.blockedVersions) ? previousLimits.blockedVersions : [] };
 
-  function snapshot() {
+  function settings() {
     return {
       manifests: Object.fromEntries(releasePlatforms.map(platform =>
         [platform, store.getSetting("manifest:" + platform, existing[platform] ?? null)])),
@@ -174,8 +185,18 @@ export function openReleaseVersions(store, env) {
     };
   }
 
+  function snapshot() {
+    // Routes can be seeded from the current release or resubmitted without editing.
+    const current = structuredClone(settings());
+    const windows = current.manifests.windows.value;
+    for (const { platform, release } of [...current.routes.value, { platform: "windows", release: windows }]) {
+      if (platform === "windows" && release?.arm64) release.arm64.downloads = windowsArmDownloads(release);
+    }
+    return current;
+  }
+
   function refresh() {
-    const current = snapshot();
+    const current = settings();
     env.RELEASE_UPDATES = {
       manifests: Object.fromEntries(releasePlatforms.map(platform => [platform, current.manifests[platform].value])),
       routes: current.routes.value,
