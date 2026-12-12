@@ -3631,12 +3631,25 @@ var OsmiumSignalingHub = class extends DurableObject {
       }
     }
   }
-  _restrictPendingInput(hostId) {
-    for (const pending of this.pendingSessions.values()) {
-      if (pending.hostId === hostId && pending.remoteDesktop && !pending.viewOnlyRequested) {
+  _restrictPendingInput(hostId, remoteDisabled) {
+    for (const [sessionId, pending] of this.pendingSessions) {
+      if (pending.hostId !== hostId || !pending.remoteDesktop) continue;
+      if (!remoteDisabled && pending.viewOnlyRequested) continue;
+      if (!remoteDisabled && !pending.challengeAt) {
         pending.viewOnlyRequested = true;
         this._savePendingSession(pending);
+        continue;
       }
+      // A challenge already delivered to the controller cannot be downgraded in place.
+      this._deletePendingSession(sessionId);
+      const client = this.devices.get(pending.clientId);
+      const host = this.devices.get(hostId);
+      if (client) sendJson(client.ws, {
+        type: "connect_reject", sessionId, hostDeviceId: hostId,
+        code: remoteDisabled ? ERR.REMOTE_DISABLED : ERR.FORBIDDEN,
+        reason: "Host permissions changed. Please reconnect."
+      });
+      if (host) sendJson(host.ws, { type: "session_end", sessionId, fromDeviceId: pending.clientId });
     }
   }
   _savePendingSession(sess) {
@@ -4547,7 +4560,9 @@ var OsmiumSignalingHub = class extends DurableObject {
             ws,
             info
           });
-          if (!info.allowInput && (existing || existingOffline)) this._restrictPendingInput(newDeviceId);
+          if ((existing || existingOffline) && !allowsRemoteInput(info)) {
+            this._restrictPendingInput(newDeviceId, !info.allowRemote);
+          }
           this.nextOnlineHeartbeatCheckAt = Math.min(
             this.nextOnlineHeartbeatCheckAt, regNow + this.heartbeatTimeoutMs
           );
@@ -4615,10 +4630,11 @@ var OsmiumSignalingHub = class extends DurableObject {
           }
           const entry = this.devices.get(deviceId);
           if (!entry) return;
-          if (typeof msg.allowInput === "boolean") {
-            if (!msg.allowInput && entry.info.allowInput !== false) this._restrictPendingInput(deviceId);
-            entry.info.allowInput = msg.allowInput;
+          const remoteDisabled = msg.allowRemote === false && entry.info.allowRemote;
+          if (remoteDisabled || (msg.allowInput === false && entry.info.allowInput !== false)) {
+            this._restrictPendingInput(deviceId, remoteDisabled);
           }
+          if (typeof msg.allowInput === "boolean") entry.info.allowInput = msg.allowInput;
           if (typeof msg.allowRemote === "boolean") entry.info.allowRemote = msg.allowRemote;
           if (typeof msg.deviceName === "string") entry.info.deviceName = sanitizeDeviceText(msg.deviceName, entry.info.deviceName || "Osmium PC", 64);
           if (msg.capabilities !== void 0) entry.info.capabilities = sanitizeCapabilities(msg.capabilities);
