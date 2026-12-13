@@ -383,7 +383,10 @@ async function bootstrap() {
                     adapter._abortBeforeBind(hub, doCtx);
                     return;
                 }
+                const abort = () => adapter._abortBeforeBind(hub, doCtx);
+                socket.once("close", abort);
                 wss.handleUpgrade(req, socket, head, (rawWs) => {
+                    socket.off("close", abort);
                     adapter._bindRawSocket(rawWs, hub, doCtx);
                 });
                 return;
