@@ -135,12 +135,16 @@ export class NodeWebSocketAdapter {
 
     close(code = 1000, reason = "") {
         this._closing = true;
-        if (this._rawWs) {
-            try {
-                this._rawWs.close(code, String(reason || "").slice(0, 120));
-            } catch {
-                try { this._rawWs.terminate(); } catch {}
-            }
+        if (!this._rawWs) {
+            // No WebSocket close event will release an unfinished upgrade.
+            this._pendingSends.length = 0;
+            this._context?._removeSocket(this);
+            return;
+        }
+        try {
+            this._rawWs.close(code, String(reason || "").slice(0, 120));
+        } catch {
+            try { this._rawWs.terminate(); } catch {}
         }
     }
 }
