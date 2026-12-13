@@ -18,7 +18,7 @@ import {
   WebSocketPair,
   WebSocketRequestResponsePair
 } from "./cf-compat.mjs";
-import { validRelayPublicKey } from "./community-relay.mjs";
+import { isPublicIPv4, validRelayPublicKey } from "./community-relay.mjs";
 var __defProp2 = Object.defineProperty;
 var __name2 =   __name((target, value) => __defProp2(target, "name", {
   value,
@@ -654,6 +654,8 @@ const accountStorageReads = new Map([
 ]);
 var PENDING_TTL_MS = 90 * 1e3;
 const STALE_BRIDGING_TTL_MS = 45 * 1e3;
+const ROUTING_IPV4_MESSAGES = new Set(["connect_request", "connect_auth", "connect_auth_verified", "bridge_candidates",
+  "p2p_upgrade_signal", "relay_fallback", "relay_path_request", "ping"]);
 // A queued relay gets one confirmation window. Keep bridgedAt for candidate replay.
 function bridgeConfirmationStart(session) {
   return Number(session.firstVideoRelayAt ?? (session.bridgedAt || session.startedAt || 0));
@@ -1022,6 +1024,22 @@ function mergeOptimizedBridgeCandidates(existingList, incomingList) {
 }
 __name(mergeOptimizedBridgeCandidates, "mergeOptimizedBridgeCandidates");
 __name2(mergeOptimizedBridgeCandidates, "mergeOptimizedBridgeCandidates");
+function withPublicPunchAddress(candidates, ip) {
+  if (!ip || !candidates.length) return candidates;
+  const position = candidates.findIndex(c => c.type === "srflx" && isPublicIPv4(c.ip));
+  if (position < 0) return candidates;
+  const matching = candidates.findIndex(c => c.ip === ip);
+  const result = candidates.slice();
+  if (matching !== -1) {
+    if (matching <= position || candidates[matching].type !== "srflx") return candidates;
+    result.splice(position, 0, ...result.splice(matching, 1));
+  } else {
+    const { port } = candidates[position];
+    if (port < 1024 || candidates.length >= MAX_BRIDGE_CANDIDATES) return candidates;
+    result.splice(position, 0, { ip, port, type: "srflx" });
+  }
+  return result;
+}
 function parseStunServerList(rawJson, primaryHost, primaryPort) {
   const out = [];
   const seen =   new Set();
@@ -3954,6 +3972,18 @@ var OsmiumSignalingHub = class extends DurableObject {
     const left = new Set(leftCandidates.map(publicAddress).filter(Boolean));
     return rightCandidates.some(candidate => left.has(publicAddress(candidate)));
   }
+  _punchIpv4(session, sender, receiver, samePublicNetwork) {
+    const community = this.env.COMMUNITY_RELAY;
+    if (!community || !sender || !receiver || !this.policy.direct || session.relayOnly ||
+        session.webController || samePublicNetwork || sender.info.tokenScope === "web" ||
+        receiver.info.tokenScope === "web") return null;
+    const source = community.routingEndpoint(sender);
+    if (!source.reported) return null;
+    const other = community.routingEndpoint(receiver);
+    if (source.ip === other.ip || source.reported === other.reported ||
+        source.ip === other.reported || source.reported === other.ip) return null;
+    return source.ip;
+  }
   _computePunchDelays(clientEntry, hostEntry) {
     const cRtt = Math.max(0, Math.min(600, Number(clientEntry?.info?.rttMs || 0)));
     const hRtt = Math.max(0, Math.min(600, Number(hostEntry?.info?.rttMs || 0)));
@@ -4000,6 +4030,8 @@ var OsmiumSignalingHub = class extends DurableObject {
       [...finalClientCandidates, ...finalClientAudioCandidates],
       [...finalHostCandidates, ...finalHostAudioCandidates]
     );
+    const clientIp = this._punchIpv4(session, client, hostEntry, samePublicNetwork);
+    const hostIp = this._punchIpv4(session, hostEntry, client, samePublicNetwork);
     const { clientDelayMs, hostDelayMs } = this._computePunchDelays(client, hostEntry);
     const chatSupported = Boolean(
       !session.extendedDisplay &&
@@ -4048,8 +4080,8 @@ var OsmiumSignalingHub = class extends DurableObject {
       type: "bridge_ready",
       sessionId: session.sessionId,
       peerDeviceId: session.hostId,
-      candidates: finalHostCandidates,
-      audioCandidates: finalHostAudioCandidates,
+      candidates: withPublicPunchAddress(finalHostCandidates, hostIp),
+      audioCandidates: withPublicPunchAddress(finalHostAudioCandidates, hostIp),
       stunHost: this.stunHost,
       stunPort: this.stunPort,
       stunServers: this.stunServers,
@@ -4063,8 +4095,8 @@ var OsmiumSignalingHub = class extends DurableObject {
       type: "bridge_ready",
       sessionId: session.sessionId,
       peerDeviceId: session.clientId,
-      candidates: finalClientCandidates,
-      audioCandidates: finalClientAudioCandidates,
+      candidates: withPublicPunchAddress(finalClientCandidates, clientIp),
+      audioCandidates: withPublicPunchAddress(finalClientAudioCandidates, clientIp),
       stunHost: this.stunHost,
       stunPort: this.stunPort,
       stunServers: this.stunServers,
@@ -4280,6 +4312,9 @@ var OsmiumSignalingHub = class extends DurableObject {
     }
     const tracker = new D1UsageTracker();
     try {
+      if (deviceId && !isWebWsSession && msg.routeIpv4 !== undefined && ROUTING_IPV4_MESSAGES.has(msg.type)) {
+        this.env.COMMUNITY_RELAY?.setRoutingIpv4(ws, msg.routeIpv4, meta.observedIp);
+      }
       switch (msg.type) {
         case "ping": {
           const clientTs = Number.isFinite(Number(msg.clientTs)) ? Math.trunc(Number(msg.clientTs)) : null;
@@ -4604,6 +4639,7 @@ var OsmiumSignalingHub = class extends DurableObject {
             ws,
             info
           });
+          if (!isWebToken) this.env.COMMUNITY_RELAY?.setRoutingIpv4(ws, msg.routeIpv4, info.observedIp);
           if ((existing || existingOffline) && !allowsRemoteInput(info)) {
             this._restrictPendingInput(newDeviceId, !info.allowRemote);
           }
@@ -5268,48 +5304,41 @@ var OsmiumSignalingHub = class extends DurableObject {
               if (added.length > 0 || addedAudio.length > 0 || capsChanged) {
                 this._saveActiveSession(active);
               }
-              if (added.length > 0 || addedAudio.length > 0) {
-                const otherPeerId = isClientSender ? active.hostId : active.clientId;
-                const otherPeer = this.devices.get(otherPeerId);
-                if (otherPeer) {
-                  for (const cand of added) {
-                    sendJson(otherPeer.ws, {
-                      type: "candidate_trickle",
-                      sessionId: active.sessionId,
-                      fromDeviceId: deviceId,
-                      channel: "video",
-                      candidate: cand
-                    });
-                  }
-                  for (const cand of addedAudio) {
-                    sendJson(otherPeer.ws, {
-                      type: "candidate_trickle",
-                      sessionId: active.sessionId,
-                      fromDeviceId: deviceId,
-                      channel: "audio",
-                      candidate: cand
-                    });
-                  }
-                }
-              }
               const peerId = isClientSender ? active.hostId : active.clientId;
               const peerCands = mergeCandidates(isClientSender ? active.hostCandidates : active.clientCandidates);
               const peerAudioCands = mergeCandidates(isClientSender ? active.hostAudioCandidates : active.clientAudioCandidates);
+              const samePublicNetwork = this._computeSamePublicNetwork(
+                [...mergedSide, ...mergedAudioSide], [...peerCands, ...peerAudioCands]
+              );
+              const sender = this.devices.get(deviceId);
+              const peer = this.devices.get(peerId);
+              const peerIp = this._punchIpv4(active, peer, sender, samePublicNetwork);
+              if (peer && (added.length || addedAudio.length)) {
+                const senderIp = this._punchIpv4(active, sender, peer, samePublicNetwork);
+                const forward = (channel, previous, current) => {
+                  const prior = withPublicPunchAddress(previous ?? [], senderIp);
+                  for (const candidate of withPublicPunchAddress(current, senderIp)) {
+                    if (prior.some(c => c.ip === candidate.ip && c.port === candidate.port)) continue;
+                    sendJson(peer.ws, { type: "candidate_trickle", sessionId: active.sessionId,
+                      fromDeviceId: deviceId, channel, candidate });
+                  }
+                };
+                if (added.length) forward("video", prevSide, mergedSide);
+                if (addedAudio.length) forward("audio", prevAudioSide, mergedAudioSide);
+              }
               const negotiatedCaps = negotiateTransportCaps(active.clientTransportCaps, active.hostTransportCaps);
               sendJson(ws, {
                 type: "bridge_ready",
                 sessionId: active.sessionId,
                 peerDeviceId: peerId,
-                candidates: peerCands,
-                audioCandidates: peerAudioCands,
+                candidates: withPublicPunchAddress(peerCands, peerIp),
+                audioCandidates: withPublicPunchAddress(peerAudioCands, peerIp),
                 stunHost: this.stunHost,
                 stunPort: this.stunPort,
                 stunServers: this.stunServers,
                 transportCaps: negotiatedCaps,
                 kcpEnabled: negotiatedCaps.includes("kcp-v1"),
-                samePublicNetwork: this._computeSamePublicNetwork(
-                  [...mergedSide, ...mergedAudioSide], [...peerCands, ...peerAudioCands]
-                ),
+                samePublicNetwork,
                 chatSupported: this.policy.direct && active.chatSupported === true,
                 punchDelayMs: 0
               });
@@ -5384,6 +5413,8 @@ var OsmiumSignalingHub = class extends DurableObject {
             : "";
           const cands = mergeOptimizedBridgeCandidates(msg.candidates);
           const peerCandidates = isClientSender ? active.hostCandidates : active.clientCandidates;
+          const samePublicNetwork = this._computeSamePublicNetwork(cands, peerCandidates);
+          const senderIp = this._punchIpv4(active, senderEntry, peerEntry, samePublicNetwork);
           const { clientDelayMs, hostDelayMs } = this._computePunchDelays(
             isClientSender ? senderEntry : peerEntry,
             isClientSender ? peerEntry : senderEntry
@@ -5395,8 +5426,8 @@ var OsmiumSignalingHub = class extends DurableObject {
             op,
             roundId,
             probeToken,
-            candidates: cands,
-            samePublicNetwork: this._computeSamePublicNetwork(cands, peerCandidates),
+            candidates: withPublicPunchAddress(cands, senderIp),
+            samePublicNetwork,
             punchDelayMs: isClientSender ? hostDelayMs : clientDelayMs
           });
           break;
@@ -5478,30 +5509,28 @@ var OsmiumSignalingHub = class extends DurableObject {
           const normCand = normalizeBridgeCandidate(msg.candidate);
           if (!normCand) return;
           const ch = msg.channel === "audio" ? "audio" : "video";
-          if (ch === "audio") {
-            if (sess.clientId === deviceId) {
-              sess.clientAudioCandidates = mergeOptimizedBridgeCandidates(sess.clientAudioCandidates, [normCand]);
-            } else {
-              sess.hostAudioCandidates = mergeOptimizedBridgeCandidates(sess.hostAudioCandidates, [normCand]);
-            }
-          } else {
-            if (sess.clientId === deviceId) {
-              sess.clientCandidates = mergeOptimizedBridgeCandidates(sess.clientCandidates, [normCand]);
-            } else {
-              sess.hostCandidates = mergeOptimizedBridgeCandidates(sess.hostCandidates, [normCand]);
-            }
-          }
+          const source = sess.clientId === deviceId ? "client" : "host";
+          const field = source + (ch === "audio" ? "AudioCandidates" : "Candidates");
+          const previous = sess[field] ?? [];
+          sess[field] = mergeOptimizedBridgeCandidates(previous, [normCand]);
           if (activeSess) this._saveActiveSession(activeSess);
           else if (pendingSess) this._savePendingSession(pendingSess);
           const peer = this.devices.get(peerId);
           if (!peer) return;
-          sendJson(peer.ws, {
-            type: "candidate_trickle",
-            sessionId: msg.sessionId,
-            fromDeviceId: deviceId,
-            channel: ch,
-            candidate: normCand
-          });
+          let outgoing = [normCand];
+          if (activeSess && normCand.type === "srflx" && !previous.some(c => c.type === "srflx")) {
+            const same = this._computeSamePublicNetwork(
+              [...sess.clientCandidates ?? [], ...sess.clientAudioCandidates ?? []],
+              [...sess.hostCandidates ?? [], ...sess.hostAudioCandidates ?? []]
+            );
+            const ip = this._punchIpv4(sess, this.devices.get(deviceId), peer, same);
+            const adjusted = withPublicPunchAddress(sess[field], ip);
+            if (adjusted.length > sess[field].length) outgoing = withPublicPunchAddress(outgoing, ip);
+          }
+          for (const candidate of outgoing) {
+            sendJson(peer.ws, { type: "candidate_trickle", sessionId: msg.sessionId,
+              fromDeviceId: deviceId, channel: ch, candidate });
+          }
           break;
         }
         case "relay_fallback": {
@@ -5574,7 +5603,10 @@ var OsmiumSignalingHub = class extends DurableObject {
               }
             }
           };
-          community.request({ sid, channel, clientIp: clientPeer.info?.observedIp, hostIp: hostPeer.info?.observedIp,
+          const controller = community.routingEndpoint(clientPeer, active.webController === true);
+          const host = community.routingEndpoint(hostPeer);
+          community.request({ sid, channel, clientIp: controller.ip, hostIp: host.ip,
+            clientPathKey: controller.pathKey, hostPathKey: host.pathKey,
             user: active.clientUserId, hostUser: active.hostUserId, webController: active.webController === true,
             measureQuality: active.clientTransportCaps?.includes("community-relay-quality-v1"),
             canStage: capabilities.includes("community-relay-overlap-v1"),
@@ -5589,12 +5621,12 @@ var OsmiumSignalingHub = class extends DurableObject {
           const community = this.env.COMMUNITY_RELAY;
           if (!peer || !community || peer.ws !== ws ||
               !this._limitSignaling("ws_relay_status", deviceId, now).ok) break;
+          const { ip, pathKey } = community.routingEndpoint(peer, isWebWsSession);
           if (msg.type === "relay_path_request") {
-            const probe = community.startPathProbe(deviceId, peer.info.observedIp, isWebWsSession);
+            const probe = community.startPathProbe(deviceId, ip, isWebWsSession, pathKey, peer.info.observedIp);
             if (probe) sendJson(ws, probe);
           } else {
-            community.reportPathProbe(deviceId, msg.probeId, msg.results, peer.info.observedIp,
-              peer.info.userId || deviceId);
+            community.reportPathProbe(deviceId, msg.probeId, msg.results, ip, peer.info.userId || deviceId, pathKey);
           }
           break;
         }

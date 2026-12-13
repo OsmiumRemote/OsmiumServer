@@ -4,6 +4,7 @@ import { createRelaySecurity } from "./security/relay-security.mjs";
 import { RelayAccountLimits, relayLeaseMs } from "./relay-account-limits.mjs";
 import { RelayRoutingHealth, relayNetwork } from "./relay-routing-health.mjs";
 import { RelayPathHistory, compareRelayPaths, relayLatencyToleranceMs } from "./relay-path-history.mjs";
+import { RelayGeoIndex } from "./relay-geo.mjs";
 import { RelayNodeLifecycle, chinaDate } from "./relay-node-lifecycle.mjs";
 import { relayHostname, relayResolver } from "./relay-dns.mjs";
 import { sqliteTransaction } from "./storage-records.mjs";
@@ -288,6 +289,7 @@ export class CommunityRelay {
     this.routingHealth = new Map();
     this.pathHistory = new RelayPathHistory(maskKey);
     this.pathProbes = new Map();
+    this.routingIpv4 = new WeakMap();
     this.routingPilot = routingPilot;
     this.routingDecisions = { compared: 0, different: 0, applied: 0 };
     this.nextRoutingLog = this.clock() + 300_000;
@@ -337,12 +339,22 @@ export class CommunityRelay {
       maskKey: env.APP_SECRET?.length >= 32 ? env.APP_SECRET : secret(),
       routingPilot: Math.max(0, Math.min(100, Number.parseInt(env.RELAY_ROUTING_PILOT_PERCENT, 10) || 0)) });
     relay.updateRelease = loadRelayUpdate(env.RELAY_UPDATE_FILE?.trim());
+    relay.geoIndex = new RelayGeoIndex(ip => relay.localGeo(ip), isPublicIPv4, relay.clock);
+    relay.nextGeoRefresh = 0;
     relay.nextUpdateOfferAt = 0;
     relay.quotaFenceUntil = relay.clock() + relayLeaseMs;
     relay.timer = setInterval(() => {
       try {
         relay.tick();
         const now = relay.clock();
+        if (now >= relay.nextGeoRefresh) {
+          relay.nextGeoRefresh = now + 5000;
+          for (const state of relay.nodes.values()) {
+            if (!state.verified) continue;
+            relay.geoIndex.warm(state.node.ip);
+            state.geo = relay.geoIndex.get(state.node.ip) ?? state.geo;
+          }
+        }
         if (now >= relay.nextRoutingLog) {
           relay.nextRoutingLog = now + 300_000;
           if (relay.routingDecisions.compared) {
@@ -355,7 +367,44 @@ export class CommunityRelay {
     return relay;
   }
 
+  setRoutingIpv4(ws, value, observed) {
+    const now = this.clock();
+    const ip = typeof value === "string" && value.length <= 15 && isPublicIPv4(value) ? value : null;
+    const previous = this.routingIpv4.get(ws);
+    let nextLookup = previous?.nextLookup ?? 0;
+    if (this.geoIndex && isPublicIPv4(observed)) {
+      this.geoIndex.warm(observed);
+      if (ip && ip !== observed && now >= nextLookup) {
+        this.geoIndex.warm(ip);
+        nextLookup = now + 60_000;
+      }
+    }
+    this.routingIpv4.set(ws, { ip, expires: now + 25 * 60_000, nextLookup });
+  }
+
+  routingEndpoint(peer, web = false) {
+    const observed = peer.info.observedIp;
+    const original = { ip: observed, pathKey: observed };
+    const hint = this.routingIpv4.get(peer.ws);
+    if (web || peer.info.tokenScope === "web" || !hint?.ip || hint.expires <= this.clock() ||
+        !isPublicIPv4(observed)) return original;
+    if (hint.ip === observed) return { ...original, reported: hint.ip };
+    const country = this.countryOf(observed);
+    if (!country) return original;
+    if (country === mainlandChina || this.countryOf(hint.ip) !== mainlandChina)
+      return { ...original, reported: hint.ip };
+    return { ip: hint.ip, reported: hint.ip, pathKey: `hint:${peer.info.deviceId}:${observed}:${hint.ip}` };
+  }
+
+  countryOf(ip) {
+    return this.geoIndex?.get(ip)?.country ?? this.city?.get(ip)?.country?.iso_code;
+  }
+
   geo(ip) {
+    return this.geoIndex?.get(ip) ?? this.localGeo(ip);
+  }
+
+  localGeo(ip) {
     if (!isIP(ipv4(ip))) return {};
     const city = this.city?.get(ipv4(ip));
     const asn = this.asn?.get(ipv4(ip));
@@ -492,7 +541,7 @@ export class CommunityRelay {
   }
 
   relayPathLegs(state, route, now) {
-    return roles.map(role => this.pathHistory.estimate(state, route[`${role}Ip`], route[`${role}Geo`], now));
+    return roles.map(role => this.pathHistory.estimate(state, route[`${role}PathKey`], route[`${role}Geo`], now));
   }
 
   orderByObservedPaths(candidates, route, now, observations) {
@@ -620,16 +669,16 @@ export class CommunityRelay {
       local: selection.local ? describe(selection.local) : null };
   }
 
-  startPathProbe(deviceId, ip, web = false) {
+  startPathProbe(deviceId, ip, web = false, pathKey = ip, sourceIp = ip) {
     const now = this.clock();
     const prior = this.pathProbes.get(deviceId);
-    if (!ip || prior?.ip === ip && now - prior.at < 30_000) return null;
+    if (!ip || prior?.sourceIp === sourceIp && now - prior.at < 30_000) return null;
     const geo = this.geo(ip);
     const preferMainland = geo.country === mainlandChina;
     const nodes = [...this.nodes.values()].filter(state => this.available(state, now) &&
       (!web || state.browserRelay && state.browserProbe));
     if (!nodes.length) return null;
-    const ranked = nodes.map(state => ({ state, estimate: this.pathHistory.estimate(state, ip, geo, now),
+    const ranked = nodes.map(state => ({ state, estimate: this.pathHistory.estimate(state, pathKey, geo, now),
       city: Number(sameMainlandCity(geo, state.geo)), province: Number(sameMainlandProvince(geo, state.geo)),
       distance: this.score(state, geo, {}) })).sort((a, b) => Number(a.estimate?.failed ?? false) -
         Number(b.estimate?.failed ?? false) || b.city - a.city || b.province - a.province ||
@@ -650,21 +699,21 @@ export class CommunityRelay {
     }));
     const id = randomUUID();
     this.pathProbes.delete(deviceId);
-    this.pathProbes.set(deviceId, { id, ip, geo, at: now, entries, received: false });
+    this.pathProbes.set(deviceId, { id, ip, sourceIp, pathKey, geo, at: now, entries, received: false });
     if (this.pathProbes.size > 4096) this.pathProbes.delete(this.pathProbes.keys().next().value);
     return { type: "relay_path_probe", probeId: id, candidates: entries.map(({ url, address }) => ({ url, address })) };
   }
 
-  reportPathProbe(deviceId, id, results, ip, identity) {
+  reportPathProbe(deviceId, id, results, ip, identity, pathKey = ip) {
     const probe = this.pathProbes.get(deviceId);
     const now = this.clock();
     if (!probe || probe.id !== id || probe.received || now - probe.at >= 10_000 ||
-        ip !== probe.ip || !Array.isArray(results) || results.length !== probe.entries.length) return;
+        ip !== probe.ip || pathKey !== probe.pathKey || !Array.isArray(results) || results.length !== probe.entries.length) return;
     probe.received = true;
     for (const [index, entry] of probe.entries.entries()) {
       const state = this.nodes.get(entry.state.node.id);
       if (state === entry.state && this.pathHistory.endpoint(state) === entry.endpoint) {
-        this.pathHistory.observe(state, ip, probe.geo, identity, results[index], now);
+        this.pathHistory.observe(state, pathKey, pathKey === ip ? probe.geo : null, identity, results[index], now);
       }
     }
   }
@@ -989,6 +1038,7 @@ export class CommunityRelay {
   }
 
   request({ sid, channel, clientIp, hostIp, user, hostUser, webController = false, measureQuality = false,
+    clientPathKey = clientIp, hostPathKey = hostIp,
     deliver, notifyQueue, notifyQuota, notifyDiagnosis, notifyCommit, canStage = false }) {
     const id = `${sid}:${channel}`;
     const existing = this.routes.get(id);
@@ -997,6 +1047,8 @@ export class CommunityRelay {
       existing.notifyQuota = notifyQuota;
       existing.notifyDiagnosis = notifyDiagnosis;
       existing.notifyCommit = notifyCommit;
+      existing.clientPathKey = clientPathKey;
+      existing.hostPathKey = hostPathKey;
       if (clientIp && clientIp !== existing.clientIp) {
         existing.clientIp = clientIp;
         existing.clientGeo = this.geo(clientIp);
@@ -1016,7 +1068,7 @@ export class CommunityRelay {
     const accounts = [...new Set([user, hostUser].filter(Boolean))];
     if (!user || !this.accountLimits.canOpen(accounts, sid)) return deliver(null, "account_limit");
     const route = { id, sid, channel, user, accounts, webController, measureQuality, canStage,
-      clientIp, hostIp, clientGeo: this.geo(clientIp), hostGeo: this.geo(hostIp),
+      clientIp, hostIp, clientPathKey, hostPathKey, clientGeo: this.geo(clientIp), hostGeo: this.geo(hostIp),
       deliver, notifyQueue, notifyQuota, notifyDiagnosis, notifyCommit, tried: new Map() };
     this.accountLimits.hold(accounts, sid, 1);
     this.routes.set(id, route);
@@ -1335,6 +1387,7 @@ export class CommunityRelay {
 
   shutdown() {
     this.stopping = true;
+    this.geoIndex?.close();
     clearInterval(this.timer);
     try {
       this.flushTelemetry(this.clock(), true);
