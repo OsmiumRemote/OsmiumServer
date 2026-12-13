@@ -1,6 +1,7 @@
 import { sampleRelayNodes } from "../relay-observation.mjs";
 import { createCipheriv, createDecipheriv } from "node:crypto";
 import { readFileSync } from "node:fs";
+import { relayUpgradeRate } from "../hot/shared.mjs";
 import { relayNetwork } from "../relay-routing-health.mjs";
 
 export function createRelaySecurity(dependencies) {
@@ -140,7 +141,7 @@ export function createRelaySecurity(dependencies) {
     });
   }
 
-  const upgradeRate = new Map();
+  const upgradeRate = relayUpgradeRate;
   function allowUpgradeAttempt(ip, now) {
     const key = ip || "unknown";
     if (upgradeRate.size > 4096 && !upgradeRate.has(key)) {

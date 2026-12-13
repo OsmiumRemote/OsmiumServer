@@ -131,11 +131,19 @@ export class RelayGeoIndex {
   stopped = false;
   controller = new AbortController();
 
-  constructor(local, isPublic, clock = Date.now, request = requestLocation) {
+  constructor(local, isPublic, clock = Date.now, request) {
     this.local = local;
     this.isPublic = isPublic;
     this.clock = clock;
     this.request = request;
+    this.configure({});
+  }
+
+  configure(weights) {
+    this.sources = providers.map(source => ({ ...source, weight: weights[source.name] ?? source.weight }))
+      .filter(source => source.weight > 0);
+    this.epoch = (this.epoch ?? 0) + 1;
+    this.cache.clear();
   }
 
   get(ip) {
@@ -164,7 +172,7 @@ export class RelayGeoIndex {
       this.queue.delete(ip);
       this.pending.add(ip);
       this.lastStart.push(now);
-      void this.#resolve(ip).catch(() => {}).finally(() => {
+      void this.resolveLocation(ip).catch(() => {}).finally(() => {
         this.pending.delete(ip);
         this.drain();
       });
@@ -177,11 +185,12 @@ export class RelayGeoIndex {
     }
   }
 
-  async #resolve(ip) {
+  async resolveLocation(ip) {
     const start = this.clock();
     const local = this.local(ip);
     const signal = AbortSignal.any([this.controller.signal, AbortSignal.timeout(2800)]);
-    const sources = providers.filter(source => {
+    const epoch = this.epoch;
+    const sources = this.sources.filter(source => {
       if ((this.blockedUntil.get(source.name) ?? 0) > start) return false;
       if (source.name !== "myipdns") return true;
       if (start < this.nextSlowProvider) return false;
@@ -190,7 +199,7 @@ export class RelayGeoIndex {
     });
     const responses = await Promise.all(sources.map(async source => {
       try {
-        const row = parseLocation(source, ip, await this.request(source, ip, signal));
+        const row = parseLocation(source, ip, await (this.request ?? requestLocation)(source, ip, signal));
         if (!row) throw new Error("invalid geo result");
         this.failures.delete(source.name);
         return row;
@@ -201,7 +210,7 @@ export class RelayGeoIndex {
         return null;
       }
     }));
-    if (this.stopped) return;
+    if (this.stopped || this.epoch !== epoch) return;
     const replies = responses.filter(Boolean);
     const value = combine(local, replies);
     const expires = this.clock() + (replies.length >= 2 ? 12 * 3600_000 : 5 * 60_000);

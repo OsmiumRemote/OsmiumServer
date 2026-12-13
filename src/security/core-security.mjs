@@ -1,3 +1,4 @@
+import { verificationState } from "../hot/shared.mjs";
 import { readServicePolicy } from "../service-policy.mjs";
 import { REGISTRATION_LIMIT_MESSAGE } from "../registration-quota.mjs";
 import { passwordMatchesAccount } from "./password-policy.mjs";
@@ -1304,8 +1305,7 @@ ${isAndroidHint ? `<script nonce="${nonce}">
     throw new AppError(400, ERR.OAUTH_PROVIDER_INVALID);
   }
 
-  var usedGeetestLots =   new Map();
-  var inFlightGeetestLots =   new Set();
+  const { usedGeetestLots, inFlightGeetestLots } = verificationState;
 
   async function verifyGeetestV4(captchaId, captchaKey, params) {
     if (!captchaId || !captchaKey) {
@@ -1573,12 +1573,16 @@ ${isAndroidHint ? `<script nonce="${nonce}">
     };
   }
 
+  function verifySmtpConnection(smtpConfig) {
+    return sendEmailSmtp(smtpConfig, {}, true);
+  }
+
   async function sendEmailSmtp(smtpConfig, {
     to,
     subject,
     body,
     html = ""
-  }) {
+  }, verifyOnly = false) {
     const senderEmail = smtpConfig.from ?? smtpConfig.user;
     if (/[\r\n\0]/.test(smtpConfig.user) || /[\r\n\0<>]/.test(senderEmail) || /[\r\n\0]/.test(smtpConfig.fromName) || /[\r\n\0<>]/.test(to) || /[\r\n\0]/.test(subject)) {
       throw new AppError(400, ERR.INVALID_EMAIL_HEADER);
@@ -1596,12 +1600,15 @@ ${isAndroidHint ? `<script nonce="${nonce}">
     let writer = null;
     let submitted = false;
     let permanentRejection = false;
+    let stage = "connection";
+    let replyCode;
     const writeCmd =   __name2((cmd) => writer.write(encoder2.encode(`${cmd}\r
 `)), "writeCmd");
     const expectCode =   __name2(async (codes) => {
       const res = await lineReader.readResponse();
       if (!codes.includes(res.code)) {
         permanentRejection = res.code >= 500;
+        replyCode = res.code;
         throw new AppError(502, ERR.SMTP_SEND_FAILED);
       }
       return res;
@@ -1615,6 +1622,7 @@ ${isAndroidHint ? `<script nonce="${nonce}">
           await expectCode([220]);
           await writeCmd(`EHLO ${ehloDomain}`);
           const ehloRes = await expectCode([250]);
+          stage = "authentication";
           const caps = ehloRes.lines.join(" ").toUpperCase();
           const supportsPlain = /\bAUTH\b[^\n]*\bPLAIN\b/.test(caps);
           const supportsLogin = /\bAUTH\b[^\n]*\bLOGIN\b/.test(caps);
@@ -1631,6 +1639,7 @@ ${isAndroidHint ? `<script nonce="${nonce}">
                 await expectCode([235]);
               } else {
                 permanentRejection = authRes.code >= 500;
+                replyCode = authRes.code;
                 throw new AppError(502, ERR.SMTP_SEND_FAILED);
               }
             }
@@ -1642,10 +1651,17 @@ ${isAndroidHint ? `<script nonce="${nonce}">
             await writeCmd(toBase64Utf8(smtpConfig.pass));
             await expectCode([235]);
           }
+          if (verifyOnly) {
+            await writeCmd("QUIT");
+            return;
+          }
+          stage = "sender";
           await writeCmd(`MAIL FROM:<${senderEmail}>`);
           await expectCode([250]);
+          stage = "recipient";
           await writeCmd(`RCPT TO:<${to}>`);
           await expectCode([250, 251]);
+          stage = "data";
           await writeCmd("DATA");
           await expectCode([354]);
           const encodedFrom = `=?UTF-8?B?${toBase64Utf8(smtpConfig.fromName)}?=`;
@@ -1695,6 +1711,7 @@ ${isAndroidHint ? `<script nonce="${nonce}">
             ];
           }
           const payload = payloadLines.join("\r\n");
+          stage = "delivery";
           submitted = true;
           await writeCmd(payload);
           await expectCode([250]);
@@ -1708,6 +1725,8 @@ ${isAndroidHint ? `<script nonce="${nonce}">
     } catch (err) {
       const failure = err instanceof AppError ? err : new AppError(502, ERR.SMTP_SEND_FAILED);
       failure.smtpRetryable = !submitted && !permanentRejection;
+      failure.smtpStage = stage;
+      failure.smtpCode = replyCode;
       throw failure;
     } finally {
       lineReader?.release();
@@ -8582,5 +8601,5 @@ ${isAndroidHint ? `<script nonce="${nonce}">
       };
     }
   };
-  return { helpers: { DEFAULT_DAILY_CAPTCHA_STEP, base32Encode, buildOtpAuthUri, decryptField, encryptField, generateRandomToken, generateToken, getConfig, getKeyRing, hmacHex, maskEmailForDisplay, maskIpForDisplay, normalizeDeviceSecret, provisionAppAccount, randomBytes, registrationEnabled, sendCommunityOfflineNotice, sendCommunityUpgradeNotice, sendCommunityVerification, sendLayoutShareEmail, sendReleaseEmail, timingSafeEqualStr, validateAuthBody, validateEmail, verifyGeetestV4, verifyTotpCode }, methods };
+  return { helpers: { DEFAULT_DAILY_CAPTCHA_STEP, base32Encode, buildOtpAuthUri, decryptField, encryptField, generateRandomToken, generateToken, getConfig, getKeyRing, hmacHex, maskEmailForDisplay, maskIpForDisplay, normalizeDeviceSecret, provisionAppAccount, randomBytes, registrationEnabled, sendCommunityOfflineNotice, sendCommunityUpgradeNotice, sendCommunityVerification, sendLayoutShareEmail, sendReleaseEmail, verifySmtpConnection, timingSafeEqualStr, validateAuthBody, validateEmail, verifyGeetestV4, verifyTotpCode }, methods };
 }

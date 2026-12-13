@@ -201,6 +201,8 @@ export class NodeDurableObjectCtx {
         };
     }
 
+    get socketCount() { return this._sockets.size; }
+
     attachHub(hub) {
         this._hub = hub;
     }

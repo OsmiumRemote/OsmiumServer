@@ -159,7 +159,7 @@ export class RelayNodeLifecycle {
           });
           this.nextNoticeCheck = this.clock() + noticeRetryDelayMs;
         }
-        console.warn("[community-relay] Offline notice delivery failed");
+        console.warn("[community-relay] Offline notice delivery failed", error?.smtpStage ?? "preparation", error?.smtpCode ?? 0);
       }
     }
     this.db.prepare("DELETE FROM community_relay_notice_budget WHERE day<?").run(day);

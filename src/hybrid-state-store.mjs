@@ -568,13 +568,56 @@ function compileAssignments(setClause, ctx) {
 
 
 
+class AccountDeviceRows extends Map {
+    byUser = new Map();
+
+    set(key, row) {
+        const previous = this.get(key);
+        if (previous && previous.user_id !== row.user_id) this.delete(key);
+        let devices = this.byUser.get(row.user_id);
+        if (!devices) this.byUser.set(row.user_id, devices = new Map());
+        devices.set(key, row);
+        return super.set(key, row);
+    }
+
+    delete(key) {
+        const previous = this.get(key);
+        if (!previous) return false;
+        const devices = this.byUser.get(previous.user_id);
+        devices.delete(key);
+        if (!devices.size) this.byUser.delete(previous.user_id);
+        return super.delete(key);
+    }
+
+    clear() {
+        super.clear();
+        this.byUser.clear();
+    }
+}
+
+function selectCandidates(table, rows, where, params) {
+    if (typeof params[0] !== "string") return rows.values();
+    if (table === "device_id_claims" && /^device_id\s*=\s*\?$/i.test(where)) {
+        const row = rows.get(params[0]);
+        return row ? [row] : [];
+    }
+    if (table === "user_seen_devices") {
+        if (/^user_id\s*=\s*\?$/i.test(where)) return rows.byUser.get(params[0])?.values() ?? [];
+        if (typeof params[1] === "string" && /^user_id\s*=\s*\?\s+AND\s+device_id\s*=\s*\?$/i.test(where)) {
+            const row = rows.get(makePkKey(TABLE_SPECS.user_seen_devices, { user_id: params[0], device_id: params[1] }));
+            return row ? [row] : [];
+        }
+    }
+    return rows.values();
+}
+
 export class HybridStateStore {
     constructor(sqliteDb, redisClient) {
         this.sqliteDb = sqliteDb;
         this.redis = redisClient;
         this.tables = new Map();
         for (const name of Object.keys(TABLE_SPECS)) {
-            this.tables.set(name, new Map());
+            this.tables.set(name, name === "user_seen_devices" ? new AccountDeviceRows() : new Map());
         }
         this._stmtCache = new Map();
         this._pendingWrites = new Set();
@@ -768,7 +811,7 @@ export class HybridStateStore {
             const limit = limitRaw ? (limitRaw === "?" ? Number(ctx.params[ctx.idx++]) : Number(limitRaw)) : -1;
 
             let matched = [];
-            for (const row of tbl.values()) {
+            for (const row of selectCandidates(tableName, tbl, whereClause, params)) {
                 if (pred(row)) matched.push(row);
             }
             if (orderCol) {

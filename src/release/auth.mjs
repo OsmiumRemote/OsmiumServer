@@ -12,12 +12,12 @@ const equal = (left, right) => typeof left === "string" && typeof right === "str
 const token = () => randomBytes(32).toString("base64url");
 
 export function openReleaseAuth(store, env, helpers, {
-  cookieName = "__Secure-OsmiumRelease", cookiePath = "/release/", auditPrefix = ""
+  cookieName = "__Secure-OsmiumRelease", cookiePath = "/release/", auditPrefix = "", state = {}
 } = {}) {
-  const sessions = new Map();
-  const challenges = new Map();
-  const rates = new Map();
-  let passwordChecks = 0;
+  const sessions = state.sessions ??= new Map();
+  const challenges = state.challenges ??= new Map();
+  const rates = state.rates ??= new Map();
+  state.passwordChecks ??= 0;
 
   function prune() {
     const now = Date.now();
@@ -124,14 +124,14 @@ export function openReleaseAuth(store, env, helpers, {
 
   async function matchesPassword(account, password) {
     requireRelease(typeof password === "string" && password.length >= 12 && password.length <= 128, 401);
-    requireRelease(passwordChecks < 4, 429);
+    requireRelease(state.passwordChecks < 4, 429);
     const saved = account?.password ? store.open(account.id + ":password", account.password) : "";
-    passwordChecks++;
+    state.passwordChecks++;
     try {
       const derived = await store.passwordHash(password, saved.split(":")[0] || dummySalt);
       return equal(derived, saved);
     } finally {
-      passwordChecks--;
+      state.passwordChecks--;
     }
   }
 

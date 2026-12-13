@@ -97,91 +97,95 @@ export function readLayoutSubmission(input, bytes, validateEmail) {
   return { kind, requestId, layout, digest, game, description, icon: input.icon ?? null, listingId, revision };
 }
 
-export function openLayoutExchange(db, accountStorage, secret, mail) {
+export function openLayoutExchange(db, accountStorage, secret, mail, runtime = {}) {
   const key = Buffer.from(hkdfSync("sha256", secret, "Osmium Layout Exchange", "contents-v1", 32));
   const flagged = openLayoutModeration();
   let timer;
-  let delivery;
-  db.exec(`
-    CREATE TABLE IF NOT EXISTS layout_exchange_captcha (
-      uid TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, device TEXT NOT NULL, scope TEXT NOT NULL,
-      id TEXT NOT NULL, digest TEXT NOT NULL, expires INTEGER NOT NULL, PRIMARY KEY(uid, device, scope, id)
-    ) WITHOUT ROWID;
-    CREATE INDEX IF NOT EXISTS layout_exchange_captcha_expires ON layout_exchange_captcha(expires);
-    CREATE TABLE IF NOT EXISTS layout_exchange_submissions (
-      uid TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, id TEXT NOT NULL, digest TEXT NOT NULL,
-      kind TEXT NOT NULL, day INTEGER NOT NULL, listing TEXT, result_status TEXT, PRIMARY KEY(uid,id)
-    ) WITHOUT ROWID;
-    CREATE INDEX IF NOT EXISTS layout_exchange_submissions_quota ON layout_exchange_submissions(uid,kind,day);
-    CREATE INDEX IF NOT EXISTS layout_exchange_submissions_day ON layout_exchange_submissions(day);
-    CREATE TABLE IF NOT EXISTS layout_exchange_shares (
-      seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE,
-      sender TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-      recipient TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-      address_hash TEXT NOT NULL, payload BLOB, created INTEGER NOT NULL, expires INTEGER NOT NULL,
-      accepted INTEGER, next_mail INTEGER NOT NULL, tries INTEGER NOT NULL DEFAULT 0,
-      listing TEXT REFERENCES layout_exchange_listings(id) ON DELETE SET NULL
-    );
-    CREATE INDEX IF NOT EXISTS layout_exchange_shares_inbox ON layout_exchange_shares(recipient,accepted,seq);
-    CREATE INDEX IF NOT EXISTS layout_exchange_shares_expires ON layout_exchange_shares(expires);
-    CREATE INDEX IF NOT EXISTS layout_exchange_shares_mail ON layout_exchange_shares(next_mail) WHERE next_mail > 0;
-    CREATE TABLE IF NOT EXISTS layout_exchange_listings (
-      seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE,
-      author TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-      payload BLOB NOT NULL, icon BLOB, status TEXT NOT NULL CHECK (status IN ('published','rejected')),
-      created INTEGER NOT NULL, revision INTEGER NOT NULL DEFAULT 0, reviewed INTEGER NOT NULL DEFAULT 0,
-      fingerprint TEXT NOT NULL,
-      uses INTEGER NOT NULL DEFAULT 0, shares INTEGER NOT NULL DEFAULT 0,
-      score INTEGER GENERATED ALWAYS AS (2 * uses + shares) VIRTUAL
-    );
-    CREATE INDEX IF NOT EXISTS layout_exchange_listings_public ON layout_exchange_listings(status,score DESC,seq DESC);
-    CREATE INDEX IF NOT EXISTS layout_exchange_listings_author ON layout_exchange_listings(author,seq);
-    CREATE TABLE IF NOT EXISTS layout_exchange_copies (
-      uid TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, copy TEXT NOT NULL,
-      listing TEXT NOT NULL REFERENCES layout_exchange_listings(id) ON DELETE CASCADE,
-      PRIMARY KEY(uid,copy)
-    ) WITHOUT ROWID;
-    CREATE TABLE IF NOT EXISTS layout_exchange_engagement (
-      listing TEXT NOT NULL REFERENCES layout_exchange_listings(id) ON DELETE CASCADE,
-      uid TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, action TEXT NOT NULL,
-      PRIMARY KEY(listing,uid,action)
-    ) WITHOUT ROWID;
-    CREATE INDEX IF NOT EXISTS layout_exchange_likes
-      ON layout_exchange_engagement(listing) WHERE action='like';
-    CREATE INDEX IF NOT EXISTS layout_exchange_favorites
-      ON layout_exchange_engagement(uid,listing) WHERE action='favorite';
-    CREATE TABLE IF NOT EXISTS layout_exchange_catalog (
-      seq INTEGER PRIMARY KEY REFERENCES layout_exchange_listings(seq) ON DELETE CASCADE,
-      game_key TEXT NOT NULL, game TEXT NOT NULL
-    );
-    CREATE INDEX IF NOT EXISTS layout_exchange_game ON layout_exchange_catalog(game_key,seq);
-    CREATE VIRTUAL TABLE IF NOT EXISTS layout_exchange_search USING fts5(text, tokenize='trigram');
-    CREATE TRIGGER IF NOT EXISTS layout_exchange_remove_search AFTER DELETE ON layout_exchange_catalog BEGIN
-      DELETE FROM layout_exchange_search WHERE rowid=old.seq;
-    END;
-  `);
-
-  sqliteTransaction(db, () => {
-    if (!db.prepare("PRAGMA table_info(layout_exchange_submissions)").all().some(column => column.name === "result_status")) {
-      db.exec("ALTER TABLE layout_exchange_submissions ADD COLUMN result_status TEXT");
-    }
-    if (!db.prepare("PRAGMA table_info(layout_exchange_listings)").all().some(column => column.name === "reviewed")) {
-      db.exec("ALTER TABLE layout_exchange_listings ADD COLUMN reviewed INTEGER NOT NULL DEFAULT 0");
-      db.exec("UPDATE layout_exchange_listings SET reviewed=1 WHERE revision>0");
-    }
+  if (!runtime.ready) initialize();
+  function initialize() {
     db.exec(`
-      WITH missing AS (
-        SELECT c.listing,count(*) AS total FROM layout_exchange_copies c
-        WHERE c.copy='market-' || c.listing AND NOT EXISTS (
-          SELECT 1 FROM layout_exchange_engagement e WHERE e.listing=c.listing AND e.uid=c.uid AND e.action='use'
-        ) GROUP BY c.listing
-      )
-      UPDATE layout_exchange_listings SET uses=uses+missing.total
-        FROM missing WHERE layout_exchange_listings.id=missing.listing;
-      INSERT OR IGNORE INTO layout_exchange_engagement(listing,uid,action)
-        SELECT listing,uid,'use' FROM layout_exchange_copies WHERE copy='market-' || listing;
+      CREATE TABLE IF NOT EXISTS layout_exchange_captcha (
+        uid TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, device TEXT NOT NULL, scope TEXT NOT NULL,
+        id TEXT NOT NULL, digest TEXT NOT NULL, expires INTEGER NOT NULL, PRIMARY KEY(uid, device, scope, id)
+      ) WITHOUT ROWID;
+      CREATE INDEX IF NOT EXISTS layout_exchange_captcha_expires ON layout_exchange_captcha(expires);
+      CREATE TABLE IF NOT EXISTS layout_exchange_submissions (
+        uid TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, id TEXT NOT NULL, digest TEXT NOT NULL,
+        kind TEXT NOT NULL, day INTEGER NOT NULL, listing TEXT, result_status TEXT, PRIMARY KEY(uid,id)
+      ) WITHOUT ROWID;
+      CREATE INDEX IF NOT EXISTS layout_exchange_submissions_quota ON layout_exchange_submissions(uid,kind,day);
+      CREATE INDEX IF NOT EXISTS layout_exchange_submissions_day ON layout_exchange_submissions(day);
+      CREATE TABLE IF NOT EXISTS layout_exchange_shares (
+        seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE,
+        sender TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        recipient TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        address_hash TEXT NOT NULL, payload BLOB, created INTEGER NOT NULL, expires INTEGER NOT NULL,
+        accepted INTEGER, next_mail INTEGER NOT NULL, tries INTEGER NOT NULL DEFAULT 0,
+        listing TEXT REFERENCES layout_exchange_listings(id) ON DELETE SET NULL
+      );
+      CREATE INDEX IF NOT EXISTS layout_exchange_shares_inbox ON layout_exchange_shares(recipient,accepted,seq);
+      CREATE INDEX IF NOT EXISTS layout_exchange_shares_expires ON layout_exchange_shares(expires);
+      CREATE INDEX IF NOT EXISTS layout_exchange_shares_mail ON layout_exchange_shares(next_mail) WHERE next_mail > 0;
+      CREATE TABLE IF NOT EXISTS layout_exchange_listings (
+        seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE,
+        author TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        payload BLOB NOT NULL, icon BLOB, status TEXT NOT NULL CHECK (status IN ('published','rejected')),
+        created INTEGER NOT NULL, revision INTEGER NOT NULL DEFAULT 0, reviewed INTEGER NOT NULL DEFAULT 0,
+        fingerprint TEXT NOT NULL,
+        uses INTEGER NOT NULL DEFAULT 0, shares INTEGER NOT NULL DEFAULT 0,
+        score INTEGER GENERATED ALWAYS AS (2 * uses + shares) VIRTUAL
+      );
+      CREATE INDEX IF NOT EXISTS layout_exchange_listings_public ON layout_exchange_listings(status,score DESC,seq DESC);
+      CREATE INDEX IF NOT EXISTS layout_exchange_listings_author ON layout_exchange_listings(author,seq);
+      CREATE TABLE IF NOT EXISTS layout_exchange_copies (
+        uid TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, copy TEXT NOT NULL,
+        listing TEXT NOT NULL REFERENCES layout_exchange_listings(id) ON DELETE CASCADE,
+        PRIMARY KEY(uid,copy)
+      ) WITHOUT ROWID;
+      CREATE TABLE IF NOT EXISTS layout_exchange_engagement (
+        listing TEXT NOT NULL REFERENCES layout_exchange_listings(id) ON DELETE CASCADE,
+        uid TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, action TEXT NOT NULL,
+        PRIMARY KEY(listing,uid,action)
+      ) WITHOUT ROWID;
+      CREATE INDEX IF NOT EXISTS layout_exchange_likes
+        ON layout_exchange_engagement(listing) WHERE action='like';
+      CREATE INDEX IF NOT EXISTS layout_exchange_favorites
+        ON layout_exchange_engagement(uid,listing) WHERE action='favorite';
+      CREATE TABLE IF NOT EXISTS layout_exchange_catalog (
+        seq INTEGER PRIMARY KEY REFERENCES layout_exchange_listings(seq) ON DELETE CASCADE,
+        game_key TEXT NOT NULL, game TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS layout_exchange_game ON layout_exchange_catalog(game_key,seq);
+      CREATE VIRTUAL TABLE IF NOT EXISTS layout_exchange_search USING fts5(text, tokenize='trigram');
+      CREATE TRIGGER IF NOT EXISTS layout_exchange_remove_search AFTER DELETE ON layout_exchange_catalog BEGIN
+        DELETE FROM layout_exchange_search WHERE rowid=old.seq;
+      END;
     `);
-  });
+
+    sqliteTransaction(db, () => {
+      if (!db.prepare("PRAGMA table_info(layout_exchange_submissions)").all().some(column => column.name === "result_status")) {
+        db.exec("ALTER TABLE layout_exchange_submissions ADD COLUMN result_status TEXT");
+      }
+      if (!db.prepare("PRAGMA table_info(layout_exchange_listings)").all().some(column => column.name === "reviewed")) {
+        db.exec("ALTER TABLE layout_exchange_listings ADD COLUMN reviewed INTEGER NOT NULL DEFAULT 0");
+        db.exec("UPDATE layout_exchange_listings SET reviewed=1 WHERE revision>0");
+      }
+      db.exec(`
+        WITH missing AS (
+          SELECT c.listing,count(*) AS total FROM layout_exchange_copies c
+          WHERE c.copy='market-' || c.listing AND NOT EXISTS (
+            SELECT 1 FROM layout_exchange_engagement e WHERE e.listing=c.listing AND e.uid=c.uid AND e.action='use'
+          ) GROUP BY c.listing
+        )
+        UPDATE layout_exchange_listings SET uses=uses+missing.total
+          FROM missing WHERE layout_exchange_listings.id=missing.listing;
+        INSERT OR IGNORE INTO layout_exchange_engagement(listing,uid,action)
+          SELECT listing,uid,'use' FROM layout_exchange_copies WHERE copy='market-' || listing;
+      `);
+    });
+
+    runtime.ready = true;
+  }
 
   function seal(context, value) {
     const iv = randomBytes(12);
@@ -555,24 +559,25 @@ export function openLayoutExchange(db, accountStorage, secret, mail) {
     db.prepare("DELETE FROM layout_exchange_shares WHERE expires<=?").run(now);
   }
 
+  function maintain() {
+    if (runtime.delivery) return;
+    const now = Date.now();
+    if (now >= (runtime.maintainAt ?? 0)) {
+      runtime.maintainAt = now + 60_000;
+      try { prune(now); } catch { console.error("[LayoutExchange] Maintenance failed"); }
+    }
+    runtime.delivery = sendPending().catch(() => console.error("[LayoutExchange] Notification queue failed"))
+      .finally(() => { runtime.delivery = null; });
+  }
+
   function start() {
-    let maintainAt = 0;
-    timer = setInterval(() => {
-      if (delivery) return;
-      const now = Date.now();
-      if (now >= maintainAt) {
-        maintainAt = now + 60_000;
-        try { prune(now); } catch { console.error("[LayoutExchange] Maintenance failed"); }
-      }
-      delivery = sendPending().catch(() => console.error("[LayoutExchange] Notification queue failed"))
-        .finally(() => { delivery = null; });
-    }, 3000).unref();
+    timer = setInterval(maintain, 3000).unref();
   }
 
   return { checkSubmission, allowSubmission, submit, page, marketPage, games, detail, publisher, setEngagement,
-    deleteListing, importLayout, markUsed, review, start,
+    deleteListing, importLayout, markUsed, review, start, maintain,
     async close() {
       clearInterval(timer);
-      await delivery;
+      await runtime.delivery;
     } };
 }

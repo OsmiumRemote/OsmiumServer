@@ -1,3 +1,4 @@
+import { readAsset } from "./hot/shared.mjs";
 import { relayNodeHistory } from "./relay-observation.mjs";
 import { createReadStream, statSync, readFileSync } from "node:fs";
 import http from "node:http";
@@ -7,16 +8,16 @@ import { sendCommunityVerification, verifyGeetestV4 } from "./core.mjs";
 
 function assets(entries) {
   return new Map(entries.map(([route, type, file]) => [route,
-    [type, readFileSync(new URL(file, import.meta.url))]]));
+    [type, readAsset(import.meta, file)]]));
 }
 const html = "text/html; charset=utf-8";
 const js = "text/javascript; charset=utf-8";
 const css = "text/css; charset=utf-8";
 export const portalStyles = {
-  base: readFileSync(new URL("./portal-ui/base.css", import.meta.url)),
-  auth: readFileSync(new URL("./portal-ui/auth.css", import.meta.url)),
-  workspace: readFileSync(new URL("./portal-ui/workspace.css", import.meta.url)),
-  logo: readFileSync(new URL("./portal-ui/logo.png", import.meta.url))
+  base: readAsset(import.meta, "./portal-ui/base.css"),
+  auth: readAsset(import.meta, "./portal-ui/auth.css"),
+  workspace: readAsset(import.meta, "./portal-ui/workspace.css"),
+  logo: readAsset(import.meta, "./portal-ui/logo.png")
 };
 const loginAssets = assets([
   ["/", html, "./contributor/index.html"],
@@ -28,7 +29,7 @@ const loginAssets = assets([
 loginAssets.set("/base.css", [css, portalStyles.base]);
 loginAssets.set("/auth.css", [css, portalStyles.auth]);
 loginAssets.set("/logo.png", ["image/png", portalStyles.logo]);
-const pageTemplate = readFileSync(new URL("./contributor/workspace.html", import.meta.url), "utf8");
+const pageTemplate = readAsset(import.meta, "./contributor/workspace.html", "utf8");
 const workspacePages = new Map([
   ["/workspace", "overview"], ["/workspace/nodes", "nodes"], ["/workspace/map", "map"],
   ["/workspace/connections", "connections"], ["/workspace/observations", "observations"], ["/workspace/activity", "activity"]
@@ -48,7 +49,7 @@ const workspaceAssets = assets([
 ]);
 workspaceAssets.set("/workspace.css", [css, portalStyles.workspace]);
 
-export function openContributorPortal(relay, env, extractIp, { verifyCaptcha = verifyGeetestV4 } = {}) {
+export function openContributorPortal(relay, env, extractIp, { verifyCaptcha = verifyGeetestV4, runtime } = {}) {
   const { db } = relay;
   const origin = new URL(env.CONTRIBUTOR_ORIGIN || env.PUBLIC_ORIGIN || "https://osmium.fufu.skin");
   if (!env.CONTRIBUTOR_ORIGIN) origin.port = "49382";
@@ -57,7 +58,7 @@ export function openContributorPortal(relay, env, extractIp, { verifyCaptcha = v
     .filter(Boolean).map(value => new URL(value));
   if (alternateOrigins.some(url => url.protocol !== "https:" || url.username || url.password ||
       url.pathname !== "/" || url.search || url.hash)) throw new Error("Invalid CONTRIBUTOR_ADDITIONAL_ORIGINS");
-  const access = createContributorAccess(relay, env, origin, { sendCommunityVerification, alternateOrigins, verifyCaptcha });
+  const access = createContributorAccess(relay, env, origin, { sendCommunityVerification, alternateOrigins, verifyCaptcha, state: runtime });
   const archive = env.RELAY_DOWNLOAD_FILE || new URL("../../OsmiumRelay/dist/osmium-community-relay.tar.gz", import.meta.url);
 
   async function handle(req, res) {
@@ -151,6 +152,7 @@ export function openContributorPortal(relay, env, extractIp, { verifyCaptcha = v
   };
   const tls = env.CONTRIBUTOR_TLS_CERT && env.CONTRIBUTOR_TLS_KEY
     ? { cert: readFileSync(env.CONTRIBUTOR_TLS_CERT), key: readFileSync(env.CONTRIBUTOR_TLS_KEY), minVersion: "TLSv1.2" } : null;
+  if (runtime) return { handler, tls, close: access.close };
   const server = tls ? https.createServer(tls, handler) : http.createServer(handler);
   server.requestTimeout = 10_000;
   server.headersTimeout = 5_000;

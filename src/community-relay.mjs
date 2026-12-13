@@ -343,28 +343,31 @@ export class CommunityRelay {
     relay.nextGeoRefresh = 0;
     relay.nextUpdateOfferAt = 0;
     relay.quotaFenceUntil = relay.clock() + relayLeaseMs;
-    relay.timer = setInterval(() => {
-      try {
-        relay.tick();
-        const now = relay.clock();
-        if (now >= relay.nextGeoRefresh) {
-          relay.nextGeoRefresh = now + 5000;
-          for (const state of relay.nodes.values()) {
-            if (!state.verified) continue;
-            relay.geoIndex.warm(state.node.ip);
-            state.geo = relay.geoIndex.get(state.node.ip) ?? state.geo;
-          }
-        }
-        if (now >= relay.nextRoutingLog) {
-          relay.nextRoutingLog = now + 300_000;
-          if (relay.routingDecisions.compared) {
-            console.info("[community-relay] Path selection", relay.routingDecisions);
-            relay.routingDecisions = { compared: 0, different: 0, applied: 0 };
-          }
-        }
-      } catch { console.error("[community-relay] Maintenance failed"); }
-    }, 500).unref();
+    relay.timer = setInterval(() => relay.maintain(), 500).unref();
     return relay;
+  }
+
+  maintain() {
+    const relay = this;
+    try {
+      relay.tick();
+      const now = relay.clock();
+      if (now >= relay.nextGeoRefresh) {
+        relay.nextGeoRefresh = now + 5000;
+        for (const state of relay.nodes.values()) {
+          if (!state.verified) continue;
+          relay.geoIndex.warm(state.node.ip);
+          state.geo = relay.geoIndex.get(state.node.ip) ?? state.geo;
+        }
+      }
+      if (now >= relay.nextRoutingLog) {
+        relay.nextRoutingLog = now + 300_000;
+        if (relay.routingDecisions.compared) {
+          console.info("[community-relay] Path selection", relay.routingDecisions);
+          relay.routingDecisions = { compared: 0, different: 0, applied: 0 };
+        }
+      }
+    } catch { console.error("[community-relay] Maintenance failed"); }
   }
 
   setRoutingIpv4(ws, value, observed) {

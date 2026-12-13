@@ -8,6 +8,7 @@
       <a id="accounts-link" href="#accounts" aria-current="location" hidden><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><circle cx="10" cy="6.5" r="3"/><path d="M4 17v-1a6 6 0 0 1 12 0v1z"/></svg>贡献者账户</a>
       <a id="bandwidth-link" href="#bandwidth" hidden><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><path d="M3 15a7 7 0 1 1 14 0H3zm7-2 3-4m-8 3h1m3-4v1m4 3h2"/></svg>节点带宽</a>
       <a id="config-link" href="#config" hidden><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><path d="M4 5h12M4 10h12M4 15h12M7 3v4m6 1v4m-6 1v4"/></svg>主服务设置</a>
+      <a id="runtime-link" href="#runtime" hidden><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><path d="M17 9a7 7 0 1 0-2 6M17 4v5h-5M10 14V6m-3 3 3-3 3 3"/></svg>主服务热更新</a>
       <a id="token-link" href="#access"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><circle cx="7" cy="8" r="4"/><path d="M11 8h6v3m-3-3v3"/></svg>管理员令牌</a>
     </nav>
     <main class="workspace">
@@ -54,6 +55,23 @@
             <label>配置验证密钥<input id="config-key" type="password" maxlength="64" spellcheck="false" autocomplete="off" required></label>
             <div class="actions"><button class="primary" type="submit">保存并应用</button></div>
           </form>
+        </section>
+        <section class="panel form-stack" id="runtime" aria-label="主服务热更新" hidden>
+          <div class="section-heading"><h2>主服务热更新</h2><button id="runtime-refresh" type="button">刷新</button></div>
+          <p id="runtime-version"></p>
+          <p id="runtime-phase" role="status"></p>
+          <p id="runtime-metrics" class="muted"></p>
+          <p id="runtime-config"></p>
+          <form class="form-stack" id="runtime-form" method="post">
+            <label>主服务签名包<input type="file" id="runtime-file" accept=".ohp"></label>
+            <label>配置验证密钥<input id="runtime-key" type="password" maxlength="64" spellcheck="false" autocomplete="off" required></label>
+            <div class="actions">
+              <button class="primary" type="submit" value="apply" disabled>部署更新</button>
+              <button type="submit" value="reload">重载配置</button>
+              <button type="submit" value="rollback" disabled>回退上一版</button>
+            </div>
+          </form>
+          <h2>最近操作</h2><div class="form-stack" id="runtime-events"></div>
         </section>
         <section class="panel form-stack" id="access" aria-label="管理员令牌">
           <p class="muted" id="rotation-required" hidden>请先生成新的管理员令牌。</p>

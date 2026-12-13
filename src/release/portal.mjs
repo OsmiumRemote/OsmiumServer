@@ -1,3 +1,4 @@
+import { readAsset } from "../hot/shared.mjs";
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { pipeline } from "node:stream/promises";
@@ -32,7 +33,7 @@ export function isReleasePath(target) {
 
 function assets(path, files, protectedAsset = false) {
   return files.map(([name, resource]) => [base + name, {
-    body: readFileSync(new URL(path + resource, import.meta.url)),
+    body: readAsset(import.meta, path + resource),
     type: mediaTypes[resource.split(".").at(-1)], protected: protectedAsset
   }]);
 }
@@ -91,7 +92,7 @@ function cursor(value) {
 }
 
 export function openReleasePortal(db, env, { origin, secure, peerIp, host,
-  masterKey = readReleaseKey(env), clientFactory, processorFetch,
+  runtime = {}, masterKey = readReleaseKey(env), clientFactory, processorFetch,
   helpers = { base32Encode, buildOtpAuthUri, sendReleaseEmail, verifyGeetestV4, verifyTotpCode } } = {}) {
   const publicOrigin = new URL(origin);
   if (publicOrigin.protocol !== "https:" || publicOrigin.origin !== origin) throw new Error("Invalid release origin");
@@ -101,17 +102,15 @@ export function openReleasePortal(db, env, { origin, secure, peerIp, host,
     ...assets("./ui/", [["/workspace", "workspace.html"], ["/workspace.js", "workspace.js"], ["/workspace.css", "workspace.css"],
       ["/forms.js", "forms.js"], ["/publishing.js", "publishing.js"], ["/storage.js", "storage.js"]], true)
   ]);
-  const store = openReleaseStore(db, masterKey);
-  const auth = openReleaseAuth(store, env, helpers);
+  const store = openReleaseStore(db, masterKey, { initializeSchema: !runtime.ready });
+  const auth = openReleaseAuth(store, env, helpers, { state: runtime.auth ??= {} });
   const releases = openReleaseVersions(store, env);
-  const windows = openWindowsUpdates(store, env);
+  const windows = runtime.windows ??= openWindowsUpdates(store, env);
   const downloadPage = openDownloadPage(env, windows);
-  const objects = env.OSMIUM_RELEASE_PROCESSOR_ORIGIN
+  const objects = runtime.objects ??= env.OSMIUM_RELEASE_PROCESSOR_ORIGIN
     ? openRemoteReleaseObjects(store, env, windows, processorFetch)
     : openReleaseObjects(store, env, origin, { clientFactory });
-  const tickets = new Map();
-  let closing = false;
-  let mailJob;
+  const tickets = runtime.tickets ??= new Map();
   let downloadPageFailed = false;
 
   function syncDownloadPage() {
@@ -124,18 +123,24 @@ export function openReleasePortal(db, env, { origin, secure, peerIp, host,
     }
   }
 
-  syncDownloadPage();
+  if (!runtime.ready) {
+    syncDownloadPage();
+    recoverUploads();
+    runtime.ready = true;
+  }
 
-  store.transaction(() => {
-    if (objects.remote) {
-      db.prepare("UPDATE release_requests SET status='queued',updated_at=? WHERE kind='upload' AND status='uploading'")
-        .run(Date.now());
-      return;
-    }
-    const interrupted = db.prepare(`UPDATE release_requests SET status=CASE status WHEN 'uploading' THEN 'interrupted' ELSE 'expired' END,
-      updated_at=? WHERE kind='upload' AND status IN ('pending','queued','uploading') RETURNING id,actor,status`).all(Date.now());
-    for (const row of interrupted) store.audit("upload." + row.status, row.actor, 410, { id: row.id });
-  });
+  function recoverUploads() {
+    store.transaction(() => {
+      if (objects.remote) {
+        db.prepare("UPDATE release_requests SET status='queued',updated_at=? WHERE kind='upload' AND status='uploading'")
+          .run(Date.now());
+        return;
+      }
+      const interrupted = db.prepare(`UPDATE release_requests SET status=CASE status WHEN 'uploading' THEN 'interrupted' ELSE 'expired' END,
+        updated_at=? WHERE kind='upload' AND status IN ('pending','queued','uploading') RETURNING id,actor,status`).all(Date.now());
+      for (const row of interrupted) store.audit("upload." + row.status, row.actor, 410, { id: row.id });
+    });
+  }
 
   function ready(ctx) {
     ctx.auth = auth.current(ctx.req);
@@ -176,7 +181,7 @@ export function openReleasePortal(db, env, { origin, secure, peerIp, host,
   async function sendNotices() {
     const due = db.prepare(`SELECT * FROM release_mail WHERE status='pending' AND next_at<=? ORDER BY next_at LIMIT 4`).all(Date.now());
     for (const item of due) {
-      if (closing) return;
+      if (runtime.closing) return;
       const recipient = store.user(item.recipient);
       const row = store.request(item.request_id);
       if (!recipient || recipient.disabled || row?.status !== "pending" || auth.onlineAdmin()) {
@@ -196,8 +201,8 @@ export function openReleasePortal(db, env, { origin, secure, peerIp, host,
   }
 
   function wakeMail() {
-    mailJob ??= sendNotices().catch(() => console.error("[Release] Failed to process approval notifications"))
-      .finally(() => { mailJob = null; });
+    runtime.mailJob ??= sendNotices().catch(() => console.error("[Release] Failed to process approval notifications"))
+      .finally(() => { runtime.mailJob = null; });
   }
 
   function apply(row, reviewer) {
@@ -563,7 +568,7 @@ export function openReleasePortal(db, env, { origin, secure, peerIp, host,
     let route;
     secureHeaders(res, objects.origin);
     try {
-      requireRelease(!closing && secure(req) && String(host(req) || "").toLowerCase() === publicOrigin.host, 403);
+      requireRelease(!runtime.closing && secure(req) && String(host(req) || "").toLowerCase() === publicOrigin.host, 403);
       requireRelease(typeof req.url === "string" && req.url.length <= 4096, 400);
       ctx.url = new URL(req.url, origin);
       const path = req.url.split("?", 1)[0];
@@ -606,7 +611,7 @@ export function openReleasePortal(db, env, { origin, secure, peerIp, host,
     }
   }
 
-  const maintenance = setInterval(() => {
+  function maintain() {
     syncDownloadPage();
     try {
       const now = Date.now();
@@ -621,11 +626,13 @@ export function openReleasePortal(db, env, { origin, secure, peerIp, host,
       advanceUploads();
       wakeMail();
     } catch { console.error("[Release] Failed to maintain portal state"); }
-  }, 5000).unref();
+  }
+  if (!runtime.managed) runtime.timer = setInterval(maintain, 5000).unref();
 
-  return { handle, serveWindowsUpdate: (req, res) => windows.response(req, res, secure), async close() {
-    closing = true;
-    clearInterval(maintenance);
+  return { handle, maintain, refresh: releases.refresh, serveWindowsUpdate: (req, res) => windows.response(req, res, secure), async close() {
+    runtime.closing = true;
+    clearInterval(runtime.timer);
+    await runtime.mailJob;
     await objects.close();
   } };
 }

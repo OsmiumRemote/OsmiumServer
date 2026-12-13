@@ -1,5 +1,5 @@
 import { createServer } from "node:http";
-import { readFileSync } from "node:fs";
+import { readAsset } from "../hot/shared.mjs";
 import { isIP } from "node:net";
 import { base32Encode, buildOtpAuthUri, sendReleaseEmail, verifyGeetestV4, verifyTotpCode } from "../core.mjs";
 import { openReleaseAuth } from "../release/auth.mjs";
@@ -12,7 +12,7 @@ const media = { html: "text/html; charset=utf-8", js: "text/javascript; charset=
 const base = "/review/";
 
 export function openLayoutReview(db, env, exchange, {
-  masterKey = readReleaseKey(env),
+  runtime, masterKey = readReleaseKey(env),
   secure = req => req.headers["x-forwarded-proto"] === "https",
   peerIp,
   helpers = { base32Encode, buildOtpAuthUri, sendReleaseEmail, verifyGeetestV4, verifyTotpCode }
@@ -21,17 +21,17 @@ export function openLayoutReview(db, env, exchange, {
   if (origin.protocol !== "https:" || origin.origin !== env.OSMIUM_LAYOUT_REVIEW_ORIGIN) {
     throw new Error("Invalid layout review origin");
   }
-  const store = openReleaseStore(db, masterKey);
+  const store = openReleaseStore(db, masterKey, { initializeSchema: !runtime?.ready });
   const auth = openReleaseAuth(store, env, helpers, {
-    cookieName: "__Secure-OsmiumLayoutReview", cookiePath: base, auditPrefix: "layout-review."
+    state: runtime, cookieName: "__Secure-OsmiumLayoutReview", cookiePath: base, auditPrefix: "layout-review."
   });
-  db.exec(`CREATE TABLE IF NOT EXISTS layout_review_permissions (
+  if (!runtime?.ready) db.exec(`CREATE TABLE IF NOT EXISTS layout_review_permissions (
     user_id TEXT PRIMARY KEY REFERENCES release_users(id) ON DELETE CASCADE
   ) WITHOUT ROWID`);
   const permission = db.prepare("SELECT 1 FROM layout_review_permissions WHERE user_id=?");
   const workFiles = new Map();
   function asset(path, file, protectedAsset = false, transform = null) {
-    const content = readFileSync(new URL(file, import.meta.url));
+    const content = readAsset(import.meta, file);
     workFiles.set(base + path, {
       body: transform ? Buffer.from(transform(content.toString("utf8"))) : content,
       type: media[file.split(".").at(-1)], protected: protectedAsset
@@ -174,6 +174,10 @@ export function openLayoutReview(db, env, exchange, {
     }
   }
 
+  if (runtime) {
+    runtime.ready = true;
+    return { handle, prune: auth.prune };
+  }
   const server = createServer({ requestTimeout: 15_000, headersTimeout: 10_000, maxHeaderSize: 16_384 }, handle);
   const prune = setInterval(auth.prune, 60_000).unref();
   return { server, close() { clearInterval(prune); server.close(); } };

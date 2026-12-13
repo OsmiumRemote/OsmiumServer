@@ -1535,14 +1535,7 @@ var OsmiumSignalingHub = class extends DurableObject {
     this.controllerCooldowns =   new Map();
     this.powerCooldowns =   new Map();
     this.deviceBlacklist =   new Map();
-    const rawCd = Number.parseInt(env?.OSMIUM_CONNECT_COOLDOWN_MS ?? String(DEFAULT_CONNECT_COOLDOWN_MS), 10);
-    this.cooldownDurationMs = Number.isFinite(rawCd) && rawCd >= 0 ? Math.floor(rawCd) : DEFAULT_CONNECT_COOLDOWN_MS;
-    this.stunHost = typeof env?.OSMIUM_STUN_HOST === "string" && env.OSMIUM_STUN_HOST.trim() ? env.OSMIUM_STUN_HOST.trim() : DEFAULT_STUN_HOST;
-    const rawStunPort = Number.parseInt(env?.OSMIUM_STUN_PORT ?? String(DEFAULT_STUN_PORT), 10);
-    this.stunPort = Number.isFinite(rawStunPort) && rawStunPort > 0 && rawStunPort <= 65535 ? rawStunPort : DEFAULT_STUN_PORT;
-    this.stunServers = parseStunServerList(env?.OSMIUM_STUN_SERVERS_JSON, this.stunHost, this.stunPort);
-    const rawStep = Number.parseInt(env?.DAILY_REMOTE_CAPTCHA_STEP ?? String(DEFAULT_DAILY_CAPTCHA_STEP), 10);
-    this.dailyCaptchaStep = Number.isFinite(rawStep) && rawStep >= 1 ? Math.floor(rawStep) : DEFAULT_DAILY_CAPTCHA_STEP;
+    this.configureRouting(env);
     const rawHbInterval = Number.parseInt(env?.OSMIUM_HEARTBEAT_INTERVAL_MS ?? String(DEFAULT_HEARTBEAT_INTERVAL_MS), 10);
     this.heartbeatIntervalMs = Number.isFinite(rawHbInterval) && rawHbInterval >= 1e3 ? Math.floor(rawHbInterval) : DEFAULT_HEARTBEAT_INTERVAL_MS;
     const rawHbMisses = Number.parseInt(env?.OSMIUM_HEARTBEAT_MAX_MISSED ?? String(DEFAULT_HEARTBEAT_MAX_MISSED), 10);
@@ -1553,6 +1546,30 @@ var OsmiumSignalingHub = class extends DurableObject {
     this.nextHeartbeatAlarmAt = 0;
     this.heartbeatAlarmSync = null;
     this.nextOnlineHeartbeatCheckAt = 0;
+    this.loginKeyFailMap = new Map();
+    this.confirmEmailFailMap = new Map();
+    this.inFlightTwoFaTokens =   new Set();
+    this.pendingQuickLaunchReqs =   new Map();
+    this.pendingRemoteUpdates = new Map();
+    this.lastExpiredCleanupAt = 0;
+    this.ctx.blockConcurrencyWhile(async () => {
+      this._initDoSqliteSchema();
+      this._hydrateRuntimeState();
+      try {
+        await this._syncHeartbeatAlarm(Date.now());
+      } catch {
+      }
+    });
+  }
+  configureRouting(env) {
+    const rawCd = Number.parseInt(env?.OSMIUM_CONNECT_COOLDOWN_MS ?? String(DEFAULT_CONNECT_COOLDOWN_MS), 10);
+    this.cooldownDurationMs = Number.isFinite(rawCd) && rawCd >= 0 ? Math.floor(rawCd) : DEFAULT_CONNECT_COOLDOWN_MS;
+    this.stunHost = typeof env?.OSMIUM_STUN_HOST === "string" && env.OSMIUM_STUN_HOST.trim() ? env.OSMIUM_STUN_HOST.trim() : DEFAULT_STUN_HOST;
+    const rawStunPort = Number.parseInt(env?.OSMIUM_STUN_PORT ?? String(DEFAULT_STUN_PORT), 10);
+    this.stunPort = Number.isFinite(rawStunPort) && rawStunPort > 0 && rawStunPort <= 65535 ? rawStunPort : DEFAULT_STUN_PORT;
+    this.stunServers = parseStunServerList(env?.OSMIUM_STUN_SERVERS_JSON, this.stunHost, this.stunPort);
+    const rawStep = Number.parseInt(env?.DAILY_REMOTE_CAPTCHA_STEP ?? String(DEFAULT_DAILY_CAPTCHA_STEP), 10);
+    this.dailyCaptchaStep = Number.isFinite(rawStep) && rawStep >= 1 ? Math.floor(rawStep) : DEFAULT_DAILY_CAPTCHA_STEP;
     let rawVersionCfg = version_compatibility_default;
     if (typeof env?.OSMIUM_VERSION_COMPAT_JSON === "string" && env.OSMIUM_VERSION_COMPAT_JSON.trim()) {
       try {
@@ -1568,21 +1585,7 @@ var OsmiumSignalingHub = class extends DurableObject {
     if (!this.versionConfig.blockedVersions.includes(BLOCKED_CLIENT_VERSION_RANGE)) {
       this.versionConfig.blockedVersions.push(BLOCKED_CLIENT_VERSION_RANGE);
     }
-    this.loginKeyFailMap = new Map();
-    this.confirmEmailFailMap = new Map();
-    this.inFlightTwoFaTokens =   new Set();
-    this.pendingQuickLaunchReqs =   new Map();
-    this.pendingRemoteUpdates = new Map();
-    this.lastExpiredCleanupAt = 0;
     this.versionLoadedAt = Date.now();
-    this.ctx.blockConcurrencyWhile(async () => {
-      this._initDoSqliteSchema();
-      this._hydrateRuntimeState();
-      try {
-        await this._syncHeartbeatAlarm(Date.now());
-      } catch {
-      }
-    });
   }
   _peerVersionCompatibility(client, host) {
     const limits = this.env.RELEASE_UPDATES?.limits;
@@ -1702,22 +1705,11 @@ var OsmiumSignalingHub = class extends DurableObject {
   applyLivePolicy(previous, next) {
     if (previous.relay && !next.relay) this.env.COMMUNITY_RELAY?.rejectPending();
     const guestControllerEnabled = next.guestControllers && next.direct;
-    if (previous.maxOnlineUsers === next.maxOnlineUsers &&
-        guestControllerEnabled === (previous.guestControllers && previous.direct)) return;
-    const active = new Set();
-    const devices = [...this.devices.entries()].sort(([, a], [, b]) => a.info.registeredAt - b.info.registeredAt);
-    for (const [id, { info, ws }] of devices) {
-      const key = info.userId ? "u:" + info.userId : "d:" + id;
-      if (next.maxOnlineUsers && !active.has(key) && active.size >= next.maxOnlineUsers) {
-        this._sendError(ws, ERR.RATE_LIMITED);
-        ws.close(1008);
-        continue;
-      }
-      active.add(key);
+    if (guestControllerEnabled === (previous.guestControllers && previous.direct)) return;
+    for (const { ws } of this.devices.values()) {
       sendJson(ws, { type: "service_policy", guestControllerEnabled });
     }
   }
-
   _canAdmitOnline(deviceId, userId, previousDeviceId = deviceId) {
     const max = this.policy.maxOnlineUsers;
     if (!max) return true;
@@ -3702,6 +3694,7 @@ var OsmiumSignalingHub = class extends DurableObject {
     }
   }
   _savePendingSession(sess) {
+    this.env.PIN_SESSION?.(sess);
     this.pendingSessions.set(sess.sessionId, sess);
     this.ctx.storage.sql.exec(
       "INSERT INTO pending_sessions (session_id, payload_json, created_at) VALUES (?, ?, ?) ON CONFLICT(session_id) DO UPDATE SET payload_json = excluded.payload_json, created_at = excluded.created_at",
@@ -3740,6 +3733,7 @@ var OsmiumSignalingHub = class extends DurableObject {
     }
   }
   _saveActiveSession(sess) {
+    this.env.PIN_SESSION?.(sess);
     this.activeSessions.set(sess.sessionId, sess);
     this.ctx.storage.sql.exec(
       "INSERT INTO active_sessions (session_id, payload_json) VALUES (?, ?) ON CONFLICT(session_id) DO UPDATE SET payload_json = excluded.payload_json",
@@ -4220,7 +4214,7 @@ var OsmiumSignalingHub = class extends DurableObject {
   _closeRelaySession(sessionId) {
     this.env.COMMUNITY_RELAY?.close(sessionId);
   }
-  async webSocketMessage(ws, rawMessage) {
+  async webSocketMessage(ws, rawMessage, parsed) {
     let meta = null;
     try {
       meta = ws.deserializeAttachment();
@@ -4234,7 +4228,7 @@ var OsmiumSignalingHub = class extends DurableObject {
     try {
       const text = rawMessage;
       if (text.length > 131072) return;
-      msg = JSON.parse(text);
+      msg = parsed ?? JSON.parse(text);
     } catch {
       this._sendError(ws, ERR.INVALID_INPUT);
       return;
@@ -7016,6 +7010,7 @@ const {
   sendCommunityVerification,
   sendLayoutShareEmail,
   sendReleaseEmail,
+  verifySmtpConnection,
   timingSafeEqualStr,
   validateAuthBody,
   validateEmail,
@@ -7026,7 +7021,7 @@ Object.defineProperties(OsmiumSignalingHub.prototype, Object.fromEntries(
   Object.entries(methods).map(([name, value]) => [name, { value, configurable: true, writable: true }])
 ));
 export { registrationEnabled, provisionAppAccount, sendCommunityOfflineNotice, sendCommunityUpgradeNotice, sendCommunityVerification,
-  verifyGeetestV4, sendReleaseEmail, sendLayoutShareEmail, base32Encode, buildOtpAuthUri, verifyTotpCode };
+  verifyGeetestV4, verifySmtpConnection, sendReleaseEmail, sendLayoutShareEmail, base32Encode, buildOtpAuthUri, verifyTotpCode };
 
 export {
   OsmiumSignalingHub,

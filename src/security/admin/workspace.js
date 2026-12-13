@@ -8,6 +8,8 @@ export function mount({ root, state, request, exit }) {
   const accountLink = item("accounts-link");
   const tokenLink = item("token-link");
   const bandwidthLink = item("bandwidth-link");
+  const runtimeLink = item("runtime-link");
+  let refreshTimer;
   const configLink = item("config-link");
   const configForm = item("config-form");
   let configInputs = [];
@@ -31,21 +33,24 @@ export function mount({ root, state, request, exit }) {
   }
 
   function choose(section) {
+    clearTimeout(refreshTimer);
     const selected = needsRotation ? "access" : section;
+    if (selected !== "runtime") item("runtime-key").value = "";
     if (selected !== "access") clearToken();
     if (selected !== "bandwidth") closeOptions();
     for (const [panel, link] of [[accounts, accountLink], [access, tokenLink], [bandwidth, bandwidthLink],
-      [item("config"), configLink]]) {
+      [item("config"), configLink], [item("runtime"), runtimeLink]]) {
       panel.hidden = panel.id !== selected;
       if (panel.hidden) link.removeAttribute("aria-current");
       else link.setAttribute("aria-current", "location");
     }
     item("workspace-title").textContent =
-      { accounts: "贡献者账户", bandwidth: "节点带宽", config: "主服务设置", access: "管理员令牌" }[selected];
+      { accounts: "贡献者账户", bandwidth: "节点带宽", config: "主服务设置", runtime: "主服务热更新", access: "管理员令牌" }[selected];
     item("rotation-required").hidden = !needsRotation;
     accountLink.hidden = needsRotation;
     bandwidthLink.hidden = needsRotation;
     configLink.hidden = needsRotation;
+    runtimeLink.hidden = needsRotation;
   }
 
   function showBandwidth() {
@@ -59,7 +64,7 @@ export function mount({ root, state, request, exit }) {
     bandwidthForm.elements.downloadLimitMbps.value = node.downloadLimitMbps;
     const rate = (node.outBps / 1_000_000).toLocaleString("zh-CN", { maximumFractionDigits: 2 });
     const live = node.applied ? "已应用" : node.online ? "待应用" : "节点离线";
-    item("bandwidth-usage").textContent = `当前转发 ${rate} Mbit/s · ${live}`;
+    item("bandwidth-usage").textContent = `当前转发 ${rate} Mbit/s - ${live}`;
   }
 
   function closeOptions(restore = false) {
@@ -187,6 +192,7 @@ export function mount({ root, state, request, exit }) {
       else notify(`错误码 ${/^AP-\d{3}$/.test(error?.message) ? error.message : "AP-000"}`, true);
     } finally {
       button.disabled = false;
+      if (button.form?.id === "runtime-form") updateRuntimeActions();
     }
   }
 
@@ -215,6 +221,70 @@ export function mount({ root, state, request, exit }) {
     choose("config");
     if (!configForm.hidden) return;
     void perform(configLink, loadConfig);
+  };
+  const runtimeForm = item("runtime-form");
+  let runState;
+  function updateRuntimeActions() {
+    runtimeForm.querySelector('[value="apply"]').disabled = !runState?.signatureReady || runState.phase !== "idle";
+    runtimeForm.querySelector('[value="rollback"]').disabled = !runState?.previous || !["idle", "probation"].includes(runState.phase);
+  }
+  const events = {
+    baseline: "安装基础版本", checking: "正在验证签名包", canary: "正在小流量验证", switched: "已切换，正在观察",
+    committed: "更新已生效", rejected: "更新未通过检查", automatic_rollback: "自动回退", manual_rollback: "手动回退",
+    restored: "已恢复上次版本", recovered: "已恢复可用版本", uncommitted: "观察期内停机，保留原版本",
+    settings: "配置已更新", settings_rejected: "配置未通过检查", reloaded: "配置已重载", tls_reloaded: "证书已更新",
+    tls_rejected: "证书未通过检查", reload_failed: "重载失败", rollback_failed: "回退失败", started: "运行中",
+    persistence_failed: "持久化失败", health_failed: "健康检查失败"
+  };
+  async function loadRuntime() {
+    clearTimeout(refreshTimer);
+    const info = await (await request("/api/runtime")).json();
+    if (!root.isConnected || item("runtime").hidden) return;
+    const { metrics, config, phase } = info;
+    item("runtime-version").textContent = "当前版本 " + info.current.slice(0, 12) +
+      (info.previous ? "  上一版 " + info.previous.slice(0, 12) : "");
+    item("runtime-phase").textContent = (info.signatureReady ? "" : "未设置验签公钥 - ") +
+      (phase === "probation" ? "正在观察，剩余" + info.remaining + "秒" :
+        phase === "rolling_back" ? "正在回退" : events[info.lastEvent] ?? info.lastEvent);
+    item("runtime-metrics").textContent = "在线设备 " + metrics.devices + " - 远控会话 " + metrics.sessions +
+      " - 在线节点 " + metrics.nodes + " - 请求失败 " + metrics.failures + "/" + metrics.requests;
+    item("runtime-config").textContent = (config.rejected ? "配置有误，沿用上次配置" : "配置修订 " + config.version) +
+      (config.pendingRestart.length ? " - 需重启生效 " + config.pendingRestart.join(", ") : "");
+    runState = info;
+    updateRuntimeActions();
+    item("runtime-events").replaceChildren(...info.events.map(row => {
+      const line = document.createElement("p");
+      line.textContent = new Date(row.at).toLocaleString() + " - " + (events[row.kind] ?? row.kind) +
+        " - " + row.revision.slice(0, 12) + (row.details ? " - " + row.details : "");
+      return line;
+    }));
+    clearTimeout(refreshTimer);
+    refreshTimer = setTimeout(() => {
+      if (root.isConnected && !item("runtime").hidden) void perform(item("runtime-refresh"), loadRuntime);
+    }, phase === "idle" ? 5000 : 1200);
+  }
+  runtimeLink.onclick = event => {
+    event.preventDefault();
+    choose("runtime");
+    void perform(item("runtime-refresh"), loadRuntime);
+  };
+  item("runtime-refresh").onclick = event => void perform(event.currentTarget, loadRuntime);
+  runtimeForm.onsubmit = event => {
+    event.preventDefault();
+    const action = event.submitter.value;
+    const file = item("runtime-file").files[0];
+    if (action === "apply" && (!file || file.size > 8 * 1024 * 1024)) return notify("请选择8MB以内的签名包", true);
+    if (action === "rollback" && !confirm("确认回退主服务到上一版？")) return;
+    const verification = item("runtime-key").value;
+    item("runtime-key").value = "";
+    void perform(event.submitter, async () => {
+      await request("/api/runtime/" + action, { method: "POST", headers: {
+        "Content-Type": "application/octet-stream", "X-Osmium-Verification": verification
+      }, body: action === "apply" ? file : null });
+      item("runtime-file").value = "";
+      notify("已提交，请查看运行状态");
+      await loadRuntime();
+    });
   };
   configForm.onsubmit = event => {
     event.preventDefault();

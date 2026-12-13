@@ -1,3 +1,4 @@
+import { maxPackage } from "../hot/bundle.mjs";
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { mkdtempSync, readFileSync, rmdirSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -89,6 +90,7 @@ export function openAdminPortal(relay, env, styles, { clock = Date.now, log = co
   let configWindow = { until: 0, count: 0 };
   let actionWindows = new Map();
   let creating = false;
+  let receiving = false;
 
   function allowWindow(key, limit, now) {
     let win = actionWindows.get(key);
@@ -140,6 +142,11 @@ export function openAdminPortal(relay, env, styles, { clock = Date.now, log = co
         if (!actor) return fail(401);
         return actor.needsRotation ? fail(403) : send(200, relay.bandwidthSettings());
       }
+      if (path === "/api/runtime") {
+        if (!actor) return fail(401);
+        if (actor.needsRotation) return fail(403);
+        return env.HOT_RUNTIME ? send(200, env.HOT_RUNTIME.status()) : fail(503);
+      }
       if (path === "/api/config") {
         if (!actor) return fail(401);
         if (actor.needsRotation) return fail(403);
@@ -164,6 +171,34 @@ export function openAdminPortal(relay, env, styles, { clock = Date.now, log = co
       return send(200, { session: sessionToken });
     }
     if (!actor) return fail(401);
+    if (path === "/api/runtime/apply" || path === "/api/runtime/rollback" || path === "/api/runtime/reload") {
+      if (actor.needsRotation || !env.HOT_RUNTIME) return fail(403);
+      if (!allowWindow("runtime", 10, now)) return fail(429);
+      if (!matches(req.headers["x-osmium-verification"], configHash)) return fail(403);
+      const command = path.slice("/api/runtime/".length);
+      let bytes;
+      if (command === "apply") {
+        if (req.headers["content-type"] !== "application/octet-stream" ||
+            req.headers["content-encoding"] || req.headers["transfer-encoding"]) return fail(400);
+        const length = Number(req.headers["content-length"]);
+        if (!Number.isInteger(length) || length < 96 || length > maxPackage) return fail(413);
+        if (receiving) return fail(409);
+        receiving = true;
+        try {
+          bytes = Buffer.alloc(length);
+          let total = 0;
+          for await (const chunk of req) {
+            total += chunk.length;
+            if (total > length) return fail(413);
+            chunk.copy(bytes, total - chunk.length);
+          }
+          if (total !== length) return fail(400);
+        } finally { receiving = false; }
+      }
+      if (sessionFor(req, clock()) !== actor) return fail(401);
+      const status = env.HOT_RUNTIME.action(command, bytes);
+      return status === 202 ? send(202, { ok: true }) : fail(status);
+    }
     let input;
     try { input = await jsonBody(req); } catch { return fail(400); }
     if (sessionFor(req, clock()) !== actor) return fail(401);
@@ -184,7 +219,7 @@ export function openAdminPortal(relay, env, styles, { clock = Date.now, log = co
       if (now >= configWindow.until) configWindow = { until: now + 60_000, count: 0 };
       if (++configWindow.count > 16) return fail(429);
       if (!matches(input.verificationKey, configHash)) return fail(403);
-      const status = env.RUNTIME_SETTINGS.update(input.values);
+      const status = await env.RUNTIME_SETTINGS.update(input.values);
       return status === 200 ? send(200, { ok: true }) : fail(status);
     }
     if (path === "/api/bandwidth") {

@@ -1,10 +1,10 @@
-import { readFileSync } from "node:fs";
+import { readAsset } from "../hot/shared.mjs";
 
 const normalize = value => value.normalize("NFKC").toLowerCase().replace(/\p{Default_Ignorable_Code_Point}/gu, "");
 const compact = value => value.replace(/[^\p{L}\p{N}]/gu, "");
 
 export function openLayoutModeration() {
-  const file = name => readFileSync(new URL("./words/" + name, import.meta.url), "utf8");
+  const file = name => readAsset(import.meta, "./words/" + name, "utf8");
   const han = new Map();
   for (const line of file("zh.txt").split(/\r?\n/)) {
     const word = compact(normalize(line));

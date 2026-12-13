@@ -170,13 +170,12 @@ export function openReleaseVersions(store, env) {
   const read = value => {
     try { return JSON.parse(value || "{}") ?? {}; } catch { return {}; }
   };
-  const existing = read(env.OSMIUM_UPDATE_MANIFEST_JSON);
-  const previousLimits = read(env.OSMIUM_VERSION_COMPAT_JSON);
-  const minimum = previousLimits.globalMinVersion || minimumClientVersion;
-  const base = { minimum: versionPattern.test(minimum) ? minimum : minimumClientVersion,
-    blocked: Array.isArray(previousLimits.blockedVersions) ? previousLimits.blockedVersions : [] };
-
   function settings() {
+    const existing = read(env.OSMIUM_UPDATE_MANIFEST_JSON);
+    const previousLimits = read(env.OSMIUM_VERSION_COMPAT_JSON);
+    const minimum = previousLimits.globalMinVersion || minimumClientVersion;
+    const base = { minimum: versionPattern.test(minimum) ? minimum : minimumClientVersion,
+      blocked: Array.isArray(previousLimits.blockedVersions) ? previousLimits.blockedVersions : [] };
     return {
       manifests: Object.fromEntries(releasePlatforms.map(platform =>
         [platform, store.getSetting("manifest:" + platform, existing[platform] ?? null)])),

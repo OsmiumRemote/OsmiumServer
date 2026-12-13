@@ -38,7 +38,7 @@ async function body(req) {
   return parsed;
 }
 
-export function createContributorAccess(relay, env, origin, { sendCommunityVerification, verifyCaptcha, alternateOrigins = [] }) {
+export function createContributorAccess(relay, env, origin, { sendCommunityVerification, verifyCaptcha, alternateOrigins = [], state = {} }) {
   const { db } = relay;
   const origins = new Map([origin, ...alternateOrigins].map(url => [url.origin, url]));
   const getPolicy = () => env.RUNTIME_SETTINGS?.policy ?? readServicePolicy(env);
@@ -50,10 +50,10 @@ export function createContributorAccess(relay, env, origin, { sendCommunityVerif
   const canRegister = policy => Boolean(policy.registration &&
     captchaReady() && (!policy.verifyEmail || canSend(policy)));
   const canResetPassword = policy => Boolean(captchaReady() && canSend(policy));
-  const rate = new Map();
-  const creatingNodes = new Set();
-  const resettingPasswords = new Set();
-  let resetMailPending = 0;
+  const rate = state.rate ??= new Map();
+  const creatingNodes = state.creatingNodes ??= new Set();
+  const resettingPasswords = state.resettingPasswords ??= new Set();
+  state.resetMailPending ??= 0;
   function allow(key, limit, duration) {
     const now = Date.now();
     let window = rate.get(key);
@@ -63,7 +63,7 @@ export function createContributorAccess(relay, env, origin, { sendCommunityVerif
     }
     return ++window.count <= limit;
   }
-  const cleanup = setInterval(() => {
+  state.cleanup ??= setInterval(() => {
     const now = Date.now();
     for (const [key, window] of rate) if (window.end <= now) rate.delete(key);
     db.prepare("DELETE FROM contributor_sessions WHERE expires<=?").run(now);
@@ -187,13 +187,13 @@ export function createContributorAccess(relay, env, origin, { sendCommunityVerif
       if (!allow(`reset-send-ip:${ip}`, 8, 600_000)) return fail(429);
       const verification = await verifyAuthCaptcha(data.captcha);
       if (verification !== 200) return fail(verification);
-      if (resetMailPending >= resetMailLimit) return fail(503);
+      if (state.resetMailPending >= resetMailLimit) return fail(503);
       if (!allow(`reset-send-email:${digest(email)}`, 1, 60_000)) return fail(429);
-      resetMailPending++;
+      state.resetMailPending++;
       setImmediate(() => {
         void deliverPasswordResetCode(email).catch(() => {
           console.warn("[contributor] Password reset code delivery failed");
-        }).finally(() => { resetMailPending--; });
+        }).finally(() => { state.resetMailPending--; });
       });
       return send(202, { ok: true });
     }
@@ -375,6 +375,6 @@ export function createContributorAccess(relay, env, origin, { sendCommunityVerif
     }),
     allowRead: ip => allow(`get:${ip}`, 180, 60_000),
     allowDownload: ip => allow(`download:${ip}`, 20, 60_000),
-    close: () => clearInterval(cleanup)
+    close: () => clearInterval(state.cleanup)
   };
 }
