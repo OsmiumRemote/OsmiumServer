@@ -9,7 +9,8 @@ const BUTTON_FIELDS = new Set([
 ]);
 const BUILT_IN_IDS = new Set(["default", "vrchat"]);
 const ID_PATTERN = /^[a-zA-Z0-9_-]{1,96}$/;
-const CONTROL_CHARACTERS = /[\x00-\x1f\x7f]/;
+const CONTROL_CHARACTERS = /[\p{Cc}\p{Cs}\p{Bidi_Control}\p{Zl}\p{Zp}]/u;
+const VISIBLE_TEXT = /[^\s\p{Default_Ignorable_Code_Point}]/u;
 
 export function validTouchLayoutId(value) {
   return typeof value === "string" && ID_PATTERN.test(value) && !BUILT_IN_IDS.has(value);
@@ -34,7 +35,8 @@ function isKeyList(value, maxLength) {
 
 function isValidButton(button) {
   return hasOnlyFields(button, BUTTON_FIELDS) && typeof button.id === "string" && ID_PATTERN.test(button.id)
-    && isText(button.label, 32) && Number.isInteger(button.action) && isInRange(button.action, 0, 3)
+    && isText(button.label, 32) && VISIBLE_TEXT.test(button.label)
+    && Number.isInteger(button.action) && isInRange(button.action, 0, 3)
     && isText(button.keyLabel, 24) && isKeyList(button.comboLabels, 6) && isKeyList(button.stickLabels, 4)
     && Number.isInteger(button.mouseButton) && isInRange(button.mouseButton, 0, 5)
     && ["sprintShift", "stickAsWheel", "toggle", "aimDrag"].every(key => !Object.hasOwn(button, key) || typeof button[key] === "boolean")

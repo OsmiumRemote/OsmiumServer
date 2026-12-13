@@ -469,6 +469,7 @@ var ERR = Object.freeze({
   REVERSE_SESSION: 4028,
   LAYOUT_SHARE_DAILY_LIMIT: 4029,
   LAYOUT_MARKET_DAILY_LIMIT: 4030,
+  LAYOUT_BUTTON_TEXT_REJECTED: 4031,
   INTERNAL_ERROR: 5001,
   SERVER_MISCONFIGURED: 5002,
   GEETEST_NOT_CONFIGURED: 5003,
@@ -2783,6 +2784,11 @@ var OsmiumSignalingHub = class extends DurableObject {
         if (encoded.error === "size") return errJson(413, ERR.PAYLOAD_TOO_LARGE);
         const removed = new Set(removes);
         if (encoded.error || upserts.some(preset => removed.has(preset.id))) return errJson(400, ERR.INVALID_INPUT);
+        if (upserts.length) {
+          const exchange = this.env.LAYOUT_EXCHANGE;
+          if (!exchange) return errJson(503, ERR.INTERNAL_ERROR);
+          if (upserts.some(exchange.rejectedButtons)) return errJson(422, ERR.LAYOUT_BUTTON_TEXT_REJECTED);
+        }
         if (!this._hasActiveLtokenSession(auth.userId, auth.deviceId, Date.now(), auth.scope)) {
           return errJson(401, ERR.ACCOUNT_AUTH_REQUIRED);
         }

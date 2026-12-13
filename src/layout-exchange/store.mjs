@@ -99,7 +99,7 @@ export function readLayoutSubmission(input, bytes, validateEmail) {
 
 export function openLayoutExchange(db, accountStorage, secret, mail, runtime = {}) {
   const key = Buffer.from(hkdfSync("sha256", secret, "Osmium Layout Exchange", "contents-v1", 32));
-  const flagged = openLayoutModeration();
+  const { rejectedButtons, rejectedSubmission } = openLayoutModeration();
   let timer;
   if (!runtime.ready) initialize();
   function initialize() {
@@ -232,6 +232,7 @@ export function openLayoutExchange(db, accountStorage, secret, mail, runtime = {
       requireInput(previous.digest === input.digest, 409, "CONCURRENT_OPERATION");
       return { result: result(previous.listing, previous.result_status) };
     }
+    if (input.kind === "share") requireInput(!rejectedButtons(input.layout), 422, "LAYOUT_BUTTON_TEXT_REJECTED");
     if (input.listingId) {
       const target = listingMeta.get(input.listingId);
       requireInput(target?.author === auth.userId, 404, "NOT_FOUND");
@@ -283,7 +284,7 @@ export function openLayoutExchange(db, accountStorage, secret, mail, runtime = {
   function publish(input, uid, now) {
     const icon = input.icon === null ? null : readLayoutIcon(input.icon);
     requireInput(input.icon === null || icon !== null);
-    const status = flagged(input) ? "rejected" : "published";
+    const status = rejectedSubmission(input) ? "rejected" : "published";
     const { layout, game, description } = input;
     const content = { layout, game, description };
     if (input.listingId) {
@@ -474,6 +475,7 @@ export function openLayoutExchange(db, accountStorage, secret, mail, runtime = {
       const row = getListing.get(id);
       requireInput(row?.status === "published", 404, "NOT_FOUND");
       const { layout } = open("listing:" + id, row.payload);
+      requireInput(!rejectedButtons(layout), 422, "LAYOUT_BUTTON_TEXT_REJECTED");
       let copy;
       for (let attempt = 0; ; attempt++) {
         const revision = accountStorage.revision(uid);
@@ -497,6 +499,7 @@ export function openLayoutExchange(db, accountStorage, secret, mail, runtime = {
     requireInput(row, 404, "NOT_FOUND");
     if (row.accepted !== null) return { id: "share-" + id };
     const layout = open("share:" + id, row.payload);
+    requireInput(!rejectedButtons(layout), 422, "LAYOUT_BUTTON_TEXT_REJECTED");
     const copy = "share-" + id;
     return accountStorage.importLayout(uid, { ...layout, id: copy }, () => {
       db.prepare("UPDATE layout_exchange_shares SET accepted=?,payload=NULL,next_mail=0 WHERE id=?").run(now, id);
@@ -574,7 +577,7 @@ export function openLayoutExchange(db, accountStorage, secret, mail, runtime = {
     timer = setInterval(maintain, 3000).unref();
   }
 
-  return { checkSubmission, allowSubmission, submit, page, marketPage, games, detail, publisher, setEngagement,
+  return { rejectedButtons, checkSubmission, allowSubmission, submit, page, marketPage, games, detail, publisher, setEngagement,
     deleteListing, importLayout, markUsed, review, start, maintain,
     async close() {
       clearInterval(timer);

@@ -14,29 +14,41 @@ export function openLayoutModeration() {
     han.get(first).add(word);
   }
   const latin = new Map();
+  const wholeWords = new Set();
   for (const line of file("en.txt").split(/\r?\n/)) {
     const word = normalize(line).trim().split(/[^\p{L}\p{N}]+/u).filter(Boolean);
     if (!word.length || word.join("").length < 3) continue;
     const head = word[0];
+    wholeWords.add(word.join(""));
     if (!latin.has(head)) latin.set(head, []);
     latin.get(head).push(word);
   }
   if (!han.size || !latin.size) throw new Error("Missing layout moderation dictionaries");
 
   function matches(text) {
+    if (!text) return false;
     const value = normalize(text);
     const joined = compact(value);
+    if (wholeWords.has(joined)) return true;
     for (let i = 0; i < joined.length;) {
       const point = joined.codePointAt(i);
       const candidates = han.get(point);
       if (candidates) for (const word of candidates) if (joined.startsWith(word, i)) return true;
       i += point > 0xffff ? 2 : 1;
     }
-    const tokens = value.split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+    const tokens = value.split(/[^\p{Script=Latin}\p{N}]+/u).filter(Boolean);
     return tokens.some((token, i) => latin.get(token)?.some(word =>
       word.every((part, j) => part === tokens[i + j])));
   }
 
-  return ({ layout, game, description }) => matches(layout.name) || matches(game) || matches(description) ||
-    layout.buttons.some(button => [button.label, button.keyLabel, ...button.comboLabels, ...button.stickLabels].some(matches));
+  function rejectedButtons(layout) {
+    return layout.buttons.some(button => matches(button.label) || matches(button.keyLabel) ||
+      button.comboLabels.some(matches) || button.stickLabels.some(matches));
+  }
+
+  function rejectedSubmission({ layout, game, description }) {
+    return matches(layout.name) || matches(game) || matches(description) || rejectedButtons(layout);
+  }
+
+  return { rejectedButtons, rejectedSubmission };
 }
