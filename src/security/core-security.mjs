@@ -2,6 +2,7 @@ import { verificationState } from "../hot/shared.mjs";
 import { readServicePolicy } from "../service-policy.mjs";
 import { REGISTRATION_LIMIT_MESSAGE } from "../registration-quota.mjs";
 import { passwordMatchesAccount } from "./password-policy.mjs";
+import { openLayoutModeration } from "../layout-exchange/moderation.mjs";
 
 export function createCoreSecurity(dependencies) {
   const {
@@ -1946,7 +1947,8 @@ ${isAndroidHint ? `<script nonce="${nonce}">
     return password;
   }
 
-  function validateRegistrationPassword(password, email, username) {
+  function validateRegistration(password, email, username) {
+    if (openLayoutModeration().rejectedUsername(username)) throw new AppError(400, ERR.INVALID_USERNAME);
     if (passwordMatchesAccount(password, email, username)) {
       throw new AppError(400, ERR.PASSWORD_MATCHES_ACCOUNT);
     }
@@ -2003,7 +2005,7 @@ ${isAndroidHint ? `<script nonce="${nonce}">
     const email = validateEmail(input.email);
     const password = validatePassword(input.password);
     const username = sanitizeUsername(requireOptionalString(input.username)) || generateDefaultUsername();
-    validateRegistrationPassword(password, email, username);
+    validateRegistration(password, email, username);
     const id = crypto.randomUUID();
     const now = Date.now();
     const emailHmac = await hmacHex(keys.emailHmacKey, email);
@@ -3568,7 +3570,7 @@ ${isAndroidHint ? `<script nonce="${nonce}">
     },
 
     async _completeRegistration(cfg, keys, { email, password, username, regDeviceId, rawRegDevName, rawRegOsVer, regScope, regRawDevSecret, clientIp }) {
-        validateRegistrationPassword(password, email, username);
+        validateRegistration(password, email, username);
         const now = Date.now();
         const emailHmac = await hmacHex(keys.emailHmacKey, email);
         const userId = crypto.randomUUID();
@@ -5910,7 +5912,7 @@ ${isAndroidHint ? `<script nonce="${nonce}">
               }
               const emailEncVal = hasEmailBool ? await encryptField(keys.dataAesKey, oauthProfile.email, newUserId) : "";
               let cleanUsername = sanitizeUsername(oauthProfile.username);
-              if (!cleanUsername) cleanUsername = generateDefaultUsername();
+              if (openLayoutModeration().rejectedUsername(cleanUsername)) cleanUsername = generateDefaultUsername();
               const usernameEncVal = await encryptField(keys.dataAesKey, cleanUsername, newUserId);
               const hasEmailInt = hasEmailBool ? 1 : 0;
               tracker.recordBatch(
@@ -6396,7 +6398,7 @@ ${isAndroidHint ? `<script nonce="${nonce}">
         const regRawDevSecret = regScope === "web" ? "" : requireOptionalDeviceSecret(parsed.device_secret);
         let username = sanitizeUsername(requireOptionalString(parsed.username));
         if (!username) username = generateDefaultUsername();
-        validateRegistrationPassword(password, email, username);
+        validateRegistration(password, email, username);
         const registration = { email, password, username, regDeviceId, rawRegDevName, rawRegOsVer, regScope, regRawDevSecret, clientIp };
         if (!this.policy.verifyEmail) {
           return await this._challengeOrExecute(url.origin, cfg, keys, "register_confirm", registration, clientIp, now);

@@ -1,6 +1,7 @@
 import { readServicePolicy } from "./service-policy.mjs";
 import { minimumClientVersion, releaseDownloadKinds, releaseDownloadSource, releasePlatforms, releaseUsesVersionCode, routeRelease } from "./release/versions.mjs";
 import { createCoreSecurity } from "./security/core-security.mjs";
+import { openLayoutModeration } from "./layout-exchange/moderation.mjs";
 import { REGISTRATION_LIMIT_MESSAGE } from "./registration-quota.mjs";
 import { encodeTouchLayouts, validTouchLayoutId, TOUCH_LAYOUTS_MAX_BYTES } from "./touch-layouts.mjs";
 import { LayoutExchangeError, readLayoutSubmission, readListingCursor, readListingId, submissionBodyLimit } from "./layout-exchange/store.mjs";
@@ -1122,12 +1123,12 @@ __name(parseDeviceCustomName, "parseDeviceCustomName");
 __name2(parseDeviceCustomName, "parseDeviceCustomName");
 function generateDefaultUsername() {
   const chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
-  const bytes = randomBytes(6);
-  let suffix = "";
-  for (let i = 0; i < 6; i++) {
-    suffix += chars[bytes[i] % chars.length];
+  for (let attempt = 0; attempt < 8; attempt++) {
+    let username = "Osmium-";
+    for (const byte of randomBytes(6)) username += chars[byte % chars.length];
+    if (!openLayoutModeration().rejectedUsername(username)) return username;
   }
-  return `Osmium-${suffix}`;
+  throw new AppError(503, ERR.INTERNAL_ERROR);
 }
 __name(generateDefaultUsername, "generateDefaultUsername");
 __name2(generateDefaultUsername, "generateDefaultUsername");
@@ -2973,7 +2974,9 @@ var OsmiumSignalingHub = class extends DurableObject {
             let nextUsername = profile.username;
             if (parsed.username !== void 0) {
               const cleaned = sanitizeUsername(parsed.username);
-              if (!cleaned) return errJson(400, ERR.INVALID_USERNAME);
+              if (!cleaned || (cleaned !== profile.username && openLayoutModeration().rejectedUsername(cleaned))) {
+                return errJson(400, ERR.INVALID_USERNAME);
+              }
               nextUsername = cleaned;
             }
             let nextAvatar = profile.avatar;

@@ -2,8 +2,10 @@ import { readAsset } from "../hot/shared.mjs";
 
 const normalize = value => value.normalize("NFKC").toLowerCase().replace(/\p{Default_Ignorable_Code_Point}/gu, "");
 const compact = value => value.replace(/[^\p{L}\p{N}]/gu, "");
+let moderation;
 
 export function openLayoutModeration() {
+  if (moderation) return moderation;
   const file = name => readAsset(import.meta, "./words/" + name, "utf8");
   const han = new Map();
   for (const line of file("zh.txt").split(/\r?\n/)) {
@@ -41,6 +43,21 @@ export function openLayoutModeration() {
       word.every((part, j) => part === tokens[i + j])));
   }
 
+  function rejectedUsername(name) {
+    if (typeof name !== "string" || !name || name.length > 32 || /\p{Bidi_Control}/u.test(name)) return true;
+    const value = normalize(name).normalize("NFKD").replace(/\p{M}/gu, "");
+    if (!value.trim() || matches(value)) return true;
+    const parts = value.match(/\p{Script=Latin}+/gu) ?? [];
+    for (let i = 0; i < parts.length; i++) {
+      let word = "";
+      for (let j = i; j < parts.length; j++) {
+        word += parts[j];
+        if (wholeWords.has(word)) return true;
+      }
+    }
+    return false;
+  }
+
   function rejectedButtons(layout) {
     return layout.buttons.some(button => matches(button.label) || matches(button.keyLabel) ||
       button.comboLabels.some(matches) || button.stickLabels.some(matches));
@@ -50,5 +67,6 @@ export function openLayoutModeration() {
     return matches(layout.name) || matches(game) || matches(description) || rejectedButtons(layout);
   }
 
-  return { rejectedText: matches, rejectedButtons, rejectedSubmission };
+  moderation = Object.freeze({ rejectedText: matches, rejectedUsername, rejectedButtons, rejectedSubmission });
+  return moderation;
 }
