@@ -27,7 +27,7 @@ release/ui/index.html release/ui/common.js release/ui/login.js release/ui/worksp
 release/ui/workspace.html release/ui/forms.js release/ui/publishing.js release/ui/storage.js
 `);
 const fixed = names(`
-../package.json ../package-lock.json server.mjs host.mjs cf-compat.mjs db-sqlite.mjs hybrid-state-store.mjs sqlite-schema.mjs
+../package.json ../package-lock.json server.mjs host.mjs cf-compat.mjs db-sqlite.mjs hybrid-state-store.mjs sqlite-schema.mjs image-review.mjs review-supervisor.mjs
 hot/shared.mjs hot/bundle.mjs hot/runtime.mjs hot/loader.mjs hot/preflight.mjs hot/config.mjs
 runtime-settings.mjs service-policy.mjs smtp-upstreams.mjs registration-quota.mjs security/proxy-trust.mjs
 account-storage.mjs account-storage-backup.mjs storage-link.mjs storage-protocol.mjs storage-channel.mjs storage-records.mjs

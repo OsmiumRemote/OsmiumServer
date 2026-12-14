@@ -6,7 +6,7 @@ import { passwordMatchesAccount } from "./password-policy.mjs";
 export function createCoreSecurity(dependencies) {
   const {
     API_SECURITY_HEADERS,
-    APP_LOGO_URL,
+    OSMIUM_LOGO_PNG_B64,
     AppError,
     D1UsageTracker,
     DO_CACHE_TTL_MS,
@@ -1517,6 +1517,7 @@ ${isAndroidHint ? `<script nonce="${nonce}">
     const safeDesc = escapeHtmlAttr(description);
     const safeEmail = escapeHtmlAttr(email);
     const safeOtp = escapeHtmlAttr(otp);
+    const logoCid = `logo-${crypto.randomUUID()}@osmiumremote.org`;
     const year = (  new Date()).getUTCFullYear();
     const html = `<!doctype html>
 <html lang="zh-CN">
@@ -1535,7 +1536,7 @@ ${isAndroidHint ? `<script nonce="${nonce}">
         <tr>
           <td style="padding:40px 28px 36px 28px;text-align:center;font-family:'Google Sans',Roboto,'PingFang SC','Microsoft YaHei','Helvetica Neue',Arial,sans-serif;">
             <div style="margin:0 0 18px 0;text-align:center;">
-              <img src="${APP_LOGO_URL}" alt="${safeApp}" width="52" height="52" style="display:block;margin:0 auto 8px auto;width:52px;height:52px;border:0;outline:none;text-decoration:none;border-radius:10px;" />
+              <img src="cid:${logoCid}" alt="${safeApp}" width="52" height="52" style="display:block;margin:0 auto 8px auto;width:52px;height:52px;border:0;outline:none;text-decoration:none;border-radius:10px;" />
               <div style="font-size:15px;line-height:20px;font-weight:600;color:#202124;letter-spacing:0.2px;">${safeApp}</div>
             </div>
             <h1 style="margin:0 0 14px 0;font-size:22px;line-height:30px;font-weight:400;color:#202124;">${safeHeadline}</h1>
@@ -1569,7 +1570,8 @@ ${isAndroidHint ? `<script nonce="${nonce}">
     return {
       subject,
       body,
-      html
+      html,
+      logoCid
     };
   }
 
@@ -1581,6 +1583,7 @@ ${isAndroidHint ? `<script nonce="${nonce}">
     to,
     subject,
     body,
+    logoCid,
     html = ""
   }, verifyOnly = false) {
     const senderEmail = smtpConfig.from ?? smtpConfig.user;
@@ -1669,17 +1672,18 @@ ${isAndroidHint ? `<script nonce="${nonce}">
           const dateHeader = (  new Date()).toUTCString().replace("GMT", "+0000");
           const msgId = `<${crypto.randomUUID()}@${ehloDomain}>`;
           const bodyB64 = wrapBase64(toBase64Utf8(body));
-          let payloadLines;
+          const payloadLines = [
+            `From: ${encodedFrom} <${senderEmail}>`,
+            `To: <${to}>`,
+            `Subject: ${encodedSubj}`,
+            `Date: ${dateHeader}`,
+            `Message-ID: ${msgId}`,
+            "MIME-Version: 1.0"
+          ];
           if (html) {
-            const boundary = `b_${crypto.randomUUID().replace(/-/g, "")}`;
-            const htmlB64 = wrapBase64(toBase64Utf8(html));
-            payloadLines = [
-              `From: ${encodedFrom} <${senderEmail}>`,
-              `To: <${to}>`,
-              `Subject: ${encodedSubj}`,
-              `Date: ${dateHeader}`,
-              `Message-ID: ${msgId}`,
-              "MIME-Version: 1.0",
+            const boundary = `b_${crypto.randomUUID()}`;
+            const related = `r_${crypto.randomUUID()}`;
+            payloadLines.push(
               `Content-Type: multipart/alternative; boundary="${boundary}"`,
               "",
               `--${boundary}`,
@@ -1687,29 +1691,39 @@ ${isAndroidHint ? `<script nonce="${nonce}">
               "Content-Transfer-Encoding: base64",
               "",
               bodyB64,
-              `--${boundary}`,
+              `--${boundary}`
+            );
+            if (logoCid) payloadLines.push(
+              `Content-Type: multipart/related; type="text/html"; boundary="${related}"`,
+              "",
+              `--${related}`
+            );
+            payloadLines.push(
               "Content-Type: text/html; charset=UTF-8",
               "Content-Transfer-Encoding: base64",
               "",
-              htmlB64,
-              `--${boundary}--`,
-              "."
-            ];
+              wrapBase64(toBase64Utf8(html))
+            );
+            if (logoCid) payloadLines.push(
+              `--${related}`,
+              'Content-Type: image/png; name="osmium.png"',
+              "Content-Transfer-Encoding: base64",
+              `Content-ID: <${logoCid}>`,
+              'Content-Disposition: inline; filename="osmium.png"',
+              "",
+              wrapBase64(OSMIUM_LOGO_PNG_B64),
+              `--${related}--`
+            );
+            payloadLines.push(`--${boundary}--`);
           } else {
-            payloadLines = [
-              `From: ${encodedFrom} <${senderEmail}>`,
-              `To: <${to}>`,
-              `Subject: ${encodedSubj}`,
-              `Date: ${dateHeader}`,
-              `Message-ID: ${msgId}`,
-              "MIME-Version: 1.0",
+            payloadLines.push(
               "Content-Type: text/plain; charset=UTF-8",
               "Content-Transfer-Encoding: base64",
               "",
-              bodyB64,
-              "."
-            ];
+              bodyB64
+            );
           }
+          payloadLines.push(".");
           const payload = payloadLines.join("\r\n");
           stage = "delivery";
           submitted = true;
@@ -2148,6 +2162,12 @@ ${isAndroidHint ? `<script nonce="${nonce}">
     acct_touch_layouts: {
       rateMax: 120,
       rateWindowMs: 5 * 6e4,
+      requireUnlocked: true,
+      countDailyOp: false
+    },
+    acct_messages: {
+      rateMax: 240,
+      rateWindowMs: 60_000,
       requireUnlocked: true,
       countDailyOp: false
     },
@@ -3453,6 +3473,7 @@ ${isAndroidHint ? `<script nonce="${nonce}">
           has_recovery_email: hasRecoveryEmail,
           username: username || "Osmium User",
           avatar_data: avatar,
+          avatar_review: this.env.IMAGE_REVIEWS?.status(userRow.id) ?? null,
           token_scope: effectiveScope,
           stoken: rawStoken,
           stoken_expires_in: Math.floor(stokenTtlMs / 1e3),
@@ -5867,14 +5888,13 @@ ${isAndroidHint ? `<script nonce="${nonce}">
               let cleanUsername = sanitizeUsername(oauthProfile.username);
               if (!cleanUsername) cleanUsername = generateDefaultUsername();
               const usernameEncVal = await encryptField(keys.dataAesKey, cleanUsername, newUserId);
-              const avatarEncVal = fetchedAvatar ? await encryptField(keys.dataAesKey, fetchedAvatar, newUserId) : null;
               const hasEmailInt = hasEmailBool ? 1 : 0;
               tracker.recordBatch(
                 await this.env.DB.batch([
                   this.env.DB.prepare(
                     `INSERT INTO users (id, email_hmac, email_enc, username_enc, avatar_enc, password_enc, token_version, locked, locked_at, has_email, has_password, last_accessed_at, created_at, updated_at)
                                      VALUES (?, ?, ?, ?, ?, '', 1, 0, 0, ?, 0, ?, ?, ?)`
-                  ).bind(newUserId, emailHmacVal, emailEncVal, usernameEncVal, avatarEncVal, hasEmailInt, now, now, now),
+                  ).bind(newUserId, emailHmacVal, emailEncVal, usernameEncVal, null, hasEmailInt, now, now, now),
                   this.env.DB.prepare(
                     `INSERT INTO user_oauth_identities (provider, provider_uid, user_id, created_at, updated_at)
                                      VALUES (?, ?, ?, ?, ?)
@@ -5882,12 +5902,13 @@ ${isAndroidHint ? `<script nonce="${nonce}">
                   ).bind(cbProvider, providerUid, newUserId, now, now)
                 ])
               );
+              if (fetchedAvatar) this.env.IMAGE_REVIEWS?.enqueue(newUserId, "avatar", fetchedAvatar, now);
               userRow = {
                 id: newUserId,
                 email_hmac: emailHmacVal,
                 email_enc: emailEncVal,
                 username_enc: usernameEncVal,
-                avatar_enc: avatarEncVal,
+                avatar_enc: null,
                 token_version: 1,
                 locked: 0,
                 locked_at: 0,
@@ -6948,6 +6969,7 @@ ${isAndroidHint ? `<script nonce="${nonce}">
             has_recovery_email: profile.hasRecoveryEmail,
             username: profile.username,
             avatar_data: profile.avatar,
+            avatar_review: this.env.IMAGE_REVIEWS?.status(profile.id) ?? null,
             token_scope: rowScope,
             ltoken: ltokenInfo.ltoken,
             expires_in: ltokenInfo.expiresInSec,

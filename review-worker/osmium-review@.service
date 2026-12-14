@@ -1,0 +1,47 @@
+[Unit]
+Description=Osmium image review %i
+RequiresMountsFor=/osmium/review-worker
+BindsTo=osmium-review@%i.socket
+After=osmium-review@%i.socket
+RefuseManualStart=yes
+StartLimitIntervalSec=60
+StartLimitBurst=24
+
+[Service]
+Type=simple
+WorkingDirectory=/osmium/review-worker
+DynamicUser=yes
+User=osmium-review-%i
+Group=www
+RuntimeDirectory=osmium-review-%i
+RuntimeDirectoryMode=0750
+ExecStart=/osmium/review-worker/venv/bin/python -IBu /osmium/review-worker/worker.py --root /osmium/review-worker --slot %i --slots 2 --threads 4 --socket /run/osmium-review-%i/review.sock
+Restart=no
+KillMode=control-group
+TimeoutStopSec=6
+UMask=0077
+Nice=10
+CPUWeight=20
+CPUQuota=400%
+MemoryHigh=4G
+MemoryMax=6G
+TasksMax=128
+NoNewPrivileges=true
+CapabilityBoundingSet=
+PrivateNetwork=true
+PrivateDevices=true
+PrivateTmp=true
+ProtectKernelTunables=true
+ProtectControlGroups=true
+ProtectKernelModules=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectProc=invisible
+RestrictSUIDSGID=true
+RestrictNamespaces=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+LockPersonality=true
+LimitCORE=0
+InaccessiblePaths=-/www
+TemporaryFileSystem=/osmium:ro
+BindReadOnlyPaths=/osmium/review-worker

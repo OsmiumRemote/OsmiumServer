@@ -11,6 +11,7 @@ const present = value => typeof value === "string" && uuid.test(value);
 const dayOf = now => Math.floor((now + 8 * 3_600_000) / dayMs);
 const hasUnsafeText = value => /[\p{Cc}\p{Bidi_Control}]/u.test(value);
 const mailTries = 4;
+const sharePrefix = Buffer.from("OSMshare2");
 const pageSize = 20;
 
 const normalize = value => value.normalize("NFKC").trim().replace(/\s+/gu, " ").toLowerCase();
@@ -97,9 +98,9 @@ export function readLayoutSubmission(input, bytes, validateEmail) {
   return { kind, requestId, layout, digest, game, description, icon: input.icon ?? null, listingId, revision };
 }
 
-export function openLayoutExchange(db, accountStorage, secret, mail, runtime = {}) {
+export function openLayoutExchange(db, accountStorage, secret, mail, runtime = {}, reviews = null) {
   const key = Buffer.from(hkdfSync("sha256", secret, "Osmium Layout Exchange", "contents-v1", 32));
-  const { rejectedButtons, rejectedSubmission } = openLayoutModeration();
+  const { rejectedText, rejectedButtons, rejectedSubmission } = openLayoutModeration();
   let timer;
   if (!runtime.ready) initialize();
   function initialize() {
@@ -163,6 +164,20 @@ export function openLayoutExchange(db, accountStorage, secret, mail, runtime = {
     `);
 
     sqliteTransaction(db, () => {
+      if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='account_notices'").get()) {
+        db.exec(`CREATE TABLE account_notices (
+          seq INTEGER PRIMARY KEY AUTOINCREMENT, recipient TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+          kind TEXT NOT NULL, ref TEXT NOT NULL, created INTEGER NOT NULL, expires INTEGER NOT NULL, UNIQUE(kind,ref)
+        );
+        CREATE INDEX account_notices_recipient ON account_notices(recipient,seq DESC);
+        CREATE INDEX account_notices_expiry ON account_notices(expires);
+        CREATE TRIGGER account_notices_share_removed AFTER DELETE ON layout_exchange_shares BEGIN
+          DELETE FROM account_notices WHERE kind='layout_share' AND ref=old.id;
+        END;`);
+        db.prepare(`INSERT INTO account_notices(seq,recipient,kind,ref,created,expires)
+          SELECT seq,recipient,'layout_share',id,created,expires FROM layout_exchange_shares
+          WHERE substr(payload,1,?)=?`).run(sharePrefix.length, sharePrefix);
+      }
       if (!db.prepare("PRAGMA table_info(layout_exchange_submissions)").all().some(column => column.name === "result_status")) {
         db.exec("ALTER TABLE layout_exchange_submissions ADD COLUMN result_status TEXT");
       }
@@ -211,6 +226,15 @@ export function openLayoutExchange(db, accountStorage, secret, mail, runtime = {
   const listingMeta = db.prepare("SELECT id,author,status,fingerprint,revision,uses FROM layout_exchange_listings WHERE id=?");
   const dropListing = db.prepare("DELETE FROM layout_exchange_listings WHERE id=? AND author=?");
   const getShare = db.prepare("SELECT * FROM layout_exchange_shares WHERE id=? AND recipient=? AND expires>?");
+  const shareSender = db.prepare("SELECT username_enc,CASE WHEN has_email=1 THEN email_enc END AS email_enc FROM users WHERE id=? AND locked=0");
+  const noticeList = db.prepare(`SELECT n.seq,n.kind,n.created,s.id,s.payload,s.accepted FROM account_notices n
+    LEFT JOIN layout_exchange_shares s ON n.kind='layout_share' AND s.id=n.ref AND s.recipient=n.recipient
+    WHERE n.recipient=? AND n.seq<? AND n.expires>? ORDER BY n.seq DESC LIMIT ?`);
+  const noticeDetail = db.prepare(`SELECT n.seq,n.kind,n.created,n.expires,s.id,s.sender,s.payload,s.accepted,u.avatar_enc
+    FROM account_notices n LEFT JOIN layout_exchange_shares s
+    ON n.kind='layout_share' AND s.id=n.ref AND s.recipient=n.recipient
+    LEFT JOIN users u ON u.id=s.sender
+    WHERE n.recipient=? AND n.seq=? AND n.expires>?`);
   const activeUser = db.prepare("SELECT 1 FROM users WHERE id=? AND locked=0");
   const publicPublisher = db.prepare("SELECT id,username_enc,avatar_enc FROM users WHERE id=? AND locked=0");
   const findCopy = db.prepare("SELECT listing FROM layout_exchange_copies WHERE uid=? AND copy=?");
@@ -236,7 +260,7 @@ export function openLayoutExchange(db, accountStorage, secret, mail, runtime = {
     if (input.listingId) {
       const target = listingMeta.get(input.listingId);
       requireInput(target?.author === auth.userId, 404, "NOT_FOUND");
-      requireInput(target.revision === input.revision, 409, "CONCURRENT_OPERATION");
+      requireInput(target.revision === input.revision && iconState(target) !== "pending", 409, "CONCURRENT_OPERATION");
     }
     requireInput(count.get(auth.userId, input.kind, dayOf(now)).n < limits[input.kind], 429,
       input.kind === "share" ? "LAYOUT_SHARE_DAILY_LIMIT" : "LAYOUT_MARKET_DAILY_LIMIT");
@@ -259,6 +283,35 @@ export function openLayoutExchange(db, accountStorage, secret, mail, runtime = {
     return { id, status: status ?? listing.status };
   }
 
+  function sealShare(id, uid, content) {
+    return Buffer.concat([sharePrefix, seal("share2:" + uid + ":" + id, content)]);
+  }
+
+  function readShare(row, uid) {
+    const raw = Buffer.from(row.payload);
+    if (!raw.subarray(0, sharePrefix.length).equals(sharePrefix)) {
+      return { layout: open("share:" + row.id, raw) };
+    }
+    return open("share2:" + uid + ":" + row.id, raw.subarray(sharePrefix.length));
+  }
+
+  function notifications(uid, before, now, limit) {
+    return noticeList.all(uid, before, now, limit).map(row => {
+      if (row.kind === "avatar_rejected" || row.kind === "layout_icon_rejected") return { id: -row.seq, kind: row.kind, publishedAt: row.created };
+      const { notice } = readShare(row, uid);
+      return { id: -row.seq, publishedAt: row.created, layoutName: notice.name, accepted: row.accepted !== null };
+    });
+  }
+
+  function notification(uid, seq, now) {
+    const row = noticeDetail.get(uid, seq, now);
+    if (row?.kind === "avatar_rejected" || row?.kind === "layout_icon_rejected") return { kind: row.kind, publishedAt: row.created };
+    if (!row?.payload) return null;
+    const { notice } = readShare(row, uid);
+    if (!notice || notice.sender !== row.sender) return null;
+    return { ...notice, avatar: row.avatar_enc, publishedAt: row.created, accepted: row.accepted !== null, expiresAt: row.expires };
+  }
+
   function share(input, uid, hash, now) {
     const receiver = db.prepare("SELECT id FROM users WHERE email_hmac=? AND has_email=1 AND locked=0").get(hash);
     if (!receiver || receiver.id === uid) return;
@@ -268,8 +321,14 @@ export function openLayoutExchange(db, accountStorage, secret, mail, runtime = {
     const listing = original?.status === "published" &&
       original.fingerprint === fingerprint(input.layout) ? original.id : null;
     const id = randomUUID();
+    const profile = shareSender.get(uid);
+    const notice = { sender: uid, username: profile.username_enc, email: profile.email_enc, name: input.layout.name };
+    const payload = sealShare(id, receiver.id, { layout: input.layout, notice });
     db.prepare(`INSERT INTO layout_exchange_shares (id,sender,recipient,address_hash,payload,created,expires,next_mail,listing)
-      VALUES(?,?,?,?,?,?,?,?,?)`).run(id, uid, receiver.id, hash, seal("share:" + id, input.layout), now, now + 30 * dayMs, now, listing);
+      VALUES(?,?,?,?,?,?,?,?,?)`).run(id, uid, receiver.id, hash, payload, now, now + 30 * dayMs, now, listing);
+    db.prepare(`INSERT INTO account_notices(recipient,kind,ref,created,expires)
+      VALUES(?,'layout_share',?,?,?)`).run(receiver.id, id, now, now + 30 * dayMs);
+    return receiver.id;
   }
 
   function indexListing(seq, { layout, game, description }) {
@@ -281,47 +340,85 @@ export function openLayoutExchange(db, accountStorage, secret, mail, runtime = {
       .run(seq, normalize([layout.name, game, description].join(" ")));
   }
 
+  function iconState(row) {
+    return reviews?.status(row.author, "layout_icon", row.id)?.state;
+  }
+
+  function visibleStatus(row, view) {
+    if (view !== "mine" && view !== "review") return row.status;
+    const image = iconState(row);
+    if (image === "pending" || image === "unavailable") return image;
+    if (image === "rejected" && view === "mine" && row.status === "published") return "icon_rejected";
+    return row.status;
+  }
+
+  function replaceListing(id, author, revision, content, icon) {
+    const row = getListing.get(id);
+    const updated = db.prepare(`UPDATE layout_exchange_listings
+      SET payload=?,icon=?,status='published',revision=revision+1,reviewed=0,fingerprint=?
+      WHERE id=? AND author=? AND revision=?`).run(seal("listing:" + id, content),
+      icon && seal("icon:" + id, icon), fingerprint(content.layout), id, author, revision);
+    requireInput(updated.changes, 409, "CONCURRENT_OPERATION");
+    db.prepare("DELETE FROM layout_exchange_catalog WHERE seq=?").run(row.seq);
+    indexListing(row.seq, content);
+  }
+
+  function completeIcon(job, state, output) {
+    const listing = listingMeta.get(job.subject);
+    if (!listing || listing.author !== job.owner) return;
+    if (state === "approved") {
+      const { content, revision } = job.context;
+      const prefix = "data:image/png;base64,";
+      const icon = output?.startsWith(prefix) && readLayoutIcon(output.slice(prefix.length));
+      requireInput(icon && activeUser.get(job.owner) && !rejectedSubmission(content));
+      replaceListing(listing.id, job.owner, revision, content, icon);
+    }
+    db.prepare(`UPDATE layout_exchange_submissions SET result_status=?
+      WHERE uid=? AND listing=? AND result_status='pending'`)
+      .run(state === "approved" ? "published" : state, job.owner, listing.id);
+  }
+
   function publish(input, uid, now) {
     const icon = input.icon === null ? null : readLayoutIcon(input.icon);
     requireInput(input.icon === null || icon !== null);
-    const status = rejectedSubmission(input) ? "rejected" : "published";
     const { layout, game, description } = input;
     const content = { layout, game, description };
-    if (input.listingId) {
-      const id = input.listingId;
-      if (status === "rejected") return { id, status };
-      const { seq } = getListing.get(id);
-      const updated = db.prepare(`UPDATE layout_exchange_listings
-        SET payload=?,icon=?,status=?,revision=revision+1,reviewed=0,fingerprint=?
-        WHERE id=? AND author=? AND revision=?`).run(seal("listing:" + id, content),
-        icon && seal("icon:" + id, icon), status, fingerprint(layout), id, uid, input.revision);
-      requireInput(updated.changes, 409, "CONCURRENT_OPERATION");
-      db.prepare("DELETE FROM layout_exchange_catalog WHERE seq=?").run(seq);
-      indexListing(seq, content);
-      return { id, status };
+    const status = rejectedSubmission(input) ? "rejected" : icon ? "pending" : "published";
+    const id = input.listingId ?? randomUUID();
+    if (!input.listingId) {
+      const inserted = db.prepare(`INSERT INTO layout_exchange_listings(id,author,payload,status,created,fingerprint)
+        VALUES(?,?,?,?,?,?)`).run(id, uid, seal("listing:" + id, content),
+        status === "published" ? "published" : "rejected", now, fingerprint(layout));
+      if (status === "published") indexListing(inserted.lastInsertRowid, content);
+    } else if (status === "published") {
+      reviews?.remove(uid, "layout_icon", id);
+      replaceListing(id, uid, input.revision, content, null);
     }
-    const id = randomUUID();
-    const inserted = db.prepare(`INSERT INTO layout_exchange_listings(id,author,payload,icon,status,created,fingerprint)
-      VALUES(?,?,?,?,?,?,?)`).run(id, uid, seal("listing:" + id, content), icon && seal("icon:" + id, icon),
-        status, now, fingerprint(layout));
-    if (status === "published") indexListing(inserted.lastInsertRowid, content);
+    if (status === "pending") {
+      requireInput(reviews?.enqueue(uid, "layout_icon", "data:image/png;base64," + icon, now, id,
+        { content, revision: input.revision ?? 0 }), 503, "SERVICE_QUOTA_EXCEEDED");
+    }
     return { id, status };
   }
 
-  function submit(auth, input, emailHash, now) {
-    return sqliteTransaction(db, () => {
+  function submit(auth, input, emailHash, now, notify) {
+    let recipient;
+    const response = sqliteTransaction(db, () => {
       const check = checkSubmission(auth, input, now);
       if (check.result) return check.result;
       requireInput(activeUser.get(auth.userId) && check.allowed, 403, "CAPTCHA_FAILED");
       const publication = input.kind === "market" ? publish(input, auth.userId, now) : null;
-      if (input.kind === "share") share(input, auth.userId, emailHash, now);
-      const rejectedUpdate = input.listingId && publication.status === "rejected";
+      if (input.kind === "share") recipient = share(input, auth.userId, emailHash, now);
+      const resultStatus = publication?.status === "pending" || input.listingId && publication?.status === "rejected"
+        ? publication.status : null;
       db.prepare("INSERT INTO layout_exchange_submissions(uid,id,digest,kind,day,listing,result_status) VALUES(?,?,?,?,?,?,?)")
         .run(auth.userId, input.requestId, input.digest, input.kind, dayOf(now), publication?.id ?? null,
-          rejectedUpdate ? "rejected" : null);
+          resultStatus);
       dropGrant.run(auth.userId, auth.deviceId, auth.scope, input.requestId);
       return publication ?? {};
     });
+    if (recipient) notify?.(recipient);
+    return response;
   }
 
   function describeEngagement(id, uid) {
@@ -333,9 +430,9 @@ export function openLayoutExchange(db, accountStorage, secret, mail, runtime = {
     return publicPublisher.get(id);
   }
 
-  function describeListing(row, uid, detailed = false) {
+  function describeListing(row, uid, detailed = false, view = "market") {
     const { layout, game, description } = open("listing:" + row.id, row.payload);
-    const item = { id: row.id, name: layout.name, game, description, createdAt: row.created, status: row.status,
+    const item = { id: row.id, name: layout.name, game, description, createdAt: row.created, status: visibleStatus(row, view),
       uses: row.uses, shares: row.shares, ...(uid && { author: row.author, ...describeEngagement(row.id, uid) }) };
     return detailed ? { ...item, layout, icon: row.icon ? open("icon:" + row.id, row.icon) : null,
       revision: row.revision } : item;
@@ -348,7 +445,7 @@ export function openLayoutExchange(db, accountStorage, secret, mail, runtime = {
       rows = db.prepare(`SELECT seq,id,payload,created FROM layout_exchange_shares
         WHERE recipient=? AND accepted IS NULL AND expires>? AND seq<? ORDER BY seq DESC LIMIT ?`)
         .all(uid, now, before, limit + 1);
-      describe = row => ({ id: row.id, name: open("share:" + row.id, row.payload).name, createdAt: row.created });
+      describe = row => ({ id: row.id, name: readShare(row, uid).layout.name, createdAt: row.created });
     } else {
       const selection = "SELECT seq,id,author,payload,status,created,uses,shares FROM layout_exchange_listings WHERE seq<?";
       const predicates = {
@@ -359,7 +456,7 @@ export function openLayoutExchange(db, accountStorage, secret, mail, runtime = {
       requireInput(Object.hasOwn(predicates, view));
       const [predicate, ...params] = predicates[view];
       rows = db.prepare(selection + predicate + " ORDER BY seq DESC LIMIT ?").all(before, ...params, limit + 1);
-      describe = row => describeListing(row, uid);
+      describe = row => describeListing(row, uid, false, view);
     }
     const selected = rows.slice(0, limit);
     return { items: selected.map(describe), next: rows.length > limit ? String(selected.at(-1).seq) : null };
@@ -421,13 +518,13 @@ export function openLayoutExchange(db, accountStorage, secret, mail, runtime = {
     if (view === "inbox") {
       const row = getShare.get(id, uid, now);
       requireInput(row?.payload && row.accepted === null, 404, "NOT_FOUND");
-      const layout = open("share:" + id, row.payload);
+      const { layout } = readShare(row, uid);
       return { id, name: layout.name, layout, createdAt: row.created };
     }
     const row = getListing.get(id);
     requireInput(row && (view === "review" || (view === "market" && row.status === "published") ||
       (view === "mine" && row.author === uid)), 404, "NOT_FOUND");
-    return describeListing(row, uid, true);
+    return describeListing(row, uid, true, view);
   }
 
   function setEngagement(uid, id, action, enabled) {
@@ -444,8 +541,11 @@ export function openLayoutExchange(db, accountStorage, secret, mail, runtime = {
 
   function deleteListing(uid, id) {
     requireInput(activeUser.get(uid), 403, "FORBIDDEN");
-    requireInput(dropListing.run(id, uid).changes, 404, "NOT_FOUND");
-    return { id };
+    return sqliteTransaction(db, () => {
+      requireInput(dropListing.run(id, uid).changes, 404, "NOT_FOUND");
+      reviews?.remove(uid, "layout_icon", id);
+      return { id };
+    });
   }
 
   async function marketCopy(uid, id, row, layout, revision) {
@@ -498,11 +598,13 @@ export function openLayoutExchange(db, accountStorage, secret, mail, runtime = {
     const row = getShare.get(id, uid, now);
     requireInput(row, 404, "NOT_FOUND");
     if (row.accepted !== null) return { id: "share-" + id };
-    const layout = open("share:" + id, row.payload);
+    const { layout, notice } = readShare(row, uid);
     requireInput(!rejectedButtons(layout), 422, "LAYOUT_BUTTON_TEXT_REJECTED");
     const copy = "share-" + id;
     return accountStorage.importLayout(uid, { ...layout, id: copy }, () => {
-      db.prepare("UPDATE layout_exchange_shares SET accepted=?,payload=NULL,next_mail=0 WHERE id=?").run(now, id);
+      const receipt = notice ? sealShare(id, uid, { notice }) : null;
+      db.prepare("UPDATE layout_exchange_shares SET accepted=?,payload=?,next_mail=0 WHERE id=? AND recipient=?")
+        .run(now, receipt, id, uid);
       if (row.listing) {
         putCopy.run(uid, copy, row.listing);
         if (addEngagement.run(row.listing, uid, "share").changes) addShare.run(row.listing);
@@ -524,6 +626,10 @@ export function openLayoutExchange(db, accountStorage, secret, mail, runtime = {
   function review(id, revision, status) {
     requireInput(["published", "rejected"].includes(status) && Number.isSafeInteger(revision) && revision >= 0);
     const row = getListing.get(id);
+    requireInput(row, 404, "NOT_FOUND");
+    const image = iconState(row);
+    requireInput(image !== "pending" && (status !== "published" || row.status === "published" ||
+      !image || image === "approved"), 409, "CONCURRENT_OPERATION");
     const update = db.prepare("UPDATE layout_exchange_listings SET status=?,revision=revision+1,reviewed=1 WHERE id=? AND revision=?")
       .run(status, id, revision);
     requireInput(update.changes, 409, "CONCURRENT_OPERATION");
@@ -560,6 +666,7 @@ export function openLayoutExchange(db, accountStorage, secret, mail, runtime = {
     db.prepare("DELETE FROM layout_exchange_captcha WHERE expires<=?").run(now);
     db.prepare("DELETE FROM layout_exchange_submissions WHERE day<?").run(dayOf(now) - 2);
     db.prepare("DELETE FROM layout_exchange_shares WHERE expires<=?").run(now);
+    db.prepare("DELETE FROM account_notices WHERE expires<=?").run(now);
   }
 
   function maintain() {
@@ -577,7 +684,7 @@ export function openLayoutExchange(db, accountStorage, secret, mail, runtime = {
     timer = setInterval(maintain, 3000).unref();
   }
 
-  return { rejectedButtons, checkSubmission, allowSubmission, submit, page, marketPage, games, detail, publisher, setEngagement,
+  return { rejectedText, rejectedButtons, completeIcon, checkSubmission, allowSubmission, submit, notifications, notification, page, marketPage, games, detail, publisher, setEngagement,
     deleteListing, importLayout, markUsed, review, start, maintain,
     async close() {
       clearInterval(timer);

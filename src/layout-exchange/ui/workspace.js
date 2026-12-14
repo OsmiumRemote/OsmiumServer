@@ -1,6 +1,6 @@
 import { api, button, byId, element, errorCode, notice } from "./common.js";
 
-const text = { published: "已通过", rejected: "已打回" };
+const text = { published: "已通过", rejected: "已打回", pending: "图标审核中", unavailable: "图标审核暂不可用" };
 const dates = new Intl.DateTimeFormat("zh-CN", { dateStyle: "short", timeStyle: "short", timeZone: "Asia/Shanghai" });
 const message = byId("message");
 const dialog = byId("detail");
@@ -124,7 +124,7 @@ async function openItem(id) {
     icon.hidden = !item.icon;
     if (item.icon) icon.src = "data:image/png;base64," + item.icon;
     drawLayout(item.layout);
-    byId("decisions").hidden = !session.canReview;
+    byId("decisions").hidden = !session.canReview || item.status === "pending" || item.status === "unavailable";
     notice(targetMessage, text[item.status]);
     if (!dialog.open) dialog.showModal();
   } catch (error) {

@@ -6,6 +6,10 @@
 # 本地依赖
 node_modules
 **/node_modules
+review-worker/llama
+review-worker/models
+review-worker/venv
+review-worker/__pycache__
 
 # 部署机密与运行时数据(不进入构建上下文)
 **/.env

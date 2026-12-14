@@ -1,6 +1,7 @@
 import "dotenv/config";
 import { parentPort } from "node:worker_threads";
 import { createRuntime } from "./hot/runtime.mjs";
+import { openImageReviews } from "./image-review.mjs";
 import { liveConfiguration, validateLive } from "./hot/config.mjs";
 import http from "node:http";
 import https from "node:https";
@@ -251,6 +252,9 @@ async function bootstrap() {
     const releaseNeedsCdn = env.OSMIUM_RELEASE_CDN_AUTH_REQUIRED === "true";
     if ((env.OSMIUM_LAYOUT_REVIEW_ORIGIN && reviewNeedsCdn || enabled && releasePort && releaseNeedsCdn) &&
         env.OSMIUM_CDN_ORIGIN_AUTH !== "true") throw new Error("CDN origin authentication is required");
+    const reviewSockets = (process.env.OSMIUM_IMAGE_REVIEW_SOCKETS ||
+        "/run/osmium-review-1/review.sock,/run/osmium-review-2/review.sock").split(",").map(value => value.trim());
+    env.IMAGE_REVIEWS = openImageReviews(db, appSecret, () => runtime.current, reviewSockets);
     const signaling = new OsmiumSignalingHub(doCtx, env);
     doCtx.attachHub(signaling);
     await doCtx.ready();
@@ -425,7 +429,10 @@ async function bootstrap() {
         }
     });
 
-    server.listen({ port: PORT, host: HOST, backlog: 4096 }, () => console.log(`[OsmiumServer] Listening on ${tls ? "https" : "http"}://${HOST}:${PORT} (public: ${PUBLIC_ORIGIN})`));
+    server.listen({ port: PORT, host: HOST, backlog: 4096 }, () => {
+        env.IMAGE_REVIEWS.start();
+        console.log(`[OsmiumServer] Listening on ${tls ? "https" : "http"}://${HOST}:${PORT} (public: ${PUBLIC_ORIGIN})`);
+    });
     contributor.listen(contributorPort, process.env.CONTRIBUTOR_HOST || "127.0.0.1", () => {
         console.log("[OsmiumServer] Contributor portal listening on port", contributorPort);
     });
@@ -445,6 +452,7 @@ async function bootstrap() {
         admin.server.close();
         reviewServer?.close();
         releaseServer?.close();
+        await env.IMAGE_REVIEWS.close();
         await runtime.stop();
         await runtime.current.release?.close();
         await runtime.current.exchange?.close();

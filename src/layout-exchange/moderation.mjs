@@ -50,5 +50,5 @@ export function openLayoutModeration() {
     return matches(layout.name) || matches(game) || matches(description) || rejectedButtons(layout);
   }
 
-  return { rejectedButtons, rejectedSubmission };
+  return { rejectedText: matches, rejectedButtons, rejectedSubmission };
 }

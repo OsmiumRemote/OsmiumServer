@@ -7,7 +7,7 @@ import { LayoutExchangeError, readLayoutSubmission, readListingCursor, readListi
 import { readStoragePage, STORAGE_LAYOUT_PAGE_LIMIT, STORAGE_PAGE_LIMIT } from "./storage-protocol.mjs";
 import { StorageReadUnavailable } from "./account-storage.mjs";
 import { deviceAnnotationsBodyLimit, deviceAnnotationsPath, parseDeviceNote, validDeviceTagColor } from "./device-annotations.mjs";
-import { messageCenterPath, parseMessageId } from "./message-center.mjs";
+import { accountMessagePath, messageCenterPath, parseMessageId } from "./message-center.mjs";
 import { isIP } from "node:net";
 var __defProp = Object.defineProperty;
 var __name = (target, value) => __defProp(target, "name", { value, configurable: true });
@@ -614,7 +614,6 @@ var SmtpLineReader = class {
     }
   }
 };
-var APP_LOGO_URL = "https://osmium.fufu.skin/assets/logo.png?v=2";
 
 var OSMIUM_LOGO_PNG_B64 = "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";
 var version_compatibility_default = {
@@ -2586,6 +2585,67 @@ var OsmiumSignalingHub = class extends DurableObject {
     return { ...item, publisher: publishers[0] };
   }
 
+  _notifyImageReview(owner) {
+    this._invalidateUserProfileCache(owner);
+    for (const id of this.userOnlineDevices.get(owner) ?? []) {
+      const entry = this.devices.get(id);
+      if (entry?.ws && entry.info?.userId === owner && !entry.info.heartbeatOffline) {
+        sendJson(entry.ws, { type: "avatar_review_changed" });
+      }
+    }
+  }
+
+  async _finishImageReview(job, result, commit) {
+    if (job.kind === "layout_icon") {
+      if (commit(job, result.state, result.image) && result.state === "rejected") {
+        this.broadcastMessageCenterChanged(job.owner);
+      }
+      return;
+    }
+    if (job.kind !== "avatar") throw new Error("Unknown review kind");
+    const approved = result.state === "approved";
+    if (approved && !validateAndCheckAvatarDataUri(result.image).ok) throw new Error("Invalid reviewed image");
+    const keys = await getKeyRing(getConfig(this.env).appSecret);
+    const avatar = approved ? await encryptField(keys.dataAesKey, result.image, job.owner) : null;
+    await this._withUserWriteLock(job.owner, async () => {
+      if (!commit(job, result.state, avatar)) return;
+      this._notifyImageReview(job.owner);
+      if (!approved) this.broadcastMessageCenterChanged(job.owner);
+      else this.ctx.waitUntil(this._broadcastAccountDevicesSync(job.owner));
+    });
+  }
+
+  async _handleAccountMessages({ request, url, pathname, method, clientIp, cfg, keys, now }) {
+    if (method !== "GET") return errJson(405, ERR.INVALID_INPUT, { Allow: "GET" });
+    const auth = this._authorizeAccountOperation(request, cfg, "acct_messages", clientIp);
+    const exchange = this.env.LAYOUT_EXCHANGE;
+    const center = this.env.MESSAGE_CENTER;
+    if (!center || !exchange) return errJson(503, ERR.INTERNAL_ERROR);
+    const headers = { "Cache-Control": "private, no-store", Vary: "X-LToken, Authorization" };
+    if (pathname === accountMessagePath) {
+      const cursor = url.searchParams.get("cursor");
+      if (cursor !== null && cursor.length > 33) return errJson(400, ERR.INVALID_INPUT);
+      const page = center.listForAccount(exchange, auth.userId, cursor, now);
+      return page ? okJson(ERR.OK, page, 200, headers) : errJson(400, ERR.INVALID_INPUT);
+    }
+    const seq = parseMessageId(pathname.slice(accountMessagePath.length + 1));
+    const share = seq && exchange.notification(auth.userId, seq, now);
+    if (!share) return errJson(404, ERR.NOT_FOUND);
+    if (share.kind === "avatar_rejected" || share.kind === "layout_icon_rejected") {
+      return okJson(ERR.OK, { id: -seq, publishedAt: share.publishedAt, kind: share.kind, blocks: [] }, 200, headers);
+    }
+    const readField = value => value ? decryptField(keys.dataAesKey, value, share.sender).catch(() => null) : null;
+    const [username, email, avatar] = await Promise.all([readField(share.username), readField(share.email), readField(share.avatar)]);
+    if (!this._hasActiveLtokenSession(auth.userId, auth.deviceId, Date.now(), auth.scope)) {
+      return errJson(401, ERR.ACCOUNT_AUTH_REQUIRED);
+    }
+    return okJson(ERR.OK, {
+      id: -seq, publishedAt: share.publishedAt, layoutName: share.name, accepted: share.accepted,
+      sender: { username, email, avatar: validateAndCheckAvatarDataUri(avatar).value ?? null },
+      expiresAt: share.expiresAt, blocks: []
+    }, 200, headers);
+  }
+
   async _handleLayoutExchange({ request, url, pathname, method, clientIp, cfg, keys }) {
     const exchange = this.env.LAYOUT_EXCHANGE;
     if (!exchange) return errJson(404, ERR.NOT_FOUND);
@@ -2626,8 +2686,10 @@ var OsmiumSignalingHub = class extends DurableObject {
         if (engagement) {
           return okJson(ERR.OK, exchange.setEngagement(auth.userId, id, parsed.action, parsed.enabled));
         }
-        return okJson(ERR.OK, deleting ? exchange.deleteListing(auth.userId, id) :
-          await exchange.importLayout(parsed.view, auth.userId, id, Date.now(), authorized));
+        if (deleting) return okJson(ERR.OK, exchange.deleteListing(auth.userId, id));
+        const result = await exchange.importLayout(parsed.view, auth.userId, id, Date.now(), authorized);
+        if (parsed.view === "inbox") this.broadcastMessageCenterChanged(auth.userId);
+        return okJson(ERR.OK, result);
       }
       const { parsed, bytes } = await readJsonBody(request, submissionBodyLimit);
       const input = readLayoutSubmission(parsed, bytes, validateEmail);
@@ -2646,7 +2708,8 @@ var OsmiumSignalingHub = class extends DurableObject {
       if (!this._hasActiveLtokenSession(auth.userId, auth.deviceId, Date.now(), auth.scope)) {
         return errJson(401, ERR.ACCOUNT_AUTH_REQUIRED);
       }
-      return okJson(ERR.OK, exchange.submit(auth, input, emailHash, Date.now()));
+      return okJson(ERR.OK, exchange.submit(auth, input, emailHash, Date.now(),
+        recipient => this.broadcastMessageCenterChanged(recipient)));
     } catch (error) {
       if (error instanceof StorageReadUnavailable) throw error;
       if (error instanceof LayoutExchangeError) return errJson(error.status, ERR[error.code]);
@@ -2727,6 +2790,9 @@ var OsmiumSignalingHub = class extends DurableObject {
           }, clientIp, now);
           return okJson(ERR.CAPTCHA_REQUIRED, challenge, 202);
         }
+      }
+      if (pathname === accountMessagePath || pathname.startsWith(accountMessagePath + "/")) {
+        return this._handleAccountMessages(context);
       }
       const exchangePath = "/api/account/layout-exchange";
       if (pathname === exchangePath || pathname === exchangePath + "/submit" ||
@@ -2848,6 +2914,7 @@ var OsmiumSignalingHub = class extends DurableObject {
             has_recovery_email: profile.hasRecoveryEmail,
             username: profile.username,
             avatar_data: profile.avatar,
+            avatar_review: this.env.IMAGE_REVIEWS?.status(auth.userId) ?? null,
             account_status: profile.locked ? "locked" : "active",
             locked: profile.locked,
             locked_at: profile.lockedAt,
@@ -2890,11 +2957,15 @@ var OsmiumSignalingHub = class extends DurableObject {
               nextAvatar = avCheck.value;
             }
             const usernameChanged = parsed.username !== void 0 && nextUsername !== profile.username;
-            const avatarChanged = parsed.avatar_data !== void 0 && (nextAvatar || null) !== (profile.avatar || null);
+            const reviews = this.env.IMAGE_REVIEWS;
+            const prior = reviews?.status(auth.userId);
+            const cancelReview = parsed.avatar_data === "" && prior?.state === "pending";
+            const avatarChanged = cancelReview || parsed.avatar_data !== void 0 && (nextAvatar || null) !== (profile.avatar || null);
             if (!usernameChanged && !avatarChanged) {
               return okJson(ERR.OK, {
                 username: profile.username,
-                avatar_data: profile.avatar
+                avatar_data: profile.avatar,
+                avatar_review: prior ?? null
               });
             }
             if (usernameChanged) {
@@ -2912,7 +2983,7 @@ var OsmiumSignalingHub = class extends DurableObject {
                 return this._cooldownErrorResponse(ERR.USERNAME_CHANGE_COOLDOWN, usernameWaitSec);
               }
             }
-            if (avatarChanged) {
+            if (avatarChanged && !cancelReview) {
               const lastAvatarAt = Math.max(
                 Number(profile.avatarChangedAt || 0),
                 this._getDoActionCooldownAt(`avatar:${auth.userId}`)
@@ -2928,22 +2999,20 @@ var OsmiumSignalingHub = class extends DurableObject {
               }
             }
             const nextUsernameChangedAt = usernameChanged ? now : Number(profile.usernameChangedAt || 0);
-            const nextAvatarChangedAt = avatarChanged ? now : Number(profile.avatarChangedAt || 0);
+            if (!reviews) return errJson(503, ERR.SERVICE_QUOTA_EXCEEDED);
             const usernameEnc = await encryptField(keys.dataAesKey, nextUsername, auth.userId);
-            const avatarEnc = nextAvatar ? await encryptField(keys.dataAesKey, nextAvatar, auth.userId) : null;
-            await this._execD1(
-              tracker,
-              async () => tracker.recordResult(
-                await this.env.DB.prepare(
-                  "UPDATE users SET username_enc = ?, avatar_enc = ?, username_changed_at = ?, avatar_changed_at = ?, updated_at = ? WHERE id = ?"
-                ).bind(usernameEnc, avatarEnc, nextUsernameChangedAt, nextAvatarChangedAt, now, auth.userId).run()
-              )
-            );
+            if (!this._hasActiveLtokenSession(auth.userId, auth.deviceId, Date.now(), auth.scope)) {
+              return errJson(401, ERR.ACCOUNT_AUTH_REQUIRED);
+            }
+            if (!reviews.saveProfile(auth.userId, usernameEnc, nextUsernameChangedAt, nextAvatar, avatarChanged, now)) {
+              return errJson(503, ERR.SERVICE_QUOTA_EXCEEDED);
+            }
             if (usernameChanged) {
               this._setDoActionCooldownAt(`username:${auth.userId}`, now);
             }
             if (avatarChanged) {
               this._setDoActionCooldownAt(`avatar:${auth.userId}`, now);
+              this._notifyImageReview(auth.userId);
             }
             this._invalidateUserProfileCache(auth.userId);
             const onlineIds = this.userOnlineDevices.get(auth.userId);
@@ -2968,7 +3037,8 @@ var OsmiumSignalingHub = class extends DurableObject {
             this.ctx.waitUntil(this._broadcastAccountDevicesSync(auth.userId));
             return okJson(ERR.OK, {
               username: nextUsername,
-              avatar_data: nextAvatar
+              avatar_data: avatarChanged && !nextAvatar ? null : profile.avatar,
+              avatar_review: reviews.status(auth.userId)
             });
           } finally {
             this._recordTracker(tracker, false);
@@ -4108,8 +4178,16 @@ var OsmiumSignalingHub = class extends DurableObject {
     });
     return true;
   }
-  broadcastMessageCenterChanged() {
+  broadcastMessageCenterChanged(recipient = null) {
     const payload = { type: "message_center_changed" };
+    if (recipient !== null) {
+      for (const id of this.userOnlineDevices.get(recipient) ?? []) {
+        const entry = this.devices.get(id);
+        if (entry?.ws && entry.info?.userId === recipient && !entry.info.heartbeatOffline &&
+            !entry.info.accountLocked && entry.info.tokenScope !== "web") sendJson(entry.ws, payload);
+      }
+      return;
+    }
     for (const entry of this.devices.values()) {
       if (entry?.ws && !entry.info?.heartbeatOffline) {
         sendJson(entry.ws, payload);
@@ -6954,7 +7032,7 @@ var worker_default = {
 
 const { helpers, methods } = createCoreSecurity({
   API_SECURITY_HEADERS,
-  APP_LOGO_URL,
+  OSMIUM_LOGO_PNG_B64,
   AppError,
   D1UsageTracker,
   DO_CACHE_TTL_MS,

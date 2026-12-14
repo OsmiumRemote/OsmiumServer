@@ -1,4 +1,8 @@
 node_modules/
+review-worker/llama/
+review-worker/models/
+review-worker/venv/
+review-worker/__pycache__/
 npm-debug.log*
 yarn-debug.log*
 yarn-error.log*

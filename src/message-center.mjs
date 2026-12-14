@@ -1,6 +1,7 @@
 import MarkdownIt from "markdown-it";
 
 export const messageCenterPath = "/api/message-center";
+export const accountMessagePath = "/api/account/message-center";
 const pageSize = 30;
 const markdown = new MarkdownIt("commonmark", { html: false, linkify: false, maxNesting: 12 });
 const forbidden = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/u;
@@ -154,6 +155,27 @@ export function createMessageCenter(db) {
     return { items, nextBefore: rows.length > pageSize ? items.at(-1).id : null };
   }
 
+  function listForAccount(exchange, userId, cursor, now) {
+    const bounds = cursor === null ? [Number.MAX_SAFE_INTEGER, Number.MAX_SAFE_INTEGER] :
+      cursor.split(":").map(parseMessageId);
+    if (bounds.length !== 2 || !bounds.every(Boolean)) return null;
+    const [publicBefore, shareBefore] = bounds;
+    const announcements = readPage(publicBefore);
+    const shares = exchange.notifications(userId, shareBefore, now, pageSize + 1);
+    const items = [];
+    let i = 0, j = 0;
+    while (items.length < pageSize && (i < announcements.items.length || j < shares.length)) {
+      const takeShare = j < shares.length &&
+        (i === announcements.items.length || shares[j].publishedAt >= announcements.items[i].publishedAt);
+      items.push(takeShare ? shares[j++] : announcements.items[i++]);
+    }
+    const next = i < announcements.items.length || j < shares.length || announcements.nextBefore !== null;
+    const publicBound = i ? announcements.items[i - 1].id : publicBefore;
+    const shareBound = j ? -shares[j - 1].id : shareBefore;
+    return { items, nextCursor: next ? publicBound + ":" + shareBound : null,
+      latestId: latest.get()?.id ?? 0, latestShareId: shares.length ? -shares[0].id : 0 };
+  }
+
   function apply(change) {
     const { action, id, title, markdown: source, revision, enabled } = change;
     if (action === "visibility") {
@@ -175,6 +197,7 @@ export function createMessageCenter(db) {
     list(before) {
       return { ...readPage(before), latestId: latest.get()?.id ?? 0 };
     },
+    listForAccount,
     listForAdmin(before) {
       return readPage(before, true);
     },

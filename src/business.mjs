@@ -35,7 +35,7 @@ export function createBusiness(shared, pin) {
   env.MESSAGE_CENTER = createMessageCenter(db);
   const secret = env.APP_SECRET?.trim() ?? "";
   const exchange = secret.length >= 32 ? openLayoutExchange(db, env.ACCOUNT_STORAGE, secret,
-    (uid, address) => sendLayoutShareEmail(env, uid, address), portals.layouts) : null;
+    (uid, address) => sendLayoutShareEmail(env, uid, address), portals.layouts, env.IMAGE_REVIEWS) : null;
   env.LAYOUT_EXCHANGE = exchange;
   let mounted = false;
   let updates;
