@@ -133,6 +133,20 @@ function summary(row) {
 }
 
 export function createMessageCenter(db) {
+  db.exec(`CREATE TABLE IF NOT EXISTS account_deleted_announcements (
+    uid TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    message_id INTEGER NOT NULL REFERENCES message_center(id) ON DELETE CASCADE,
+    PRIMARY KEY(uid,message_id)
+  ) WITHOUT ROWID`);
+  const visible = `enabled=1 AND NOT EXISTS (SELECT 1 FROM account_deleted_announcements d
+    WHERE d.uid=? AND d.message_id=message_center.id)`;
+  const inbox = db.prepare(`SELECT id,title,preview,created_at FROM message_center
+    WHERE ${visible} AND id < ? ORDER BY id DESC LIMIT ?`);
+  const accountLatest = db.prepare(`SELECT id FROM message_center WHERE ${visible} ORDER BY id DESC LIMIT 1`);
+  const accountDetail = db.prepare(`SELECT id,title,preview,created_at,blocks FROM message_center WHERE ${visible} AND id=?`);
+  const remove = db.prepare(`INSERT OR IGNORE INTO account_deleted_announcements(uid,message_id)
+    SELECT ?,id FROM message_center WHERE id=? AND enabled=1`);
+  const removed = db.prepare("SELECT 1 FROM account_deleted_announcements WHERE uid=? AND message_id=?");
   const list = db.prepare(`SELECT id,title,preview,created_at FROM message_center
     WHERE enabled=1 AND id < ? ORDER BY id DESC LIMIT ?`);
   const latest = db.prepare("SELECT id FROM message_center WHERE enabled=1 ORDER BY id DESC LIMIT 1");
@@ -155,25 +169,25 @@ export function createMessageCenter(db) {
     return { items, nextBefore: rows.length > pageSize ? items.at(-1).id : null };
   }
 
-  function listForAccount(exchange, userId, cursor, now) {
+  function listForAccount(exchange, userId, cursor, now, options) {
     const bounds = cursor === null ? [Number.MAX_SAFE_INTEGER, Number.MAX_SAFE_INTEGER] :
       cursor.split(":").map(parseMessageId);
     if (bounds.length !== 2 || !bounds.every(Boolean)) return null;
     const [publicBefore, shareBefore] = bounds;
-    const announcements = readPage(publicBefore);
-    const shares = exchange.notifications(userId, shareBefore, now, pageSize + 1);
+    const announcements = inbox.all(userId, publicBefore, pageSize + 1).map(summary);
+    const shares = exchange.notifications(userId, shareBefore, now, pageSize + 1, options);
     const items = [];
     let i = 0, j = 0;
-    while (items.length < pageSize && (i < announcements.items.length || j < shares.length)) {
+    while (items.length < pageSize && (i < announcements.length || j < shares.length)) {
       const takeShare = j < shares.length &&
-        (i === announcements.items.length || shares[j].publishedAt >= announcements.items[i].publishedAt);
-      items.push(takeShare ? shares[j++] : announcements.items[i++]);
+        (i === announcements.length || shares[j].publishedAt >= announcements[i].publishedAt);
+      items.push(takeShare ? shares[j++] : announcements[i++]);
     }
-    const next = i < announcements.items.length || j < shares.length || announcements.nextBefore !== null;
-    const publicBound = i ? announcements.items[i - 1].id : publicBefore;
+    const next = i < announcements.length || j < shares.length;
+    const publicBound = i ? announcements[i - 1].id : publicBefore;
     const shareBound = j ? -shares[j - 1].id : shareBefore;
     return { items, nextCursor: next ? publicBound + ":" + shareBound : null,
-      latestId: latest.get()?.id ?? 0, latestShareId: shares.length ? -shares[0].id : 0 };
+      latestId: accountLatest.get(userId)?.id ?? 0, latestShareId: shares.length ? -shares[0].id : 0 };
   }
 
   function apply(change) {
@@ -198,6 +212,13 @@ export function createMessageCenter(db) {
       return { ...readPage(before), latestId: latest.get()?.id ?? 0 };
     },
     listForAccount,
+    getForAccount(userId, id) {
+      const row = accountDetail.get(userId, id);
+      return row ? { ...summary(row), blocks: JSON.parse(row.blocks) } : null;
+    },
+    deleteForAccount(userId, id) {
+      return Boolean(remove.run(userId, id).changes || removed.get(userId, id));
+    },
     listForAdmin(before) {
       return readPage(before, true);
     },

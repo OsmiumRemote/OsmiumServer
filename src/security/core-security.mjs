@@ -2165,6 +2165,12 @@ ${isAndroidHint ? `<script nonce="${nonce}">
       requireUnlocked: true,
       countDailyOp: false
     },
+    acct_message_delete: {
+      rateMax: 60,
+      rateWindowMs: 60_000,
+      requireUnlocked: true,
+      countDailyOp: false
+    },
     acct_messages: {
       rateMax: 240,
       rateWindowMs: 60_000,
@@ -3344,6 +3350,8 @@ ${isAndroidHint ? `<script nonce="${nonce}">
       osVersion,
       ip,
       eventType,
+      loginMethod = eventType,
+      registration = eventType === "register",
       tokenScope = "client",
       deviceSecretHmac = ""
     }) {
@@ -3412,7 +3420,6 @@ ${isAndroidHint ? `<script nonce="${nonce}">
         )
       );
       if (!bound[0]?.meta?.changes) return { ok: false, status: 403, code: ERR.DEVICE_LIMIT_EXCEEDED };
-      await this._recordLoginHistory(keys, userRow.id, normDevId, effectiveDeviceName, effectiveOsVersion, ip, eventType);
       const hasEmail = userRow.has_email === void 0 || userRow.has_email === null ? Boolean(userRow.email_enc) : Boolean(userRow.has_email);
       const hasPassword = userRow.has_password === void 0 || userRow.has_password === null ? true : Boolean(userRow.has_password);
       const hasRecoveryEmail = Boolean(userRow.has_recovery_email && userRow.recovery_email_enc && userRow.recovery_email_hmac);
@@ -3463,6 +3470,20 @@ ${isAndroidHint ? `<script nonce="${nonce}">
         },
         expiresAt: nowMs + DO_CACHE_TTL_MS
       });
+      try {
+        const notify = await this.env.LAYOUT_EXCHANGE?.loginAlerts.record(userRow.id, {
+          ip, at: nowMs, method: loginMethod, registration,
+          secondFactor: eventType === "login_2fa" && loginMethod !== "login_2fa",
+          deviceId: normDevId, deviceName: effectiveDeviceName, osVersion: effectiveOsVersion
+        }, {
+          storage: this.env.ACCOUNT_STORAGE, relay: this.env.COMMUNITY_RELAY,
+          decrypt: value => decryptField(keys.dataAesKey, value, userRow.id), mask: maskIpForDisplay
+        });
+        if (notify) this.broadcastMessageCenterChanged(userRow.id);
+      } catch (error) {
+        console.warn("[LoginAlert] Notification failed", error.code || error.name);
+      }
+      await this._recordLoginHistory(keys, userRow.id, normDevId, effectiveDeviceName, effectiveOsVersion, ip, eventType);
       this.ctx.waitUntil(this._broadcastAccountDevicesSync(userRow.id));
       return {
         ok: true,
@@ -3890,8 +3911,9 @@ ${isAndroidHint ? `<script nonce="${nonce}">
           const expiresAt = now + TWO_FA_LOGIN_TTL_MS;
           this.ctx.storage.sql.exec("DELETE FROM two_fa_login_sessions WHERE expires_at <= ?", now);
           this.ctx.storage.sql.exec(
-            `INSERT INTO two_fa_login_sessions (token, user_id, device_id, device_name, os_version, ip, failed_attempts, captcha_required, token_scope, device_secret_hmac, created_at, expires_at)
-           VALUES (?, ?, ?, ?, ?, ?, 0, 0, ?, ?, ?, ?)`,
+            `INSERT INTO two_fa_login_sessions (login_method, token, user_id, device_id, device_name, os_version, ip, failed_attempts, captcha_required, token_scope, device_secret_hmac, created_at, expires_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?, ?, ?)`,
+            "login",
             twoFaToken,
             String(user.id),
             String(payload.deviceId || "000000"),
@@ -4551,6 +4573,7 @@ ${isAndroidHint ? `<script nonce="${nonce}">
           osVersion: String(sess.os_version || "Windows"),
           ip: String(sess.ip || "unknown"),
           eventType: "login_2fa",
+          loginMethod: sess.login_method || "login_2fa",
           tokenScope: twoFaScope,
           deviceSecretHmac: String(sess.device_secret_hmac || "")
         });
@@ -5836,6 +5859,7 @@ ${isAndroidHint ? `<script nonce="${nonce}">
           }
           const fetchedAvatar = await fetchOAuthAvatarDataUri(oauthProfile.avatarUrl);
           let userRow = null;
+          let registration = false;
           await this._execD1(tracker, async () => {
             const linkRow = tracker.recordResult(
               await this.env.DB.prepare(
@@ -5902,6 +5926,7 @@ ${isAndroidHint ? `<script nonce="${nonce}">
                   ).bind(cbProvider, providerUid, newUserId, now, now)
                 ])
               );
+              registration = true;
               if (fetchedAvatar) this.env.IMAGE_REVIEWS?.enqueue(newUserId, "avatar", fetchedAvatar, now);
               userRow = {
                 id: newUserId,
@@ -5928,8 +5953,9 @@ ${isAndroidHint ? `<script nonce="${nonce}">
             const twoFaExpiresAt = now + TWO_FA_LOGIN_TTL_MS;
             this.ctx.storage.sql.exec("DELETE FROM two_fa_login_sessions WHERE expires_at <= ?", now);
             this.ctx.storage.sql.exec(
-              `INSERT INTO two_fa_login_sessions (token, user_id, device_id, device_name, os_version, ip, failed_attempts, captcha_required, token_scope, device_secret_hmac, created_at, expires_at)
-             VALUES (?, ?, ?, ?, ?, ?, 0, 0, ?, ?, ?, ?)`,
+              `INSERT INTO two_fa_login_sessions (login_method, token, user_id, device_id, device_name, os_version, ip, failed_attempts, captcha_required, token_scope, device_secret_hmac, created_at, expires_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?, ?, ?)`,
+              `oauth_${cbProvider}`,
               twoFaToken,
               String(userRow.id),
               String(sessRow.device_id || "000000"),
@@ -5985,6 +6011,7 @@ ${isAndroidHint ? `<script nonce="${nonce}">
             osVersion: String(sessRow.os_version || oauthOsNames[platform]),
             ip: String(sessRow.ip || clientIp),
             eventType: `oauth_${cbProvider}`,
+            registration,
             tokenScope: oauthTokenScope,
             deviceSecretHmac: oauthDevSecretHmac
           });
@@ -6850,8 +6877,9 @@ ${isAndroidHint ? `<script nonce="${nonce}">
             const twoFaExpiresAt = now + TWO_FA_LOGIN_TTL_MS;
             this.ctx.storage.sql.exec("DELETE FROM two_fa_login_sessions WHERE expires_at <= ?", now);
             this.ctx.storage.sql.exec(
-              `INSERT INTO two_fa_login_sessions (token, user_id, device_id, device_name, os_version, ip, failed_attempts, captcha_required, token_scope, device_secret_hmac, created_at, expires_at)
-             VALUES (?, ?, ?, ?, ?, ?, 0, 0, ?, ?, ?, ?)`,
+              `INSERT INTO two_fa_login_sessions (login_method, token, user_id, device_id, device_name, os_version, ip, failed_attempts, captcha_required, token_scope, device_secret_hmac, created_at, expires_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?, ?, ?)`,
+              "recovery_login",
               twoFaToken,
               String(user.id),
               devId,

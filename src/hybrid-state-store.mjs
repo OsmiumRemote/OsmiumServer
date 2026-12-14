@@ -201,7 +201,7 @@ const TABLE_SPECS = Object.freeze({
         cols: [
             "token", "user_id", "device_id", "device_name", "os_version", "ip",
             "failed_attempts", "captcha_required", "token_scope", "device_secret_hmac",
-            "created_at", "expires_at"
+            "login_method", "created_at", "expires_at"
         ],
         defaults: {
             failed_attempts: 0,

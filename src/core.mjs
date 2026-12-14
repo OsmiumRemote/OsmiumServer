@@ -2616,21 +2616,47 @@ var OsmiumSignalingHub = class extends DurableObject {
   }
 
   async _handleAccountMessages({ request, url, pathname, method, clientIp, cfg, keys, now }) {
-    if (method !== "GET") return errJson(405, ERR.INVALID_INPUT, { Allow: "GET" });
-    const auth = this._authorizeAccountOperation(request, cfg, "acct_messages", clientIp);
+    const deleting = pathname === accountMessagePath + "/delete";
+    const allowed = deleting ? "POST" : "GET";
+    if (method !== allowed) return errJson(405, ERR.INVALID_INPUT, { Allow: allowed });
+    const auth = this._authorizeAccountOperation(request, cfg, deleting ? "acct_message_delete" : "acct_messages", clientIp);
     const exchange = this.env.LAYOUT_EXCHANGE;
     const center = this.env.MESSAGE_CENTER;
     if (!center || !exchange) return errJson(503, ERR.INTERNAL_ERROR);
     const headers = { "Cache-Control": "private, no-store", Vary: "X-LToken, Authorization" };
+    if (deleting) {
+      const { parsed } = await readJsonBody(request, 128);
+      validateAuthBody(parsed, ["id"]);
+      const { id } = parsed;
+      if (!Number.isSafeInteger(id) || id === 0) return errJson(400, ERR.INVALID_INPUT);
+      if (!this._hasActiveLtokenSession(auth.userId, auth.deviceId, Date.now(), auth.scope)) {
+        return errJson(401, ERR.ACCOUNT_AUTH_REQUIRED);
+      }
+      const removed = id > 0 ? center.deleteForAccount(auth.userId, id) :
+        exchange.deleteNotification(auth.userId, -id, now);
+      if (!removed) return errJson(404, ERR.NOT_FOUND);
+      this.broadcastMessageCenterChanged(auth.userId, id);
+      return okJson(ERR.OK, { id, deleted: true }, 200, headers);
+    }
+    const publicPrefix = accountMessagePath + "/public/";
+    if (pathname.startsWith(publicPrefix)) {
+      const id = parseMessageId(pathname.slice(publicPrefix.length));
+      const entry = id && center.getForAccount(auth.userId, id);
+      return entry ? okJson(ERR.OK, entry, 200, headers) : errJson(404, ERR.NOT_FOUND);
+    }
+    const language = url.searchParams.get("loginAlerts");
+    if (language !== null && language !== "zh" && language !== "en") return errJson(400, ERR.INVALID_INPUT);
+    const options = { language, securityOnly: url.searchParams.get("notices") === "security" };
     if (pathname === accountMessagePath) {
       const cursor = url.searchParams.get("cursor");
       if (cursor !== null && cursor.length > 33) return errJson(400, ERR.INVALID_INPUT);
-      const page = center.listForAccount(exchange, auth.userId, cursor, now);
+      const page = center.listForAccount(exchange, auth.userId, cursor, now, options);
       return page ? okJson(ERR.OK, page, 200, headers) : errJson(400, ERR.INVALID_INPUT);
     }
     const seq = parseMessageId(pathname.slice(accountMessagePath.length + 1));
-    const share = seq && exchange.notification(auth.userId, seq, now);
+    const share = seq && exchange.notification(auth.userId, seq, now, options);
     if (!share) return errJson(404, ERR.NOT_FOUND);
+    if (share.kind === "login_ip") return okJson(ERR.OK, share, 200, headers);
     if (share.kind === "avatar_rejected" || share.kind === "layout_icon_rejected") {
       return okJson(ERR.OK, { id: -seq, publishedAt: share.publishedAt, kind: share.kind, blocks: [] }, 200, headers);
     }
@@ -4178,8 +4204,12 @@ var OsmiumSignalingHub = class extends DurableObject {
     });
     return true;
   }
-  broadcastMessageCenterChanged(recipient = null) {
+  broadcastMessageCenterChanged(recipient = null, deletedId = null) {
     const payload = { type: "message_center_changed" };
+    if (recipient !== null && deletedId !== null) {
+      payload.recipient = recipient;
+      payload.deletedId = deletedId;
+    }
     if (recipient !== null) {
       for (const id of this.userOnlineDevices.get(recipient) ?? []) {
         const entry = this.devices.get(id);

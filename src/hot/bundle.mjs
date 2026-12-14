@@ -9,7 +9,7 @@ const root = new URL("../", import.meta.url);
 const maxSize = 16 * 1024 * 1024;
 const names = text => text.trim().split(/\s+/).sort();
 export const modules = names(`
-business.mjs core.mjs community-relay.mjs contributor.mjs message-center.mjs
+business.mjs core.mjs community-relay.mjs contributor.mjs message-center.mjs login-alerts.mjs
 device-annotations.mjs touch-layouts.mjs relay-geo.mjs relay-dns.mjs relay-observation.mjs
 relay-account-limits.mjs relay-node-lifecycle.mjs relay-routing-health.mjs
 security/core-security.mjs security/relay-security.mjs security/contributor-access.mjs

@@ -1,5 +1,6 @@
 import { createCipheriv, createDecipheriv, createHash, hkdfSync, randomBytes, randomUUID } from "node:crypto";
 import { openLayoutModeration } from "./moderation.mjs";
+import { openLoginAlerts } from "../login-alerts.mjs";
 import { maxIconBytes, readLayoutIcon } from "./image.mjs";
 import { sqliteTransaction } from "../storage-records.mjs";
 import { encodeTouchLayouts, validTouchLayoutId, TOUCH_LAYOUT_MAX_BYTES } from "../touch-layouts.mjs";
@@ -218,6 +219,7 @@ export function openLayoutExchange(db, accountStorage, secret, mail, runtime = {
     return JSON.parse(Buffer.concat([cipher.update(bytes.subarray(28)), cipher.final()]).toString("utf8"));
   }
 
+  const loginAlerts = openLoginAlerts(db, secret, seal, open);
   const submission = db.prepare("SELECT digest, listing, result_status FROM layout_exchange_submissions WHERE uid=? AND id=?");
   const count = db.prepare("SELECT count(*) AS n FROM layout_exchange_submissions WHERE uid=? AND kind=? AND day=?");
   const grant = db.prepare("SELECT digest,expires FROM layout_exchange_captcha WHERE uid=? AND device=? AND scope=? AND id=?");
@@ -229,8 +231,9 @@ export function openLayoutExchange(db, accountStorage, secret, mail, runtime = {
   const shareSender = db.prepare("SELECT username_enc,CASE WHEN has_email=1 THEN email_enc END AS email_enc FROM users WHERE id=? AND locked=0");
   const noticeList = db.prepare(`SELECT n.seq,n.kind,n.created,s.id,s.payload,s.accepted FROM account_notices n
     LEFT JOIN layout_exchange_shares s ON n.kind='layout_share' AND s.id=n.ref AND s.recipient=n.recipient
-    WHERE n.recipient=? AND n.seq<? AND n.expires>? ORDER BY n.seq DESC LIMIT ?`);
-  const noticeDetail = db.prepare(`SELECT n.seq,n.kind,n.created,n.expires,s.id,s.sender,s.payload,s.accepted,u.avatar_enc
+    WHERE n.recipient=? AND n.seq<? AND n.expires>? AND (n.kind<>'login_ip' OR ?)
+      AND (n.kind='login_ip' OR ?) ORDER BY n.seq DESC LIMIT ?`);
+  const noticeDetail = db.prepare(`SELECT n.seq,n.kind,n.created,n.expires,n.ref,s.id,s.sender,s.payload,s.accepted,u.avatar_enc
     FROM account_notices n LEFT JOIN layout_exchange_shares s
     ON n.kind='layout_share' AND s.id=n.ref AND s.recipient=n.recipient
     LEFT JOIN users u ON u.id=s.sender
@@ -295,21 +298,37 @@ export function openLayoutExchange(db, accountStorage, secret, mail, runtime = {
     return open("share2:" + uid + ":" + row.id, raw.subarray(sharePrefix.length));
   }
 
-  function notifications(uid, before, now, limit) {
-    return noticeList.all(uid, before, now, limit).map(row => {
+  function notifications(uid, before, now, limit, { language, securityOnly } = {}) {
+    return noticeList.all(uid, before, now, Number(Boolean(language)), Number(!securityOnly), limit).map(row => {
+      if (row.kind === "login_ip") return loginAlerts.message(uid, row, language);
       if (row.kind === "avatar_rejected" || row.kind === "layout_icon_rejected") return { id: -row.seq, kind: row.kind, publishedAt: row.created };
       const { notice } = readShare(row, uid);
       return { id: -row.seq, publishedAt: row.created, layoutName: notice.name, accepted: row.accepted !== null };
     });
   }
 
-  function notification(uid, seq, now) {
+  function notification(uid, seq, now, { language, securityOnly } = {}) {
     const row = noticeDetail.get(uid, seq, now);
+    if (row?.kind === "login_ip") return loginAlerts.message(uid, row, language, true);
+    if (securityOnly) return null;
     if (row?.kind === "avatar_rejected" || row?.kind === "layout_icon_rejected") return { kind: row.kind, publishedAt: row.created };
     if (!row?.payload) return null;
     const { notice } = readShare(row, uid);
     if (!notice || notice.sender !== row.sender) return null;
     return { ...notice, avatar: row.avatar_enc, publishedAt: row.created, accepted: row.accepted !== null, expiresAt: row.expires };
+  }
+
+  function deleteNotification(uid, seq, now) {
+    return sqliteTransaction(db, () => {
+      const row = noticeDetail.get(uid, seq, now);
+      if (!row) return false;
+      if (row.kind === "layout_share" && row.payload) {
+        const { layout } = readShare(row, uid);
+        const payload = layout ? sealShare(row.id, uid, { layout }) : null;
+        db.prepare("UPDATE layout_exchange_shares SET payload=? WHERE id=? AND recipient=?").run(payload, row.id, uid);
+      }
+      return Boolean(db.prepare("DELETE FROM account_notices WHERE recipient=? AND seq=?").run(uid, seq).changes);
+    });
   }
 
   function share(input, uid, hash, now) {
@@ -602,7 +621,8 @@ export function openLayoutExchange(db, accountStorage, secret, mail, runtime = {
     requireInput(!rejectedButtons(layout), 422, "LAYOUT_BUTTON_TEXT_REJECTED");
     const copy = "share-" + id;
     return accountStorage.importLayout(uid, { ...layout, id: copy }, () => {
-      const receipt = notice ? sealShare(id, uid, { notice }) : null;
+      const keep = notice && db.prepare("SELECT 1 FROM account_notices WHERE recipient=? AND kind='layout_share' AND ref=?").get(uid, id);
+      const receipt = keep ? sealShare(id, uid, { notice }) : null;
       db.prepare("UPDATE layout_exchange_shares SET accepted=?,payload=?,next_mail=0 WHERE id=? AND recipient=?")
         .run(now, receipt, id, uid);
       if (row.listing) {
@@ -667,6 +687,7 @@ export function openLayoutExchange(db, accountStorage, secret, mail, runtime = {
     db.prepare("DELETE FROM layout_exchange_submissions WHERE day<?").run(dayOf(now) - 2);
     db.prepare("DELETE FROM layout_exchange_shares WHERE expires<=?").run(now);
     db.prepare("DELETE FROM account_notices WHERE expires<=?").run(now);
+    loginAlerts.prune(now);
   }
 
   function maintain() {
@@ -684,7 +705,7 @@ export function openLayoutExchange(db, accountStorage, secret, mail, runtime = {
     timer = setInterval(maintain, 3000).unref();
   }
 
-  return { rejectedText, rejectedButtons, completeIcon, checkSubmission, allowSubmission, submit, notifications, notification, page, marketPage, games, detail, publisher, setEngagement,
+  return { loginAlerts, rejectedText, rejectedButtons, completeIcon, checkSubmission, allowSubmission, submit, notifications, notification, deleteNotification, page, marketPage, games, detail, publisher, setEngagement,
     deleteListing, importLayout, markUsed, review, start, maintain,
     async close() {
       clearInterval(timer);
