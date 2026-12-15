@@ -1,7 +1,10 @@
 import MarkdownIt from "markdown-it";
+import { sqliteTransaction } from "./storage-records.mjs";
 
 export const messageCenterPath = "/api/message-center";
 export const accountMessagePath = "/api/account/message-center";
+export const messageReadPath = accountMessagePath + "/read";
+export const messageReadBodyLimit = 2048;
 const pageSize = 30;
 const markdown = new MarkdownIt("commonmark", { html: false, linkify: false, maxNesting: 12 });
 const forbidden = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/u;
@@ -137,10 +140,32 @@ export function createMessageCenter(db) {
     uid TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     message_id INTEGER NOT NULL REFERENCES message_center(id) ON DELETE CASCADE,
     PRIMARY KEY(uid,message_id)
+  ) WITHOUT ROWID;
+  CREATE TABLE IF NOT EXISTS account_message_progress (
+    uid TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+    public_through INTEGER NOT NULL DEFAULT 0,
+    private_through INTEGER NOT NULL DEFAULT 0
+  ) WITHOUT ROWID;
+  CREATE TABLE IF NOT EXISTS account_read_announcements (
+    uid TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    message_id INTEGER NOT NULL REFERENCES message_center(id) ON DELETE CASCADE,
+    PRIMARY KEY(uid,message_id)
   ) WITHOUT ROWID`);
   const visible = `enabled=1 AND NOT EXISTS (SELECT 1 FROM account_deleted_announcements d
     WHERE d.uid=? AND d.message_id=message_center.id)`;
-  const inbox = db.prepare(`SELECT id,title,preview,created_at FROM message_center
+  const isRead = `EXISTS (SELECT 1 FROM account_read_announcements r WHERE r.uid=? AND r.message_id=message_center.id)`;
+  const progress = db.prepare("SELECT public_through,private_through FROM account_message_progress WHERE uid=?");
+  const advance = db.prepare(`INSERT INTO account_message_progress(uid,public_through,private_through) VALUES(?,?,?)
+    ON CONFLICT(uid) DO UPDATE SET public_through=max(public_through,excluded.public_through),
+      private_through=max(private_through,excluded.private_through)`);
+  const readOne = db.prepare(`INSERT OR IGNORE INTO account_read_announcements(uid,message_id)
+    SELECT ?,id FROM message_center WHERE id=? AND ${visible}`);
+  const alreadyRead = db.prepare("SELECT 1 FROM account_read_announcements WHERE uid=? AND message_id=?");
+  const clearRead = db.prepare("DELETE FROM account_read_announcements WHERE uid=? AND message_id<=?");
+  const clearOne = db.prepare("DELETE FROM account_read_announcements WHERE uid=? AND message_id=?");
+  const newestUnread = db.prepare(`SELECT id FROM message_center WHERE ${visible} AND id>? AND NOT ${isRead}
+    ORDER BY id DESC LIMIT 1`);
+  const inbox = db.prepare(`SELECT id,title,preview,created_at,${isRead} AS is_read FROM message_center
     WHERE ${visible} AND id < ? ORDER BY id DESC LIMIT ?`);
   const accountLatest = db.prepare(`SELECT id FROM message_center WHERE ${visible} ORDER BY id DESC LIMIT 1`);
   const accountDetail = db.prepare(`SELECT id,title,preview,created_at,blocks FROM message_center WHERE ${visible} AND id=?`);
@@ -169,24 +194,81 @@ export function createMessageCenter(db) {
     return { items, nextBefore: rows.length > pageSize ? items.at(-1).id : null };
   }
 
-  function listForAccount(exchange, userId, cursor, now, options) {
+  function readProgress(uid) {
+    const row = progress.get(uid);
+    return { publicThrough: row?.public_through ?? 0, privateThrough: row?.private_through ?? 0 };
+  }
+
+  function readState(exchange, uid, now, options, position, ids) {
+    return {
+      ...position, ids,
+      latestUnreadId: newestUnread.get(uid, position.publicThrough, uid)?.id ?? 0,
+      latestUnreadShareId: exchange.latestUnreadNotice(uid, position.privateThrough, now, options)
+    };
+  }
+
+  function markRead(exchange, uid, input, now) {
+    const { ids = [], publicThrough = 0, privateThrough = 0 } = input;
+    if (!Array.isArray(ids) || ids.length > 64 || ids.some(id => !Number.isSafeInteger(id) || id === 0) ||
+        !Number.isSafeInteger(publicThrough) || publicThrough < 0 ||
+        !Number.isSafeInteger(privateThrough) || privateThrough < 0 ||
+        !(ids.length || publicThrough || privateThrough)) return null;
+    return sqliteTransaction(db, () => {
+      const previous = readProgress(uid);
+      const position = { ...previous };
+      if (publicThrough > previous.publicThrough) {
+        const latest = accountLatest.get(uid)?.id ?? 0;
+        position.publicThrough = Math.max(previous.publicThrough, Math.min(publicThrough, latest));
+      }
+      if (privateThrough > previous.privateThrough) {
+        position.privateThrough = Math.max(previous.privateThrough, Math.min(privateThrough, exchange.latestNotice(uid, now)));
+      }
+      let changed = position.publicThrough !== previous.publicThrough || position.privateThrough !== previous.privateThrough;
+      if (changed) {
+        advance.run(uid, position.publicThrough, position.privateThrough);
+        if (position.publicThrough > previous.publicThrough) clearRead.run(uid, position.publicThrough);
+      }
+      const confirmed = [];
+      for (const id of new Set(ids)) {
+        if (id > 0) {
+          if (id <= position.publicThrough) continue;
+          if (readOne.run(uid, id, uid).changes) changed = true;
+          else if (!alreadyRead.get(uid, id)) continue;
+        } else {
+          if (-id <= position.privateThrough) continue;
+          const result = exchange.markNoticeRead(uid, -id, now);
+          if (result === null) continue;
+          if (result) changed = true;
+        }
+        confirmed.push(id);
+      }
+      return { changed, state: readState(exchange, uid, now, null, position, confirmed) };
+    });
+  }
+
+  function listForAccount(exchange, userId, cursor, now, options = {}) {
     const bounds = cursor === null ? [Number.MAX_SAFE_INTEGER, Number.MAX_SAFE_INTEGER] :
       cursor.split(":").map(parseMessageId);
     if (bounds.length !== 2 || !bounds.every(Boolean)) return null;
     const [publicBefore, shareBefore] = bounds;
-    const announcements = inbox.all(userId, publicBefore, pageSize + 1).map(summary);
+    const position = readProgress(userId);
+    const announcements = inbox.all(userId, userId, publicBefore, pageSize + 1)
+      .map(row => ({ ...summary(row), read: Boolean(row.is_read) }));
     const shares = exchange.notifications(userId, shareBefore, now, pageSize + 1, options);
     const items = [];
     let i = 0, j = 0;
     while (items.length < pageSize && (i < announcements.length || j < shares.length)) {
       const takeShare = j < shares.length &&
         (i === announcements.length || shares[j].publishedAt >= announcements[i].publishedAt);
-      items.push(takeShare ? shares[j++] : announcements[i++]);
+      const item = takeShare ? shares[j++] : announcements[i++];
+      item.read ||= takeShare ? -item.id <= position.privateThrough : item.id <= position.publicThrough;
+      items.push(item);
     }
     const next = i < announcements.length || j < shares.length;
     const publicBound = i ? announcements[i - 1].id : publicBefore;
     const shareBound = j ? -shares[j - 1].id : shareBefore;
     return { items, nextCursor: next ? publicBound + ":" + shareBound : null,
+      readState: readState(exchange, userId, now, options, position, items.filter(item => item.read).map(item => item.id)),
       latestId: accountLatest.get(userId)?.id ?? 0, latestShareId: shares.length ? -shares[0].id : 0 };
   }
 
@@ -212,12 +294,17 @@ export function createMessageCenter(db) {
       return { ...readPage(before), latestId: latest.get()?.id ?? 0 };
     },
     listForAccount,
+    markRead,
     getForAccount(userId, id) {
       const row = accountDetail.get(userId, id);
       return row ? { ...summary(row), blocks: JSON.parse(row.blocks) } : null;
     },
     deleteForAccount(userId, id) {
-      return Boolean(remove.run(userId, id).changes || removed.get(userId, id));
+      return sqliteTransaction(db, () => {
+        const deleted = Boolean(remove.run(userId, id).changes || removed.get(userId, id));
+        if (deleted) clearOne.run(userId, id);
+        return deleted;
+      });
     },
     listForAdmin(before) {
       return readPage(before, true);

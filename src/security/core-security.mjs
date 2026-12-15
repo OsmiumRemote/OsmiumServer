@@ -2167,6 +2167,12 @@ ${isAndroidHint ? `<script nonce="${nonce}">
       requireUnlocked: true,
       countDailyOp: false
     },
+    acct_message_read: {
+      rateMax: 120,
+      rateWindowMs: 60_000,
+      requireUnlocked: true,
+      countDailyOp: false
+    },
     acct_message_delete: {
       rateMax: 60,
       rateWindowMs: 60_000,
@@ -2329,6 +2335,9 @@ ${isAndroidHint ? `<script nonce="${nonce}">
         userId: entry.info.userId || null,
         userName: entry.info.userName || null
       });
+      if (entry.info.userId && prevUserId !== entry.info.userId && !entry.info.accountLocked && entry.info.tokenScope !== "web") {
+        sendJson(ws, { type: "message_center_changed", recipient: entry.info.userId });
+      }
       if (prevUserId && prevUserId !== entry.info.userId) await this._broadcastAccountDevicesSync(prevUserId);
       if (entry.info.userId) await this._broadcastAccountDevicesSync(entry.info.userId);
     },

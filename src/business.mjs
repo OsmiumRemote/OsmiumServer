@@ -4,7 +4,7 @@ import { RelayGeoIndex } from "./relay-geo.mjs";
 import { RelayNodeLifecycle } from "./relay-node-lifecycle.mjs";
 import { RelayAccountLimits } from "./relay-account-limits.mjs";
 import { RelayRoutingHealth } from "./relay-routing-health.mjs";
-import { createMessageCenter } from "./message-center.mjs";
+import { createMessageCenter, messageReadBodyLimit, messageReadPath } from "./message-center.mjs";
 import { openContributorPortal } from "./contributor.mjs";
 import { openLayoutExchange, submissionBodyLimit } from "./layout-exchange/store.mjs";
 import { openLayoutReview } from "./layout-exchange/review.mjs";
@@ -69,6 +69,7 @@ export function createBusiness(shared, pin) {
   }
 
   function bodyLimit(path) {
+    if (path === messageReadPath) return messageReadBodyLimit;
     if (path === "/api/account/layout-exchange/submit") return submissionBodyLimit;
     if (path === deviceAnnotationsPath) return deviceAnnotationsBodyLimit;
     if (path === "/api/account/layout-exchange/import" || path === "/api/account/layout-exchange/delete" ||

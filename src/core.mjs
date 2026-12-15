@@ -8,7 +8,7 @@ import { LayoutExchangeError, readLayoutSubmission, readListingCursor, readListi
 import { readStoragePage, STORAGE_LAYOUT_PAGE_LIMIT, STORAGE_PAGE_LIMIT } from "./storage-protocol.mjs";
 import { StorageReadUnavailable } from "./account-storage.mjs";
 import { deviceAnnotationsBodyLimit, deviceAnnotationsPath, parseDeviceNote, validDeviceTagColor } from "./device-annotations.mjs";
-import { accountMessagePath, messageCenterPath, parseMessageId } from "./message-center.mjs";
+import { accountMessagePath, messageCenterPath, messageReadBodyLimit, messageReadPath, parseMessageId } from "./message-center.mjs";
 import { isIP } from "node:net";
 var __defProp = Object.defineProperty;
 var __name = (target, value) => __defProp(target, "name", { value, configurable: true });
@@ -2618,13 +2618,27 @@ var OsmiumSignalingHub = class extends DurableObject {
 
   async _handleAccountMessages({ request, url, pathname, method, clientIp, cfg, keys, now }) {
     const deleting = pathname === accountMessagePath + "/delete";
-    const allowed = deleting ? "POST" : "GET";
+    const marking = pathname === messageReadPath;
+    const allowed = deleting || marking ? "POST" : "GET";
     if (method !== allowed) return errJson(405, ERR.INVALID_INPUT, { Allow: allowed });
-    const auth = this._authorizeAccountOperation(request, cfg, deleting ? "acct_message_delete" : "acct_messages", clientIp);
+    const operation = deleting ? "acct_message_delete" : marking ? "acct_message_read" : "acct_messages";
+    const auth = this._authorizeAccountOperation(request, cfg, operation, clientIp);
     const exchange = this.env.LAYOUT_EXCHANGE;
     const center = this.env.MESSAGE_CENTER;
     if (!center || !exchange) return errJson(503, ERR.INTERNAL_ERROR);
     const headers = { "Cache-Control": "private, no-store", Vary: "X-LToken, Authorization" };
+    if (marking) {
+      const { parsed } = await readJsonBody(request, messageReadBodyLimit);
+      validateAuthBody(parsed, ["ids", "publicThrough", "privateThrough"]);
+      const checkedAt = Date.now();
+      if (!this._hasActiveLtokenSession(auth.userId, auth.deviceId, checkedAt, auth.scope)) {
+        return errJson(401, ERR.ACCOUNT_AUTH_REQUIRED);
+      }
+      const result = center.markRead(exchange, auth.userId, parsed, checkedAt);
+      if (!result) return errJson(400, ERR.INVALID_INPUT);
+      if (result.changed) this.broadcastMessageCenterChanged(auth.userId, null, result.state);
+      return okJson(ERR.OK, result.state, 200, headers);
+    }
     if (deleting) {
       const { parsed } = await readJsonBody(request, 128);
       validateAuthBody(parsed, ["id"]);
@@ -4207,13 +4221,12 @@ var OsmiumSignalingHub = class extends DurableObject {
     });
     return true;
   }
-  broadcastMessageCenterChanged(recipient = null, deletedId = null) {
+  broadcastMessageCenterChanged(recipient = null, deletedId = null, readState = null) {
     const payload = { type: "message_center_changed" };
-    if (recipient !== null && deletedId !== null) {
-      payload.recipient = recipient;
-      payload.deletedId = deletedId;
-    }
     if (recipient !== null) {
+      payload.recipient = recipient;
+      if (deletedId !== null) payload.deletedId = deletedId;
+      if (readState !== null) payload.readState = readState;
       for (const id of this.userOnlineDevices.get(recipient) ?? []) {
         const entry = this.devices.get(id);
         if (entry?.ws && entry.info?.userId === recipient && !entry.info.heartbeatOffline &&

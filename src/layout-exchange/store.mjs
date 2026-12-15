@@ -168,7 +168,8 @@ export function openLayoutExchange(db, accountStorage, secret, mail, runtime = {
       if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='account_notices'").get()) {
         db.exec(`CREATE TABLE account_notices (
           seq INTEGER PRIMARY KEY AUTOINCREMENT, recipient TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-          kind TEXT NOT NULL, ref TEXT NOT NULL, created INTEGER NOT NULL, expires INTEGER NOT NULL, UNIQUE(kind,ref)
+          kind TEXT NOT NULL, ref TEXT NOT NULL, created INTEGER NOT NULL, expires INTEGER NOT NULL,
+          is_read INTEGER NOT NULL DEFAULT 0, UNIQUE(kind,ref)
         );
         CREATE INDEX account_notices_recipient ON account_notices(recipient,seq DESC);
         CREATE INDEX account_notices_expiry ON account_notices(expires);
@@ -179,6 +180,10 @@ export function openLayoutExchange(db, accountStorage, secret, mail, runtime = {
           SELECT seq,recipient,'layout_share',id,created,expires FROM layout_exchange_shares
           WHERE substr(payload,1,?)=?`).run(sharePrefix.length, sharePrefix);
       }
+      if (!db.prepare("PRAGMA table_info(account_notices)").all().some(column => column.name === "is_read")) {
+        db.exec("ALTER TABLE account_notices ADD COLUMN is_read INTEGER NOT NULL DEFAULT 0");
+      }
+      db.exec("CREATE INDEX IF NOT EXISTS account_notices_unread ON account_notices(recipient,seq DESC) WHERE is_read=0");
       if (!db.prepare("PRAGMA table_info(layout_exchange_submissions)").all().some(column => column.name === "result_status")) {
         db.exec("ALTER TABLE layout_exchange_submissions ADD COLUMN result_status TEXT");
       }
@@ -229,10 +234,16 @@ export function openLayoutExchange(db, accountStorage, secret, mail, runtime = {
   const dropListing = db.prepare("DELETE FROM layout_exchange_listings WHERE id=? AND author=?");
   const getShare = db.prepare("SELECT * FROM layout_exchange_shares WHERE id=? AND recipient=? AND expires>?");
   const shareSender = db.prepare("SELECT username_enc,CASE WHEN has_email=1 THEN email_enc END AS email_enc FROM users WHERE id=? AND locked=0");
-  const noticeList = db.prepare(`SELECT n.seq,n.kind,n.created,s.id,s.payload,s.accepted FROM account_notices n
+  const noticeList = db.prepare(`SELECT n.seq,n.kind,n.created,n.is_read,s.id,s.payload,s.accepted FROM account_notices n
     LEFT JOIN layout_exchange_shares s ON n.kind='layout_share' AND s.id=n.ref AND s.recipient=n.recipient
     WHERE n.recipient=? AND n.seq<? AND n.expires>? AND (n.kind<>'login_ip' OR ?)
       AND (n.kind='login_ip' OR ?) ORDER BY n.seq DESC LIMIT ?`);
+  const lastNotice = db.prepare("SELECT seq FROM account_notices WHERE recipient=? AND expires>? ORDER BY seq DESC LIMIT 1");
+  const lastUnread = db.prepare(`SELECT seq FROM account_notices WHERE recipient=? AND seq>? AND expires>? AND is_read=0
+    AND (kind<>'login_ip' OR ?) AND (kind='login_ip' OR ?) ORDER BY seq DESC LIMIT 1`);
+  const readNotice = db.prepare(`UPDATE account_notices SET is_read=1
+    WHERE recipient=? AND seq=? AND expires>? AND is_read=0`);
+  const hasReadNotice = db.prepare("SELECT 1 FROM account_notices WHERE recipient=? AND seq=? AND expires>? AND is_read=1");
   const noticeDetail = db.prepare(`SELECT n.seq,n.kind,n.created,n.expires,n.ref,s.id,s.sender,s.payload,s.accepted,u.avatar_enc
     FROM account_notices n LEFT JOIN layout_exchange_shares s
     ON n.kind='layout_share' AND s.id=n.ref AND s.recipient=n.recipient
@@ -298,12 +309,27 @@ export function openLayoutExchange(db, accountStorage, secret, mail, runtime = {
     return open("share2:" + uid + ":" + row.id, raw.subarray(sharePrefix.length));
   }
 
+  function latestNotice(uid, now) {
+    return lastNotice.get(uid, now)?.seq ?? 0;
+  }
+
+  function latestUnreadNotice(uid, through, now, options) {
+    const includeLogin = !options || Boolean(options.language);
+    return lastUnread.get(uid, through, now, Number(includeLogin), Number(!options?.securityOnly))?.seq ?? 0;
+  }
+
+  function markNoticeRead(uid, seq, now) {
+    if (readNotice.run(uid, seq, now).changes) return true;
+    return hasReadNotice.get(uid, seq, now) ? false : null;
+  }
+
   function notifications(uid, before, now, limit, { language, securityOnly } = {}) {
     return noticeList.all(uid, before, now, Number(Boolean(language)), Number(!securityOnly), limit).map(row => {
-      if (row.kind === "login_ip") return loginAlerts.message(uid, row, language);
-      if (row.kind === "avatar_rejected" || row.kind === "layout_icon_rejected") return { id: -row.seq, kind: row.kind, publishedAt: row.created };
+      const read = Boolean(row.is_read);
+      if (row.kind === "login_ip") return { ...loginAlerts.message(uid, row, language), read };
+      if (row.kind === "avatar_rejected" || row.kind === "layout_icon_rejected") return { id: -row.seq, kind: row.kind, publishedAt: row.created, read };
       const { notice } = readShare(row, uid);
-      return { id: -row.seq, publishedAt: row.created, layoutName: notice.name, accepted: row.accepted !== null };
+      return { id: -row.seq, publishedAt: row.created, layoutName: notice.name, accepted: row.accepted !== null, read };
     });
   }
 
@@ -706,6 +732,7 @@ export function openLayoutExchange(db, accountStorage, secret, mail, runtime = {
   }
 
   return { loginAlerts, rejectedText, rejectedButtons, completeIcon, checkSubmission, allowSubmission, submit, notifications, notification, deleteNotification, page, marketPage, games, detail, publisher, setEngagement,
+    latestNotice, latestUnreadNotice, markNoticeRead,
     deleteListing, importLayout, markUsed, review, start, maintain,
     async close() {
       clearInterval(timer);
