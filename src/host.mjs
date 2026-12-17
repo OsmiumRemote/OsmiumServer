@@ -32,35 +32,46 @@ let proxyTrust = createProxyTrust(process.env, ipv4);
 const extractVerifiedIp = req => proxyTrust.verifiedIp(req);
 
 const HOST_HEADER_RE = /^(?:[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)*|\[[0-9a-fA-F:]+\])(?::\d{1,5})?$/;
-const PUBLIC_HOST = new URL(PUBLIC_ORIGIN).host;
+const publicUrl = new URL(PUBLIC_ORIGIN);
+if (!["http:", "https:"].includes(publicUrl.protocol) || publicUrl.username || publicUrl.password ||
+    publicUrl.pathname !== "/" || publicUrl.search || publicUrl.hash) throw new Error("Invalid PUBLIC_ORIGIN");
 
 function sanitizeHostHeader(raw) {
     if (typeof raw !== "string") return "";
-    const candidate = raw.split(",")[0].trim();
+    const candidate = raw.trim();
     if (!candidate || candidate.length > 255 || !HOST_HEADER_RE.test(candidate)) return "";
-    return candidate;
+    return URL.canParse("https://" + candidate) ? candidate : "";
 }
 
-function buildWebRequest(req, bodyBuffer = null, signal = undefined) {
-    const rawUrl = typeof req.url === "string" && req.url.length > 0 ? req.url : "/";
-    if (rawUrl.length > 4096 || !rawUrl.startsWith("/") || rawUrl.startsWith("//") || /[\r\n\0]/.test(rawUrl)) {
+function requestTarget(req) {
+    const rawUrl = req.url;
+    if (!rawUrl || rawUrl.length > 4096 || !rawUrl.startsWith("/") || rawUrl.startsWith("//") ||
+        /[\\#\u0000-\u001f\u007f]/.test(rawUrl) || !sanitizeHostHeader(req.headers.host) ||
+        ["TRACE", "TRACK", "CONNECT"].includes(req.method)) {
         throw Object.assign(new Error("Invalid request target"), { statusCode: 400 });
     }
+    const url = new URL(rawUrl, publicUrl);
+    if (url.origin !== publicUrl.origin || url.pathname !== rawUrl.split("?", 1)[0]) {
+        throw Object.assign(new Error("Invalid request path"), { statusCode: 400 });
+    }
+    for (const name of ["host", "authorization", "origin", "x-stoken", "x-ltoken", "x-client-version", "x-osmium-client-scope"]) {
+        if (req.headersDistinct[name]?.length > 1) {
+            throw Object.assign(new Error("Ambiguous request header"), { statusCode: 400 });
+        }
+    }
+    return url;
+}
+
+function buildWebRequest(req, url, bodyBuffer = null, signal = undefined) {
     const proxied = proxyTrust.forwardsRequest(req);
     const protoHeader = proxied ? String(req.headers["x-forwarded-proto"] || "").split(",")[0].trim().toLowerCase() : "";
-    const hostHeader = (proxied && sanitizeHostHeader(req.headers["x-forwarded-host"]))
-        || sanitizeHostHeader(req.headers.host)
-        || PUBLIC_HOST;
-    const scheme = req.socket.encrypted ? "https" : protoHeader === "http" || protoHeader === "https"
-        ? protoHeader
-        : (PUBLIC_ORIGIN.startsWith("http://") ? "http" : "https");
-    const url = `${scheme}://${hostHeader}${rawUrl}`;
 
     const headers = new Headers();
     for (const [k, v] of Object.entries(req.headers)) {
         if (v === undefined) continue;
         const lower = k.toLowerCase();
-        if (["x-helper", "x-osmium-peer-ip", "x-real-ip", "x-forwarded-for", "cf-connecting-ip"].includes(lower)) continue;
+        if (["host", "forwarded", "x-helper", "x-osmium-peer-ip", "x-real-ip", "cf-connecting-ip"].includes(lower) ||
+            lower.startsWith("x-forwarded-") || (lower === "upgrade" && !req.upgrade)) continue;
         if (lower === "x-osmium-geo-country" || lower === "x-osmium-geo-region" || lower === "x-osmium-geo-city") continue;
         if (!proxied && (lower === "cf-ipcountry" || lower === "x-geo-region" || lower === "x-geo-city")) {
             continue;
@@ -71,6 +82,7 @@ function buildWebRequest(req, bodyBuffer = null, signal = undefined) {
             headers.set(k, v);
         }
     }
+    headers.set("Host", url.host);
     headers.set("CF-Connecting-IP", extractVerifiedIp(req));
 
     const method = (req.method || "GET").toUpperCase();
@@ -94,12 +106,26 @@ function buildWebRequest(req, bodyBuffer = null, signal = undefined) {
     return webReq;
 }
 
-function readNodeRequestBody(req, maxBytes = 2 * 1024 * 1024, respondOnLimit = false) {
+function readNodeRequestBody(req, maxBytes = 2 * 1024 * 1024) {
     return new Promise((resolve, reject) => {
         function tooLarge() {
-            reject(Object.assign(new Error("Payload too large"), { statusCode: 413 }));
-            if (respondOnLimit) req.pause();
-            else req.destroy();
+            let drained = 0;
+            const finish = () => {
+                clearTimeout(timer);
+                req.off("data", drain);
+                req.off("end", finish);
+                req.off("close", finish);
+                reject(Object.assign(new Error("Payload too large"), { statusCode: 413 }));
+            };
+            const drain = bytes => {
+                drained += bytes.length;
+                if (drained >= 2 * 1024 * 1024) finish();
+            };
+            const timer = setTimeout(finish, 750).unref();
+            req.on("data", drain);
+            req.once("end", finish);
+            req.once("close", finish);
+            req.resume();
         }
         const method = (req.method || "GET").toUpperCase();
         if (method === "GET" || method === "HEAD") {
@@ -126,6 +152,7 @@ function readNodeRequestBody(req, maxBytes = 2 * 1024 * 1024, respondOnLimit = f
             total += chunk.length;
             if (total > maxBytes) {
                 settled = true;
+                chunks.length = 0;
                 tooLarge();
                 return;
             }
@@ -200,7 +227,7 @@ async function bootstrap() {
         console.log("[OsmiumServer] Redis disabled (REDIS_ENABLED=false); ephemeral cache in memory only.");
     }
 
-    const stateStore = new HybridStateStore(db, redisClient);
+    const stateStore = new HybridStateStore(db, redisClient, appSecret);
     await stateStore.hydrate();
     console.log("[OsmiumServer] State hydrated from SQLite + Redis.");
 
@@ -312,6 +339,9 @@ async function bootstrap() {
     if (Boolean(MAIN_TLS_CERT) !== Boolean(MAIN_TLS_KEY)) throw new Error("MAIN_TLS_CERT and MAIN_TLS_KEY must be set together");
     const tls = MAIN_TLS_CERT ? { cert: readFileSync(MAIN_TLS_CERT), key: readFileSync(MAIN_TLS_KEY), minVersion: "TLSv1.2" } : null;
     const handleHttp = async (req, res) => {
+        res.setHeader("X-Content-Type-Options", "nosniff");
+        res.setHeader("Referrer-Policy", "no-referrer");
+        res.setHeader("Cache-Control", "no-store");
         const abort = new AbortController();
         res.once("close", () => abort.abort());
         try {
@@ -333,10 +363,9 @@ async function bootstrap() {
                 const relayIp = proxyTrust.secureRelayTraffic(req) ? extractVerifiedIp(req) : "";
                 return await communityRelay.serveControlOrigin(req, res, relayIp);
             }
-            const path = req.url?.split("?", 1)[0];
-            const bodyLimit = app.bodyLimit(path);
-            const body = await readNodeRequestBody(req, bodyLimit, bodyLimit !== undefined);
-            const webReq = buildWebRequest(req, body, abort.signal);
+            const url = requestTarget(req);
+            const body = await readNodeRequestBody(req, app.bodyLimit(url.pathname));
+            const webReq = buildWebRequest(req, url, body, abort.signal);
             const webResp = await app.fetch(webReq, execCtx);
             if (!res.destroyed) await sendWebResponse(res, webResp);
         } catch (err) {
@@ -351,7 +380,7 @@ async function bootstrap() {
                 if (!res.writableEnded) res.end(JSON.stringify({ ok: false, code: 1003 }));
                 return;
             }
-            console.error("[OsmiumServer] HTTP request error:", err?.message || err);
+            console.error("[OsmiumServer] HTTP request failed");
             if (!res.headersSent) {
                 res.writeHead(500, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" });
             }
@@ -378,7 +407,11 @@ async function bootstrap() {
             if (storageLink?.accept(req, socket, head)) return;
             const relayIp = proxyTrust.secureRelayTraffic(req) ? extractVerifiedIp(req) : "";
             if (await communityRelay.handleUpgrade(req, socket, head, relayIp, proxyTrust.isRelayCdnIngress(req))) return;
-            const webReq = buildWebRequest(req, null);
+            const url = requestTarget(req);
+            if (req.method !== "GET" || req.headers.upgrade?.toLowerCase() !== "websocket") {
+                return socket.end("HTTP/1.1 400 Bad Request\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
+            }
+            const webReq = buildWebRequest(req, url);
             const webResp = await app.fetch(webReq, execCtx);
 
             if (webResp.status === 101 && webResp.webSocket) {
@@ -419,7 +452,7 @@ async function bootstrap() {
                 } catch {}
                 return;
             }
-            console.error("[OsmiumServer] WS upgrade error:", err?.message || err);
+            console.error("[OsmiumServer] WS upgrade failed");
             try {
                 if (!socket.destroyed && socket.writable) {
                     socket.write("HTTP/1.1 500 Internal Server Error\r\nConnection: close\r\n\r\n");

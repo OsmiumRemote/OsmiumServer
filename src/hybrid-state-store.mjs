@@ -1,4 +1,45 @@
 import Redis from "ioredis";
+import { createCipheriv, createDecipheriv, createHmac, randomBytes } from "node:crypto";
+
+const privateTables = new Set([
+    "ltoken_sessions", "challenges", "challenge_results", "result_tickets", "otp_codes",
+    "active_sessions", "pending_sessions", "qr_login_sessions", "oauth_login_sessions",
+    "totp_setup_sessions", "two_fa_login_sessions", "recovery_lookup_sessions"
+]);
+const privateFormat = "state:sealed:v1";
+
+function privateState(secret) {
+    if (!secret || secret.length < 32) return null;
+    const derive = label => createHmac("sha256", secret).update("osmium:redis:v1:" + label).digest();
+    const encKey = derive("data");
+    const indexKey = derive("index");
+    return {
+        index(table, pk) {
+            return "v1:" + createHmac("sha256", indexKey).update(table + ":" + pk).digest("base64url");
+        },
+        seal(key, value) {
+            const iv = randomBytes(12);
+            const cipher = createCipheriv("aes-256-gcm", encKey, iv);
+            cipher.setAAD(Buffer.from(key));
+            const data = Buffer.concat([iv, cipher.update(value, "utf8"), cipher.final(), cipher.getAuthTag()]);
+            return "v1:" + data.toString("base64url");
+        },
+        open(key, value) {
+            if (!value.startsWith("v1:")) throw new Error("Invalid state format");
+            const data = Buffer.from(value.slice(3), "base64url");
+            if (data.length < 29) throw new Error("Invalid state size");
+            const decipher = createDecipheriv("aes-256-gcm", encKey, data.subarray(0, 12));
+            decipher.setAAD(Buffer.from(key));
+            decipher.setAuthTag(data.subarray(-16));
+            return Buffer.concat([decipher.update(data.subarray(12, -16)), decipher.final()]).toString("utf8");
+        }
+    };
+}
+
+async function executeRedis(transaction) {
+    const results = await transaction.exec();
+    if (!results || results.some(([error]) => error)) throw new Error("Redis state write failed");
+}
 
 
 
@@ -68,7 +109,7 @@ const TABLE_SPECS = Object.freeze({
     ltoken_sessions: {
         backend: "redis",
         pk: ["user_id", "device_id"],
-        cols: ["user_id", "device_id", "ltoken", "expires_at", "token_scope"],
+        cols: ["user_id", "device_id", "ltoken", "expires_at", "token_scope", "binding"],
         defaults: { token_scope: "client" },
         ttlCol: "expires_at",
         defaultTtlMs: 24 * 3600 * 1000
@@ -612,9 +653,10 @@ function selectCandidates(table, rows, where, params) {
 }
 
 export class HybridStateStore {
-    constructor(sqliteDb, redisClient) {
+    constructor(sqliteDb, redisClient, secret) {
         this.sqliteDb = sqliteDb;
         this.redis = redisClient;
+        this.privateState = redisClient ? privateState(secret) : null;
         this.tables = new Map();
         for (const name of Object.keys(TABLE_SPECS)) {
             this.tables.set(name, name === "user_seen_devices" ? new AccountDeviceRows() : new Map());
@@ -637,8 +679,8 @@ export class HybridStateStore {
         const prev = this._writeChains.get(key) || Promise.resolve();
         const next = prev
             .then(fn)
-            .catch((err) => {
-                console.error(`[HybridStateStore] Redis write-through error (${key}):`, err?.message || err);
+            .catch(() => {
+                console.error("[HybridStateStore] Redis write-through failed for", key.split(":", 1)[0]);
             });
         this._writeChains.set(key, next);
         this._pendingWrites.add(next);
@@ -654,6 +696,16 @@ export class HybridStateStore {
         while (this._pendingWrites.size > 0) {
             await Promise.allSettled(Array.from(this._pendingWrites));
         }
+    }
+
+    _restoreSession(row, legacy, now) {
+        if (!this.sqliteDb) return true;
+        const device = this._getSqliteStmt(
+            "SELECT stoken_hmac, token_scope FROM user_devices WHERE user_id=? AND device_id=? AND stoken_expires_at>?"
+        ).get(row.user_id, row.device_id, Math.floor(now / 1000));
+        if (!device?.stoken_hmac || device.token_scope !== (row.token_scope || "client")) return false;
+        if (legacy) row.binding = device.stoken_hmac;
+        return row.binding === device.stoken_hmac;
     }
 
     async hydrate() {
@@ -674,8 +726,11 @@ export class HybridStateStore {
 
         
         if (this.redis) {
+            const migrate = this.privateState && !await this.redis.get(privateFormat);
             for (const [tableName, spec] of Object.entries(TABLE_SPECS)) {
                 if (spec.backend !== "redis") continue;
+                const codec = privateTables.has(tableName) ? this.privateState : null;
+                if (privateTables.has(tableName) && !codec) continue;
                 const idxKey = `idx:${tableName}`;
                 const pkKeys = await this.redis.smembers(idxKey);
                 if (!pkKeys || pkKeys.length === 0) continue;
@@ -687,6 +742,7 @@ export class HybridStateStore {
                     const keySlice = pkKeys.slice(offset, offset + BATCH);
                     const dataKeys = keySlice.map((pk) => `st:${tableName}:${pk}`);
                     const rawVals = await this.redis.mget(...dataKeys);
+                    const legacy = [];
 
                     for (let i = 0; i < keySlice.length; i++) {
                         const raw = rawVals[i];
@@ -694,16 +750,49 @@ export class HybridStateStore {
                             staleMembers.push(keySlice[i]);
                             continue;
                         }
+                        const old = codec && !keySlice[i].startsWith("v1:");
+                        if (old && !migrate) continue;
+                        let parsed;
                         try {
-                            const parsed = JSON.parse(raw);
-                            if (spec.ttlCol && Number(parsed[spec.ttlCol] || 0) > 0 && Number(parsed[spec.ttlCol]) <= now) {
-                                staleMembers.push(keySlice[i]);
-                                continue;
-                            }
-                            tbl.set(keySlice[i], { ...spec.defaults, ...parsed });
+                            parsed = JSON.parse(codec && !old ? codec.open(dataKeys[i], raw) : raw);
                         } catch {
-                            staleMembers.push(keySlice[i]);
+                            if (!codec) staleMembers.push(keySlice[i]);
+                            continue;
                         }
+                        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) continue;
+                        const pk = makePkKey(spec, parsed);
+                        if ((codec && !old ? codec.index(tableName, pk) : pk) !== keySlice[i]) continue;
+                        if ((spec.ttlCol && !(Number(parsed[spec.ttlCol]) > now)) ||
+                            (tableName === "ltoken_sessions" && !this._restoreSession(parsed, old, now))) {
+                            staleMembers.push(keySlice[i]);
+                            continue;
+                        }
+                        if (old) legacy.push({ pk, key: dataKeys[i], parsed });
+                        else tbl.set(pk, { ...spec.defaults, ...parsed });
+                    }
+                    if (legacy.length) {
+                        const ttl = this.redis.pipeline();
+                        for (const row of legacy) ttl.pttl(row.key);
+                        const started = Date.now();
+                        const remaining = await ttl.exec();
+                        const batch = this.redis.multi();
+                        for (const [i, row] of legacy.entries()) {
+                            const [error, ms] = remaining[i];
+                            if (error) throw new Error("Cannot determine Redis state lifetime");
+                            const id = codec.index(tableName, row.pk);
+                            const key = `st:${tableName}:${id}`;
+                            const usable = ms === -1
+                                ? (spec.ttlCol ? Number(row.parsed[spec.ttlCol]) - Date.now() : spec.defaultTtlMs)
+                                : ms - (Date.now() - started);
+                            if (usable > 0) {
+                                batch.set(key, codec.seal(key, JSON.stringify(row.parsed)), "PX", usable);
+                                batch.sadd(idxKey, id);
+                                tbl.set(row.pk, { ...spec.defaults, ...row.parsed });
+                            }
+                            batch.del(row.key);
+                            batch.srem(idxKey, row.pk);
+                        }
+                        await executeRedis(batch);
                     }
                 }
 
@@ -711,6 +800,7 @@ export class HybridStateStore {
                     try { await this.redis.srem(idxKey, ...staleMembers.slice(offset, offset + BATCH)); } catch {}
                 }
             }
+            if (migrate) await this.redis.set(privateFormat, "1");
         }
     }
 
@@ -743,14 +833,17 @@ export class HybridStateStore {
             if (spec.ttlCol && Number(copy[spec.ttlCol] || 0) > 0) {
                 ttlMs = Math.max(5000, Number(copy[spec.ttlCol]) - Date.now() + 5000);
             }
-            const dataKey = `st:${tableName}:${pkKey}`;
+            const codec = privateTables.has(tableName) ? this.privateState : null;
+            if (privateTables.has(tableName) && !codec) return;
+            const id = codec ? codec.index(tableName, pkKey) : pkKey;
+            const dataKey = `st:${tableName}:${id}`;
             const idxKey = `idx:${tableName}`;
             const serialized = JSON.stringify(copy);
-            this._enqueueRedis(`${tableName}:${pkKey}`, async () => {
-                const pipe = this.redis.pipeline();
-                pipe.set(dataKey, serialized, "PX", Math.floor(ttlMs));
-                pipe.sadd(idxKey, pkKey);
-                await pipe.exec();
+            this._enqueueRedis(`${tableName}:${id}`, async () => {
+                const pipe = this.redis.multi();
+                pipe.set(dataKey, codec ? codec.seal(dataKey, serialized) : serialized, "PX", Math.floor(ttlMs));
+                pipe.sadd(idxKey, id);
+                await executeRedis(pipe);
             });
         }
     }
@@ -771,13 +864,15 @@ export class HybridStateStore {
         }
 
         if (spec.backend === "redis" && this.redis) {
-            const dataKey = `st:${tableName}:${pkKey}`;
+            const id = privateTables.has(tableName) ? this.privateState?.index(tableName, pkKey) : pkKey;
+            if (!id) return;
+            const dataKey = `st:${tableName}:${id}`;
             const idxKey = `idx:${tableName}`;
-            this._enqueueRedis(`${tableName}:${pkKey}`, async () => {
-                const pipe = this.redis.pipeline();
+            this._enqueueRedis(`${tableName}:${id}`, async () => {
+                const pipe = this.redis.multi();
                 pipe.del(dataKey);
-                pipe.srem(idxKey, pkKey);
-                await pipe.exec();
+                pipe.srem(idxKey, id);
+                await executeRedis(pipe);
             });
         }
     }

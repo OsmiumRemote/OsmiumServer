@@ -10,6 +10,7 @@ import { openLayoutExchange, submissionBodyLimit } from "./layout-exchange/store
 import { openLayoutReview } from "./layout-exchange/review.mjs";
 import { isReleasePath, openReleasePortal } from "./release/portal.mjs";
 import { deviceAnnotationsBodyLimit, deviceAnnotationsPath } from "./device-annotations.mjs";
+import { TOUCH_LAYOUTS_MAX_BYTES } from "./touch-layouts.mjs";
 
 export const contract = 1;
 export { OsmiumSignalingHub as Hub };
@@ -72,8 +73,13 @@ export function createBusiness(shared, pin) {
     if (path === messageReadPath) return messageReadBodyLimit;
     if (path === "/api/account/layout-exchange/submit") return submissionBodyLimit;
     if (path === deviceAnnotationsPath) return deviceAnnotationsBodyLimit;
+    if (path === "/api/account/touch-layouts") return TOUCH_LAYOUTS_MAX_BYTES;
+    if (path === "/api/account/profile") return 98304;
+    if (path === "/api/account/quick-launch/apps") return 163840;
+    if (path === "/api/account/shell-credentials") return 22500;
     if (path === "/api/account/layout-exchange/import" || path === "/api/account/layout-exchange/delete" ||
         path === "/api/account/layout-exchange/engagement" || path === "/api/account/devices/update") return 512;
+    return 16384;
   }
 
   return {

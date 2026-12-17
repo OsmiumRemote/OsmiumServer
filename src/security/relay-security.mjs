@@ -282,7 +282,7 @@ export function createRelaySecurity(dependencies) {
       return removed;
     },
 
-    async create(owner, input) {
+    async create(owner, input, authorized) {
       const now = this.clock();
       this.pruneUnconnectedNodes(now);
       const settings = nodeSettings(input);
@@ -295,6 +295,7 @@ export function createRelaySecurity(dependencies) {
         if (!isPublicIPv4(record?.ip)) return null;
         ip = record.ip;
       }
+      if (authorized && !authorized()) return null;
       if (this.db.prepare("SELECT count(*) AS total FROM community_nodes WHERE owner=?").get(owner).total >= 20) return null;
       const id = randomUUID(), password = secret();
       const inserted = this.db.prepare(`INSERT INTO community_nodes
@@ -311,7 +312,7 @@ export function createRelaySecurity(dependencies) {
         password, ...(this.cdnControlOrigin && { controlEndpoint: this.cdnControlOrigin.origin }) };
     },
 
-    async edit(owner, input) {
+    async edit(owner, input, authorized) {
       const id = input.id;
       const settings = nodeSettings(input);
       if (typeof id !== "string" || !/^[a-f0-9-]{36}$/.test(id) || !settings) return { status: 400 };
@@ -329,6 +330,7 @@ export function createRelaySecurity(dependencies) {
       } else if (settings.hostname) {
         settings.ip = current.ip;
       }
+      if (authorized && !authorized()) return { status: 401 };
       const endpointChanged = !sameEndpoint(current, settings);
       const { name, name_key, ip, hostname, ddns, management_port, user_port,
         upload_limit_mbps, download_limit_mbps } = settings;

@@ -98,6 +98,9 @@ export function openReleaseAuth(store, env, helpers, {
   function requireStage(ctx, ...stages) {
     requireRelease(ctx.auth && stages.includes(ctx.auth.session.stage), 401);
     const { session, account } = ctx.auth;
+    const now = Date.now();
+    requireRelease(sessions.get(ctx.auth.key) === session && session.expires > now &&
+      now - session.lastSeen <= idleLifetime, 401);
     if (session.stage !== "ready") {
       requireRelease(ctx.ip === session.originIp && ctx.userAgent === session.userAgent, 401);
     }
@@ -207,6 +210,7 @@ export function openReleaseAuth(store, env, helpers, {
       requireRelease(await matchesPassword(account, input.initialPassword), 401);
     }
     const password = await store.passwordHash(releasePassword(input.password, email));
+    requireStage(ctx, "password");
     requireRelease(store.db.prepare(`UPDATE release_users SET active=1,password=?,revision=revision+1
       WHERE id=? AND active=0 AND disabled=0 AND revision=?`)
       .run(store.seal(account.id + ":password", password), account.id, account.revision).changes, 409);
@@ -229,12 +233,14 @@ export function openReleaseAuth(store, env, helpers, {
     const secret = enrolling ? session.enrollSecret : account.totp && store.open(account.id + ":totp", account.totp);
     requireRelease(secret && (enrolling ? !account.totp : Boolean(account.totp)), 409);
     limit("totp-account", account.id, 12, authLifetime);
+    requireRelease(session.failures < 5, 401);
     session.failures++;
-    if (session.failures >= 5) {
+    const verified = await helpers.verifyTotpCode(secret, input.code, Date.now(), account.totp_step);
+    requireStage(ctx, session.stage);
+    if (!verified.ok && session.failures >= 5) {
       sessions.delete(key);
       cookie(ctx.res, "", 0);
     }
-    const verified = await helpers.verifyTotpCode(secret, input.code, Date.now(), account.totp_step);
     requireRelease(verified.ok, 401, 3006);
     const verifiedStep = verified.matchedStep;
     const saved = enrolling ? store.seal(account.id + ":totp", secret) : change === "disable" ? null : account.totp;
@@ -248,7 +254,8 @@ export function openReleaseAuth(store, env, helpers, {
   function onlineAdmin() {
     const threshold = Date.now() - lifetime;
     return [...sessions.values()].some(session => {
-      if (session.stage !== "ready" || session.presence <= threshold) return false;
+      if (session.stage !== "ready" || session.presence <= threshold || session.expires <= Date.now() ||
+          Date.now() - session.lastSeen > idleLifetime) return false;
       const account = store.user(session.user);
       return account?.role === "admin" && !account.disabled && account.revision === session.revision;
     });

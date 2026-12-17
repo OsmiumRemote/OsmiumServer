@@ -1,4 +1,4 @@
-import { verificationState } from "../hot/shared.mjs";
+import { readServiceText, verificationState } from "../hot/shared.mjs";
 import { acceptedAgreements, consentActions, consentPaths, legalManifest, legalRevision } from "../legal.mjs";
 import { readServicePolicy } from "../service-policy.mjs";
 import { REGISTRATION_LIMIT_MESSAGE } from "../registration-quota.mjs";
@@ -363,16 +363,21 @@ export function createCoreSecurity(dependencies) {
     return decoder.decode(plainBuf);
   }
 
+  async function derivePassword(password, pepperKey, salt, iterations) {
+    if (verificationState.passwordChecks >= 64) throw new AppError(429, ERR.RATE_LIMITED);
+    verificationState.passwordChecks++;
+    try {
+      const key = await crypto.subtle.importKey("raw", encoder.encode(password), "PBKDF2", false, ["deriveBits"]);
+      const derived = await crypto.subtle.deriveBits({ name: "PBKDF2", hash: "SHA-256", salt, iterations }, key, 256);
+      return new Uint8Array(await crypto.subtle.sign("HMAC", pepperKey, derived));
+    } finally {
+      verificationState.passwordChecks--;
+    }
+  }
+
   async function hashPassword(password, pepperKey, iterations = 1e5) {
     const salt = randomBytes(16);
-    const pwKey = await crypto.subtle.importKey("raw", encoder.encode(password), "PBKDF2", false, ["deriveBits"]);
-    const derived = await crypto.subtle.deriveBits({
-      name: "PBKDF2",
-      hash: "SHA-256",
-      salt,
-      iterations
-    }, pwKey, 256);
-    const peppered = new Uint8Array(await crypto.subtle.sign("HMAC", pepperKey, derived));
+    const peppered = await derivePassword(password, pepperKey, salt, iterations);
     return `v1$${iterations}$${toBase64Url(salt)}$${toBase64Url(peppered)}`;
   }
 
@@ -402,14 +407,7 @@ export function createCoreSecurity(dependencies) {
       return false;
     }
     if (salt.byteLength !== 16 || expected.byteLength !== 32) return false;
-    const pwKey = await crypto.subtle.importKey("raw", encoder.encode(password), "PBKDF2", false, ["deriveBits"]);
-    const derived = await crypto.subtle.deriveBits({
-      name: "PBKDF2",
-      hash: "SHA-256",
-      salt,
-      iterations
-    }, pwKey, 256);
-    const actual = new Uint8Array(await crypto.subtle.sign("HMAC", pepperKey, derived));
+    const actual = await derivePassword(password, pepperKey, salt, iterations);
     return actual.byteLength === expected.byteLength && crypto.subtle.timingSafeEqual(actual, expected);
   }
 
@@ -797,7 +795,7 @@ ${valid ? `<script nonce="${nonce}">
       if (idx <= 0) continue;
       const k = part.slice(0, idx).trim();
       const v = part.slice(idx + 1).trim();
-      if (k) map[k] = v;
+      if (k) map[k] = Object.hasOwn(map, k) ? "" : v;
     }
     return map;
   }
@@ -1175,6 +1173,15 @@ ${isAndroidHint ? `<script nonce="${nonce}">
     };
   }
 
+  async function fetchOAuth(url, options = {}, parse = JSON.parse) {
+    try {
+      const response = await fetch(url, { ...options, redirect: "error", signal: AbortSignal.timeout(10000) });
+      return parse(await readServiceText(response));
+    } catch {
+      throw new AppError(502, ERR.OAUTH_FAILED);
+    }
+  }
+
   async function exchangeOAuthCodeForProfile(provider, code, provCfg, codeVerifier = "") {
     if (provider === "google") {
       const tokenParams = {
@@ -1188,27 +1195,20 @@ ${isAndroidHint ? `<script nonce="${nonce}">
         tokenParams.code_verifier = codeVerifier;
       }
       const tokenBody = new URLSearchParams(tokenParams);
-      const tokResp = await fetch("https://oauth2.googleapis.com/token", {
+      const tokJson = await fetchOAuth("https://oauth2.googleapis.com/token", {
         method: "POST",
         headers: {
           "Content-Type": "application/x-www-form-urlencoded"
         },
-        body: tokenBody.toString(),
-        signal: AbortSignal.timeout(1e4)
+        body: tokenBody.toString()
       });
-      if (!tokResp.ok) throw new AppError(502, ERR.OAUTH_FAILED);
-      const tokJson = await tokResp.json();
       const accessToken = typeof tokJson?.access_token === "string" ? tokJson.access_token : "";
       if (!accessToken) throw new AppError(502, ERR.OAUTH_FAILED);
-      const infoResp = await fetch("https://openidconnect.googleapis.com/v1/userinfo", {
-        method: "GET",
+      const info = await fetchOAuth("https://openidconnect.googleapis.com/v1/userinfo", {
         headers: {
           Authorization: `Bearer ${accessToken}`
-        },
-        signal: AbortSignal.timeout(1e4)
+        }
       });
-      if (!infoResp.ok) throw new AppError(502, ERR.OAUTH_FAILED);
-      const info = await infoResp.json();
       const sub = typeof info?.sub === "string" ? info.sub.trim() : "";
       if (!sub) throw new AppError(502, ERR.OAUTH_FAILED);
       const rawEmail = typeof info?.email === "string" ? info.email.trim().toLowerCase() : "";
@@ -1226,35 +1226,20 @@ ${isAndroidHint ? `<script nonce="${nonce}">
     }
     if (provider === "qq") {
       const tokUrl = `https://graph.qq.com/oauth2.0/token?grant_type=authorization_code&client_id=${encodeURIComponent(provCfg.clientId)}&client_secret=${encodeURIComponent(provCfg.clientSecret)}&code=${encodeURIComponent(code)}&redirect_uri=${encodeURIComponent(provCfg.redirectUri)}&fmt=json`;
-      const tokResp = await fetch(tokUrl, {
-        method: "GET",
-        signal: AbortSignal.timeout(1e4)
-      });
-      if (!tokResp.ok) throw new AppError(502, ERR.OAUTH_FAILED);
-      const tokData = parseQqJsonOrForm(await tokResp.text());
+      const tokData = await fetchOAuth(tokUrl, {}, parseQqJsonOrForm);
       const accessToken = typeof tokData?.access_token === "string" ? tokData.access_token.trim() : "";
       if (!accessToken) throw new AppError(502, ERR.OAUTH_FAILED);
-      const meResp = await fetch(`https://graph.qq.com/oauth2.0/me?access_token=${encodeURIComponent(accessToken)}&unionid=1&fmt=json`, {
-        method: "GET",
-        signal: AbortSignal.timeout(1e4)
-      });
-      if (!meResp.ok) throw new AppError(502, ERR.OAUTH_FAILED);
-      const meData = parseQqJsonOrForm(await meResp.text());
+      const meData = await fetchOAuth(`https://graph.qq.com/oauth2.0/me?access_token=${encodeURIComponent(accessToken)}&unionid=1&fmt=json`, {}, parseQqJsonOrForm);
       const openid = typeof meData?.openid === "string" ? meData.openid.trim() : "";
       const unionid = typeof meData?.unionid === "string" ? meData.unionid.trim() : "";
       if (!openid) throw new AppError(502, ERR.OAUTH_FAILED);
       let nickname = "";
       let avatarUrl = "";
       try {
-        const uResp = await fetch(
-          `https://graph.qq.com/user/get_user_info?access_token=${encodeURIComponent(accessToken)}&oauth_consumer_key=${encodeURIComponent(provCfg.clientId)}&openid=${encodeURIComponent(openid)}`,
-          {
-            method: "GET",
-            signal: AbortSignal.timeout(1e4)
-          }
+        const uJson = await fetchOAuth(
+          `https://graph.qq.com/user/get_user_info?access_token=${encodeURIComponent(accessToken)}&oauth_consumer_key=${encodeURIComponent(provCfg.clientId)}&openid=${encodeURIComponent(openid)}`
         );
-        if (uResp.ok) {
-          const uJson = await uResp.json();
+        if (uJson) {
           nickname = typeof uJson?.nickname === "string" ? uJson.nickname.trim() : "";
           avatarUrl = typeof uJson?.figureurl_qq_2 === "string" && uJson.figureurl_qq_2.trim() ? uJson.figureurl_qq_2.trim() : typeof uJson?.figureurl_qq_1 === "string" ? uJson.figureurl_qq_1.trim() : "";
         }
@@ -1270,12 +1255,7 @@ ${isAndroidHint ? `<script nonce="${nonce}">
     }
     if (provider === "wechat") {
       const tokUrl = `https://api.weixin.qq.com/sns/oauth2/access_token?appid=${encodeURIComponent(provCfg.clientId)}&secret=${encodeURIComponent(provCfg.clientSecret)}&code=${encodeURIComponent(code)}&grant_type=authorization_code`;
-      const tokResp = await fetch(tokUrl, {
-        method: "GET",
-        signal: AbortSignal.timeout(1e4)
-      });
-      if (!tokResp.ok) throw new AppError(502, ERR.OAUTH_FAILED);
-      const tokJson = await tokResp.json();
+      const tokJson = await fetchOAuth(tokUrl);
       const accessToken = typeof tokJson?.access_token === "string" ? tokJson.access_token.trim() : "";
       const openid = typeof tokJson?.openid === "string" ? tokJson.openid.trim() : "";
       const unionid = typeof tokJson?.unionid === "string" ? tokJson.unionid.trim() : "";
@@ -1284,15 +1264,10 @@ ${isAndroidHint ? `<script nonce="${nonce}">
       let avatarUrl = "";
       let resolvedUid = unionid || openid;
       try {
-        const uResp = await fetch(
-          `https://api.weixin.qq.com/sns/userinfo?access_token=${encodeURIComponent(accessToken)}&openid=${encodeURIComponent(openid)}&lang=zh_CN`,
-          {
-            method: "GET",
-            signal: AbortSignal.timeout(1e4)
-          }
+        const uJson = await fetchOAuth(
+          `https://api.weixin.qq.com/sns/userinfo?access_token=${encodeURIComponent(accessToken)}&openid=${encodeURIComponent(openid)}&lang=zh_CN`
         );
-        if (uResp.ok) {
-          const uJson = await uResp.json();
+        if (uJson) {
           if (typeof uJson?.unionid === "string" && uJson.unionid.trim()) {
             resolvedUid = uJson.unionid.trim();
           }
@@ -1334,6 +1309,15 @@ ${isAndroidHint ? `<script nonce="${nonce}">
     if (prevLotExp > nowMs || inFlightGeetestLots.has(lotNumber)) {
       throw new AppError(403, ERR.CAPTCHA_FAILED);
     }
+    if (usedGeetestLots.size >= 4096) {
+      for (const [k, exp] of usedGeetestLots) {
+        if (exp > nowMs) break;
+        usedGeetestLots.delete(k);
+      }
+    }
+    if (inFlightGeetestLots.size >= 128 || usedGeetestLots.size + inFlightGeetestLots.size >= 65536) {
+      throw new AppError(429, ERR.RATE_LIMITED);
+    }
     inFlightGeetestLots.add(lotNumber);
     try {
       const signToken = await hmacSha256RawHex(captchaKey, lotNumber);
@@ -1344,38 +1328,26 @@ ${isAndroidHint ? `<script nonce="${nonce}">
         gen_time: genTime,
         sign_token: signToken
       });
-      let resp;
+      let data;
       try {
-        resp = await fetch(`https://gcaptcha4.geetest.com/validate?captcha_id=${encodeURIComponent(captchaId)}`, {
+        const resp = await fetch(`https://gcaptcha4.geetest.com/validate?captcha_id=${encodeURIComponent(captchaId)}`, {
           method: "POST",
+          redirect: "error",
           headers: {
             "Content-Type": "application/x-www-form-urlencoded"
           },
           body: body.toString(),
           signal: AbortSignal.timeout(8e3)
         });
-      } catch {
-        throw new AppError(502, ERR.CAPTCHA_UPSTREAM_ERROR);
-      }
-      if (!resp.ok) {
-        throw new AppError(502, ERR.CAPTCHA_UPSTREAM_ERROR);
-      }
-      let data;
-      try {
-        data = await resp.json();
+        data = JSON.parse(await readServiceText(resp));
       } catch {
         throw new AppError(502, ERR.CAPTCHA_UPSTREAM_ERROR);
       }
       if (typeof data !== "object" || data === null || !("result" in data) || data.result !== "success") {
         throw new AppError(403, ERR.CAPTCHA_FAILED);
       }
-      if (usedGeetestLots.size > 4096) {
-        for (const [k, exp] of usedGeetestLots) {
-          if (exp <= nowMs) usedGeetestLots.delete(k);
-        }
-        evictOldestEntries(usedGeetestLots, 4096);
-      }
-      usedGeetestLots.set(lotNumber, Date.now() + 36e4);
+      usedGeetestLots.delete(lotNumber);
+      usedGeetestLots.set(lotNumber, Date.now() + 601000);
     } finally {
       inFlightGeetestLots.delete(lotNumber);
     }
@@ -1898,11 +1870,11 @@ ${isAndroidHint ? `<script nonce="${nonce}">
   }
 
   function extractBearerOrHeader(request, headerName) {
-    const direct = request.headers.get(headerName);
-    if (direct) return direct.trim();
+    const direct = request.headers.get(headerName)?.trim() || "";
     const auth = request.headers.get("Authorization");
-    if (auth && auth.startsWith("Bearer ")) return auth.slice(7).trim();
-    return "";
+    const bearer = auth?.startsWith("Bearer ") ? auth.slice(7).trim() : "";
+    if (direct && bearer && direct !== bearer) throw new AppError(400, ERR.INVALID_INPUT);
+    return direct || bearer;
   }
 
   function requireOptionalDeviceSecret(raw) {
@@ -2275,6 +2247,16 @@ ${isAndroidHint ? `<script nonce="${nonce}">
       return this._checkIpRate(`${bucket}:${identity}`, limit, window, now);
     },
 
+    _signalingAuthCurrent(user, deviceId, token) {
+      if (!user?.id) return true;
+      if (typeof token !== "string" || !token.trim()) {
+        return this._hasActiveLtokenSession(user.id, deviceId, Date.now(), user.tokenScope);
+      }
+      const current = this._validateLtokenSession(token.trim());
+      return current.ok && current.userId === user.id && current.scope === user.tokenScope &&
+        (current.deviceId === deviceId || current.deviceId === "000000");
+    },
+
     async _refreshSignalingAuth(ws, msg, deviceId, meta, tracker, now) {
       if (!deviceId) return;
       const rl = this._limitSignaling("ws_auth", deviceId, now);
@@ -2283,9 +2265,11 @@ ${isAndroidHint ? `<script nonce="${nonce}">
         return;
       }
       const entry = this.devices.get(deviceId);
-      if (!entry) return;
+      if (entry?.ws !== ws || ws.closed) return;
       const prevUserId = entry.info.userId;
+      const current = () => !ws.closed && this.devices.get(deviceId) === entry && entry.info.userId === prevUserId;
       const authUser = await this._resolveWsAuthenticatedUser(tracker, msg.ltoken, null, deviceId);
+      if (!current()) return;
       if (!this._canAdmitOnline(deviceId, authUser?.id)) {
         this._sendError(ws, ERR.RATE_LIMITED);
         ws.close(1008);
@@ -2296,13 +2280,16 @@ ${isAndroidHint ? `<script nonce="${nonce}">
         return;
       }
       if (prevUserId && prevUserId !== authUser?.id) {
-        this._unindexUserOnlineDevice(prevUserId, deviceId);
         await this._terminateSessionsForUser(prevUserId, { includeHost: false, deviceId, now });
+        if (!current()) return;
       }
+      if (!this._signalingAuthCurrent(authUser, deviceId, msg.ltoken)) return this._sendError(ws, ERR.FORBIDDEN);
+      if (prevUserId && prevUserId !== authUser?.id) this._unindexUserOnlineDevice(prevUserId, deviceId);
       entry.info.userId = authUser?.id || null;
       entry.info.userName = authUser?.username || null;
       entry.info.accountLocked = Boolean(authUser?.locked);
-      entry.info.tokenScope = authUser?.tokenScope || (isWebClientOrigin(entry.info.wsClientOrigin) ? "web" : null);
+      entry.info.tokenScope = authUser?.tokenScope ||
+        (entry.info.tokenScope === "web" || isWebClientOrigin(entry.info.wsClientOrigin) ? "web" : null);
       if (entry.info.tokenScope === "web") {
         entry.info.osVersion = "Web";
         entry.info.allowRemote = false;
@@ -2467,32 +2454,35 @@ ${isAndroidHint ? `<script nonce="${nonce}">
       }
     },
 
+    _requireCurrentAuthorization(request, auth) {
+      const current = this._validateLtokenSession(extractBearerOrHeader(request, "X-LToken"));
+      if (!current.ok || current.userId !== auth.userId || current.deviceId !== auth.deviceId ||
+          current.scope !== auth.scope) throw new AppError(403, ERR.FORBIDDEN);
+      if (!auth.lockState.locked && this._getUserLockState(auth.userId).locked) {
+        throw new AppError(423, ERR.ACCOUNT_LOCKED);
+      }
+    },
+
+    _withAuthorizedWrite(request, auth, fn) {
+      return this._withUserWriteLock(auth.userId, () => {
+        this._requireCurrentAuthorization(request, auth);
+        return fn();
+      });
+    },
+
     async _withUserWriteLock(userId, fn) {
-      const now = Date.now();
-      if (this.userWriteLockMap.size > 5e3) {
-        for (const [uid, exp] of this.userWriteLockMap) {
-          if (exp <= now) this.userWriteLockMap.delete(uid);
-        }
-      }
-      let acquired = false;
       for (let i = 0; i < 4; i++) {
-        const curNow = Date.now();
-        const until = this.userWriteLockMap.get(userId) || 0;
-        if (until <= curNow) {
-          this.userWriteLockMap.set(userId, curNow + 3e4);
-          acquired = true;
-          break;
+        if (!this.userWriteLockMap.has(userId)) {
+          this.userWriteLockMap.set(userId, true);
+          try {
+            return await fn();
+          } finally {
+            this.userWriteLockMap.delete(userId);
+          }
         }
-        await new Promise((r) => setTimeout(r, 120));
+        if (i < 3) await new Promise((r) => setTimeout(r, 120));
       }
-      if (!acquired) {
-        throw new AppError(409, ERR.CONCURRENT_OPERATION);
-      }
-      try {
-        return await fn();
-      } finally {
-        this.userWriteLockMap.delete(userId);
-      }
+      throw new AppError(409, ERR.CONCURRENT_OPERATION);
     },
 
     _setUserLockState(userId, locked, lockedAt = 0) {
@@ -2520,7 +2510,7 @@ ${isAndroidHint ? `<script nonce="${nonce}">
       };
     },
 
-    _issueLtokenSession(userId, deviceId, ttlMs, now = Date.now(), lockInfo = null, tokenScope = "client") {
+    _issueLtokenSession(userId, deviceId, ttlMs, now, lockInfo, tokenScope, binding) {
       if (lockInfo && typeof lockInfo.locked === "boolean") {
         this._setUserLockState(userId, lockInfo.locked, lockInfo.lockedAt || now);
       }
@@ -2548,13 +2538,14 @@ ${isAndroidHint ? `<script nonce="${nonce}">
       const ltoken = generateToken(normScope === "web" ? "wlt_" : "lt_", 32);
       const expiresAt = now + ttlMs;
       this.ctx.storage.sql.exec(
-        `INSERT INTO ltoken_sessions (user_id, device_id, ltoken, expires_at, token_scope) VALUES (?, ?, ?, ?, ?)
-             ON CONFLICT(user_id, device_id) DO UPDATE SET ltoken = excluded.ltoken, expires_at = excluded.expires_at, token_scope = excluded.token_scope`,
+        `INSERT INTO ltoken_sessions (user_id, device_id, ltoken, expires_at, token_scope, binding) VALUES (?, ?, ?, ?, ?, ?)
+             ON CONFLICT(user_id, device_id) DO UPDATE SET ltoken = excluded.ltoken, expires_at = excluded.expires_at,
+               token_scope = excluded.token_scope, binding = excluded.binding`,
         userId,
         deviceId,
         ltoken,
         expiresAt,
-        normScope
+        normScope, binding
       );
       this.ltokenMap.set(ltoken, {
         userId,
@@ -2578,6 +2569,8 @@ ${isAndroidHint ? `<script nonce="${nonce}">
         this.userDeviceLtokenMap.delete(key);
       }
       this.ctx.storage.sql.exec("DELETE FROM ltoken_sessions WHERE user_id = ? AND device_id = ?", userId, deviceId);
+      this.ctx.storage.sql.exec("DELETE FROM oauth_login_sessions WHERE bind_user_id = ? AND device_id = ?", userId, deviceId);
+      this.ctx.storage.sql.exec("DELETE FROM qr_login_sessions WHERE mobile_user_id = ? AND mobile_device_id = ? AND status NOT IN ('confirmed', 'consumed')", userId, deviceId);
     },
 
     _revokeAllUserLtokens(userId) {
@@ -2588,6 +2581,9 @@ ${isAndroidHint ? `<script nonce="${nonce}">
         }
       }
       this.ctx.storage.sql.exec("DELETE FROM ltoken_sessions WHERE user_id = ?", userId);
+      this.ctx.storage.sql.exec("DELETE FROM oauth_login_sessions WHERE bind_user_id = ?", userId);
+      this.ctx.storage.sql.exec("DELETE FROM two_fa_login_sessions WHERE user_id = ?", userId);
+      this.ctx.storage.sql.exec("DELETE FROM totp_setup_sessions WHERE user_id = ?", userId);
     },
 
     async _getOrLoadDeviceClaim(tracker, deviceId) {
@@ -3371,7 +3367,8 @@ ${isAndroidHint ? `<script nonce="${nonce}">
       agreementsAccepted,
       registration = eventType === "register",
       tokenScope = "client",
-      deviceSecretHmac = ""
+      deviceSecretHmac = "",
+      authorize
     }) {
       const nowMs = Date.now();
       const nowSec = Math.floor(nowMs / 1e3);
@@ -3414,38 +3411,6 @@ ${isAndroidHint ? `<script nonce="${nonce}">
       const stokenExpiresAt = nowSec + Math.floor(stokenTtlMs / 1e3);
       const devNameEnc = await encryptField(keys.dataAesKey, effectiveDeviceName, userRow.id);
       const ipEnc = await encryptField(keys.dataAesKey, String(ip || "unknown").slice(0, 64), userRow.id);
-      const bound = await this._execD1(
-        tracker,
-        async () => tracker.recordBatch(
-          await this.env.DB.batch([
-            this.env.DB.prepare(
-              `INSERT INTO user_devices (user_id, device_id, device_name_enc, os_version, last_ip_enc, stoken_hmac, stoken_expires_at, token_scope, created_at, last_active_at)
-                         SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
-                         WHERE EXISTS(SELECT 1 FROM user_devices WHERE user_id=? AND device_id=?)
-                            OR (SELECT count(*) FROM user_devices WHERE user_id=?) < ?
-                         ON CONFLICT(user_id, device_id) DO UPDATE SET
-                           device_name_enc = excluded.device_name_enc,
-                           os_version = excluded.os_version,
-                           last_ip_enc = excluded.last_ip_enc,
-                           stoken_hmac = excluded.stoken_hmac,
-                           stoken_expires_at = excluded.stoken_expires_at,
-                           token_scope = excluded.token_scope,
-                           last_active_at = excluded.last_active_at`
-            ).bind(userRow.id, normDevId, devNameEnc, effectiveOsVersion, ipEnc, stokenHmac, stokenExpiresAt,
-              effectiveScope, nowMs, nowMs, userRow.id, normDevId, userRow.id, MAX_USER_DEVICES),
-            this.env.DB.prepare("UPDATE users SET last_accessed_at = ? WHERE id = ?").bind(nowMs, userRow.id),
-            ...(agreementsAccepted ? [this.env.DB.prepare(
-              `INSERT INTO agreement_acceptances (user_id, terms_hash, privacy_hash, first_accepted_at, last_accepted_at)
-               SELECT ?, ?, ?, ?, ? WHERE EXISTS (
-                 SELECT 1 FROM user_devices WHERE user_id = ? AND device_id = ? AND stoken_hmac = ?
-               )
-               ON CONFLICT (user_id, terms_hash, privacy_hash) DO UPDATE SET
-                 last_accepted_at = MAX(last_accepted_at, excluded.last_accepted_at)`
-            ).bind(userRow.id, legalManifest.terms, legalManifest.privacy, nowMs, nowMs, userRow.id, normDevId, stokenHmac)] : [])
-          ])
-        )
-      );
-      if (!bound[0]?.meta?.changes) return { ok: false, status: 403, code: ERR.DEVICE_LIMIT_EXCEEDED };
       const hasEmail = userRow.has_email === void 0 || userRow.has_email === null ? Boolean(userRow.email_enc) : Boolean(userRow.has_email);
       const hasPassword = userRow.has_password === void 0 || userRow.has_password === null ? true : Boolean(userRow.has_password);
       const hasRecoveryEmail = Boolean(userRow.has_recovery_email && userRow.recovery_email_enc && userRow.recovery_email_hmac);
@@ -3455,12 +3420,59 @@ ${isAndroidHint ? `<script nonce="${nonce}">
       const maskedRecoveryEmail = hasRecoveryEmail && recoveryEmail ? maskEmailForDisplay(recoveryEmail) : "";
       const username = await decryptField(keys.dataAesKey, userRow.username_enc, userRow.id);
       const avatar = userRow.avatar_enc ? await decryptField(keys.dataAesKey, userRow.avatar_enc, userRow.id) : null;
+      const bound = await this._execD1(
+        tracker,
+        async () => {
+          authorize?.();
+          return tracker.recordBatch(await this.env.DB.batch([
+            this.env.DB.prepare(
+              `INSERT INTO user_devices (user_id, device_id, device_name_enc, os_version, last_ip_enc, stoken_hmac, stoken_expires_at, token_scope, created_at, last_active_at)
+                         SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+                         WHERE EXISTS(SELECT 1 FROM users WHERE id=? AND token_version=? AND locked=? AND totp_enabled=?
+                           AND (? IS NULL OR password_enc=?))
+                           AND (EXISTS(SELECT 1 FROM user_devices WHERE user_id=? AND device_id=?)
+                             OR (SELECT count(*) FROM user_devices WHERE user_id=?) < ?)
+                         ON CONFLICT(user_id, device_id) DO UPDATE SET
+                           device_name_enc = excluded.device_name_enc,
+                           os_version = excluded.os_version,
+                           last_ip_enc = excluded.last_ip_enc,
+                           stoken_hmac = excluded.stoken_hmac,
+                           stoken_expires_at = excluded.stoken_expires_at,
+                           token_scope = excluded.token_scope,
+                           last_active_at = excluded.last_active_at`
+            ).bind(userRow.id, normDevId, devNameEnc, effectiveOsVersion, ipEnc, stokenHmac, stokenExpiresAt,
+              effectiveScope, nowMs, nowMs, userRow.id, userRow.token_version, Number(userRow.locked || 0),
+              Number(userRow.totp_enabled || 0), userRow.password_enc ?? null, userRow.password_enc ?? null,
+              userRow.id, normDevId, userRow.id, MAX_USER_DEVICES),
+            this.env.DB.prepare("UPDATE users SET last_accessed_at = ? WHERE id = ? AND changes() > 0").bind(nowMs, userRow.id),
+            ...(agreementsAccepted ? [this.env.DB.prepare(
+              `INSERT INTO agreement_acceptances (user_id, terms_hash, privacy_hash, first_accepted_at, last_accepted_at)
+               SELECT ?, ?, ?, ?, ? WHERE EXISTS (
+                 SELECT 1 FROM user_devices WHERE user_id = ? AND device_id = ? AND stoken_hmac = ?
+               )
+               ON CONFLICT (user_id, terms_hash, privacy_hash) DO UPDATE SET
+                 last_accepted_at = MAX(last_accepted_at, excluded.last_accepted_at)`
+            ).bind(userRow.id, legalManifest.terms, legalManifest.privacy, nowMs, nowMs, userRow.id, normDevId, stokenHmac)] : [])
+          ]));
+        }
+      );
+      if (!bound[0]?.meta?.changes) {
+        const current = await this.env.DB.prepare(
+          "SELECT token_version, locked, totp_enabled, password_enc FROM users WHERE id=?"
+        ).bind(userRow.id).first();
+        if (!current || current.token_version !== userRow.token_version ||
+            Boolean(current.locked) !== Boolean(userRow.locked) || Boolean(current.totp_enabled) !== Boolean(userRow.totp_enabled) ||
+            (userRow.password_enc && userRow.password_enc !== current.password_enc)) {
+          return { ok: false, status: 403, code: ERR.FORBIDDEN };
+        }
+        return { ok: false, status: 403, code: ERR.DEVICE_LIMIT_EXCEEDED };
+      }
       const isLocked = Boolean(userRow.locked);
       const lockedAt = isLocked ? Number(userRow.locked_at || nowMs) : null;
       const ltokenInfo = this._issueLtokenSession(userRow.id, normDevId, ltokenTtlMs, nowMs, {
         locked: isLocked,
         lockedAt: lockedAt || 0
-      }, effectiveScope);
+      }, effectiveScope, stokenHmac);
       this._upsertSeenUserDevice(userRow.id, {
         deviceId: normDevId,
         rawDeviceName: effectiveDeviceName,
@@ -3510,6 +3522,9 @@ ${isAndroidHint ? `<script nonce="${nonce}">
         console.warn("[LoginAlert] Notification failed", error.code || error.name);
       }
       await this._recordLoginHistory(keys, userRow.id, normDevId, effectiveDeviceName, effectiveOsVersion, ip, eventType);
+      if (!this._validateLtokenSession(ltokenInfo.ltoken).ok) {
+        return { ok: false, status: 403, code: ERR.FORBIDDEN };
+      }
       this.ctx.waitUntil(this._broadcastAccountDevicesSync(userRow.id));
       return {
         ok: true,
@@ -4343,22 +4358,25 @@ ${isAndroidHint ? `<script nonce="${nonce}">
         const confirmDelayMs = cfg.ttl.qrConfirmDelayMs;
         const confirmUnlockAt = now + confirmDelayMs;
         const avatarEnc = profile.avatar ? await encryptField(keys.dataAesKey, profile.avatar, qrId) : null;
-        this.ctx.storage.sql.exec(
+        const confirmed = this.ctx.storage.sql.exec(
           `UPDATE qr_login_sessions
                  SET status = 'awaiting_confirm',
+                     scan_nonce = NULL,
                      mobile_username = ?,
                      mobile_avatar_enc = ?,
                      confirm_token_hash = ?,
                      confirm_unlock_at = ?,
                      updated_at = ?
-                 WHERE qr_id = ? AND status = 'captcha_pending'`,
+                 WHERE qr_id = ? AND status = 'captcha_pending' AND scan_nonce = ?
+                   AND mobile_user_id = ? AND mobile_device_id = ? AND expires_at > ?`,
           String(profile.username || "Osmium User").slice(0, 32),
           avatarEnc,
           confirmTokenHash,
           confirmUnlockAt,
           now,
-          qrId
+          qrId, payload.scanNonce, payload.userId, payload.mobileDeviceId, Date.now()
         );
+        if (!confirmed.rowsWritten) return { status: 409, body: { ok: false, code: ERR.QR_STATE_INVALID } };
         const createdAtMs = Number(qr.created_at);
         return {
           status: 200,
@@ -4593,7 +4611,10 @@ ${isAndroidHint ? `<script nonce="${nonce}">
         const stepUpd = await this._execD1(
           tracker,
           async () => tracker.recordResult(
-            await this.env.DB.prepare("UPDATE users SET totp_last_step = ?, updated_at = ? WHERE id = ? AND totp_last_step < ?").bind(verifyRes.matchedStep, now, user.id, verifyRes.matchedStep).run()
+          await this.env.DB.prepare(
+            `UPDATE users SET totp_last_step = ?, updated_at = ? WHERE id = ? AND totp_last_step < ?
+             AND totp_enabled = 1 AND totp_secret_enc = ? AND token_version = ?`
+          ).bind(verifyRes.matchedStep, now, user.id, verifyRes.matchedStep, user.totp_secret_enc, user.token_version).run()
           )
         );
         if (!stepUpd?.meta?.changes) {
@@ -5054,11 +5075,12 @@ ${isAndroidHint ? `<script nonce="${nonce}">
           if (!qr2.scan_token_hash || !timingSafeEqualStr(String(qr2.scan_token_hash), actualScanHash) || !timingSafeEqualStr(String(qr2.scan_nonce || ""), scanNonce)) {
             return errJson(403, ERR.FORBIDDEN);
           }
+          this._requireCurrentAuthorization(request, auth);
           const updAppVerify = this.ctx.storage.sql.exec(
-            "UPDATE qr_login_sessions SET status = 'captcha_pending', scan_token_hash = NULL, scan_nonce = NULL, updated_at = ? WHERE qr_id = ? AND status = 'registered' AND scan_token_hash = ?",
+            "UPDATE qr_login_sessions SET status = 'captcha_pending', scan_token_hash = NULL, updated_at = ? WHERE qr_id = ? AND status = 'registered' AND scan_token_hash = ? AND expires_at > ?",
             now,
             verified2.qrId,
-            actualScanHash
+            actualScanHash, Date.now()
           );
           if (Number(updAppVerify.rowsWritten || 0) === 0) {
             return errJson(409, ERR.QR_STATE_INVALID);
@@ -5070,6 +5092,7 @@ ${isAndroidHint ? `<script nonce="${nonce}">
             "qr_login_verify",
             {
               qrId: verified2.qrId,
+              scanNonce,
               userId: auth.userId,
               mobileDeviceId: auth.deviceId,
               channel: reqChannel,
@@ -5365,7 +5388,8 @@ ${isAndroidHint ? `<script nonce="${nonce}">
         const scanToken = toBase64Url(randomBytes(24));
         const scanNonce = toBase64Url(randomBytes(12));
         const scanTokenHash = await hmacHex(keys.authPepperKey, scanToken);
-        this.ctx.storage.sql.exec(
+        this._requireCurrentAuthorization(request, auth);
+        const registered = this.ctx.storage.sql.exec(
           `UPDATE qr_login_sessions
                  SET status = 'registered',
                      channel = ?,
@@ -5376,15 +5400,16 @@ ${isAndroidHint ? `<script nonce="${nonce}">
                      confirm_token_hash = NULL,
                      confirm_unlock_at = 0,
                      updated_at = ?
-                 WHERE qr_id = ?`,
+                 WHERE qr_id = ? AND status = ? AND updated_at = ? AND expires_at > ?`,
           rawChannel,
           auth.userId,
           auth.deviceId,
           scanTokenHash,
           scanNonce,
           now,
-          verified.qrId
+          verified.qrId, curStatus, qr.updated_at, Date.now()
         );
+        if (!registered.rowsWritten) return errJson(409, ERR.QR_STATE_INVALID);
         return okJson(ERR.OK, {
           qr_id: verified.qrId,
           channel: rawChannel,
@@ -5438,12 +5463,13 @@ ${isAndroidHint ? `<script nonce="${nonce}">
         if (!qr.confirm_token_hash || !timingSafeEqualStr(String(qr.confirm_token_hash), actualConfirmHash)) {
           return errJson(403, ERR.FORBIDDEN);
         }
+        this._requireCurrentAuthorization(request, auth);
         if (action === "cancel") {
-          this.ctx.storage.sql.exec(
-            "UPDATE qr_login_sessions SET status = 'cancelled', confirm_token_hash = NULL, updated_at = ? WHERE qr_id = ?",
-            now,
-            qrId
+          const cancelled = this.ctx.storage.sql.exec(
+            "UPDATE qr_login_sessions SET status = 'cancelled', confirm_token_hash = NULL, updated_at = ? WHERE qr_id = ? AND status = 'awaiting_confirm' AND confirm_token_hash = ?",
+            now, qrId, actualConfirmHash
           );
+          if (!cancelled.rowsWritten) return errJson(409, ERR.QR_STATE_INVALID);
           return okJson(ERR.OK, {
             state: "cancelled"
           });
@@ -5493,7 +5519,15 @@ ${isAndroidHint ? `<script nonce="${nonce}">
             ip: String(qr.pc_ip || "unknown"),
             eventType: channel === "external" ? "qr_login_external" : "qr_login",
             tokenScope: qrTokenScope,
-            deviceSecretHmac: String(qr.pc_device_secret_hmac || "")
+            deviceSecretHmac: String(qr.pc_device_secret_hmac || ""),
+            authorize: () => {
+              this._requireCurrentAuthorization(request, auth);
+              const current = this.ctx.storage.sql.exec(
+                "SELECT qr_id FROM qr_login_sessions WHERE qr_id = ? AND status = 'confirming' AND expires_at > ?",
+                qrId, Date.now()
+              ).toArray();
+              if (!current.length) throw new AppError(410, ERR.QR_EXPIRED);
+            }
           });
           if (!sessRes.ok) {
             this.ctx.storage.sql.exec("UPDATE qr_login_sessions SET status = 'cancelled', updated_at = ? WHERE qr_id = ?", now, qrId);
@@ -5766,7 +5800,6 @@ ${isAndroidHint ? `<script nonce="${nonce}">
           Boolean(bindNonceHash) &&
           timingSafeEqualStr(String(sessRow.browser_nonce_hash), bindNonceHash);
         if (!bindValid) {
-          this.ctx.storage.sql.exec("UPDATE oauth_login_sessions SET status = 'failed', error_code = ? WHERE state = ? AND status = 'pending'", ERR.CSRF_INVALID, state);
           return renderOAuthResultPage({
             ok: false,
             provider: cbProvider,
@@ -5816,9 +5849,21 @@ ${isAndroidHint ? `<script nonce="${nonce}">
         }
         const tracker = new D1UsageTracker();
         try {
+          const authorizeOAuth = () => {
+            const current = this.ctx.storage.sql.exec(
+              "SELECT state FROM oauth_login_sessions WHERE state = ? AND status = 'processing' AND expires_at > ?",
+              state, Date.now()
+            ).toArray();
+            if (!current.length) throw new AppError(410, ERR.OAUTH_EXPIRED);
+            if (intent === "bind" && (!sessRow.device_id ||
+                !this._hasActiveLtokenSession(bindUserId, sessRow.device_id, Date.now(), "client"))) {
+              throw new AppError(403, ERR.FORBIDDEN);
+            }
+          };
           const oauthProfile = await exchangeOAuthCodeForProfile(cbProvider, code, provCfg, String(sessRow.pkce_verifier || ""));
+          authorizeOAuth();
           const providerUid = String(oauthProfile.providerUid || "").trim();
-          if (!providerUid) throw new AppError(502, ERR.OAUTH_FAILED);
+          if (!providerUid || providerUid.length > 512) throw new AppError(502, ERR.OAUTH_FAILED);
           if (intent === "bind") {
             if (!bindUserId) throw new AppError(403, ERR.FORBIDDEN);
             let bindFailCode = 0;
@@ -5860,13 +5905,16 @@ ${isAndroidHint ? `<script nonce="${nonce}">
                 bindFailCode = ERR.OAUTH_PROVIDER_ALREADY_BOUND;
                 return;
               }
-              tracker.recordResult(
+              authorizeOAuth();
+              const linked = tracker.recordResult(
                 await this.env.DB.prepare(
                   `INSERT INTO user_oauth_identities (provider, provider_uid, user_id, created_at, updated_at)
                                  VALUES (?, ?, ?, ?, ?)
-                                 ON CONFLICT(provider, provider_uid) DO UPDATE SET updated_at = excluded.updated_at`
+                                 ON CONFLICT(provider, provider_uid) DO UPDATE SET updated_at = excluded.updated_at
+                                 WHERE user_oauth_identities.user_id = excluded.user_id`
                 ).bind(cbProvider, providerUid, bindUserId, now, now).run()
               );
+              if (!linked.meta?.changes) bindFailCode = ERR.OAUTH_ALREADY_BOUND;
             });
             if (bindFailCode) {
               this.ctx.storage.sql.exec(
@@ -5905,6 +5953,7 @@ ${isAndroidHint ? `<script nonce="${nonce}">
             });
           }
           const fetchedAvatar = await fetchOAuthAvatarDataUri(oauthProfile.avatarUrl);
+          authorizeOAuth();
           let userRow = null;
           let registration = false;
           await this._execD1(tracker, async () => {
@@ -5931,14 +5980,17 @@ ${isAndroidHint ? `<script nonce="${nonce}">
                 if (Boolean(matched.totp_enabled) || Boolean(matched.locked)) {
                   throw new AppError(403, matched.locked ? ERR.ACCOUNT_LOCKED : ERR.TWO_FA_REQUIRED);
                 }
-                userRow = matched;
-                tracker.recordResult(
+                authorizeOAuth();
+                const linked = tracker.recordResult(
                   await this.env.DB.prepare(
                     `INSERT INTO user_oauth_identities (provider, provider_uid, user_id, created_at, updated_at)
                                      VALUES (?, ?, ?, ?, ?)
-                                     ON CONFLICT(provider, provider_uid) DO UPDATE SET user_id = excluded.user_id, updated_at = excluded.updated_at`
+                                     ON CONFLICT(provider, provider_uid) DO UPDATE SET updated_at = excluded.updated_at
+                                     WHERE user_oauth_identities.user_id = excluded.user_id`
                   ).bind(cbProvider, providerUid, matched.id, now, now).run()
                 );
+                if (!linked.meta?.changes) throw new AppError(409, ERR.OAUTH_ALREADY_BOUND);
+                userRow = matched;
               }
             }
             if (!userRow) {
@@ -5961,6 +6013,7 @@ ${isAndroidHint ? `<script nonce="${nonce}">
               if (openLayoutModeration().rejectedUsername(cleanUsername)) cleanUsername = generateDefaultUsername();
               const usernameEncVal = await encryptField(keys.dataAesKey, cleanUsername, newUserId);
               const hasEmailInt = hasEmailBool ? 1 : 0;
+              authorizeOAuth();
               tracker.recordBatch(
                 await this.env.DB.batch([
                   this.env.DB.prepare(
@@ -5969,8 +6022,7 @@ ${isAndroidHint ? `<script nonce="${nonce}">
                   ).bind(newUserId, emailHmacVal, emailEncVal, usernameEncVal, null, hasEmailInt, now, now, now),
                   this.env.DB.prepare(
                     `INSERT INTO user_oauth_identities (provider, provider_uid, user_id, created_at, updated_at)
-                                     VALUES (?, ?, ?, ?, ?)
-                                     ON CONFLICT(provider, provider_uid) DO UPDATE SET user_id = excluded.user_id, updated_at = excluded.updated_at`
+                                     VALUES (?, ?, ?, ?, ?)`
                   ).bind(cbProvider, providerUid, newUserId, now, now)
                 ])
               );
@@ -6062,7 +6114,8 @@ ${isAndroidHint ? `<script nonce="${nonce}">
             eventType: `oauth_${cbProvider}`,
             registration,
             tokenScope: oauthTokenScope,
-            deviceSecretHmac: oauthDevSecretHmac
+            deviceSecretHmac: oauthDevSecretHmac,
+            authorize: authorizeOAuth
           });
           if (!sessRes.ok) {
             this.ctx.storage.sql.exec("UPDATE oauth_login_sessions SET status = 'failed', error_code = ? WHERE state = ?", sessRes.code, state);
@@ -6976,8 +7029,10 @@ ${isAndroidHint ? `<script nonce="${nonce}">
           if (optBody.stoken !== void 0 && optBody.stoken !== null && typeof optBody.stoken !== "string") {
             return errJson(400, ERR.INVALID_INPUT);
           }
-          if (!rawStoken && typeof optBody.stoken === "string") {
-            rawStoken = optBody.stoken.trim();
+          if (typeof optBody.stoken === "string" && optBody.stoken.trim()) {
+            const supplied = optBody.stoken.trim();
+            if (rawStoken && rawStoken !== supplied) return errJson(400, ERR.INVALID_INPUT);
+            rawStoken = supplied;
           }
         }
         if (!rawStoken || rawStoken.length < 44 || rawStoken.length > 160) {
@@ -7023,17 +7078,23 @@ ${isAndroidHint ? `<script nonce="${nonce}">
           const q = this._consumeUserDailyOp(getUtcDateKey(now), userId, cfg.quotas.userDailyMaxOps);
           if (!q.ok) return errJson(q.status, q.code);
           const ipEnc = await encryptField(keys.dataAesKey, clientIp, userId);
-          await this._execD1(
+          const refreshed = await this._execD1(
             tracker,
             async () => tracker.recordBatch(
               await this.env.DB.batch([
                 this.env.DB.prepare(
-                  "UPDATE user_devices SET last_active_at = ?, last_ip_enc = ? WHERE user_id = ? AND device_id = ?"
-                ).bind(now, ipEnc, userId, devRow.device_id),
-                this.env.DB.prepare("UPDATE users SET last_accessed_at = ? WHERE id = ?").bind(now, userId)
+                  `UPDATE user_devices SET last_active_at = ?, last_ip_enc = ?
+                   WHERE user_id = ? AND device_id = ? AND stoken_hmac = ? AND stoken_expires_at > ?
+                     AND token_scope = ? AND EXISTS (
+                       SELECT 1 FROM users WHERE id = ? AND token_version = ? AND locked = ?
+                     )`
+                ).bind(now, ipEnc, userId, devRow.device_id, actualDigest, Math.floor(Date.now() / 1000),
+                  rowScope, userId, profile.tokenVersion, Number(profile.locked)),
+                this.env.DB.prepare("UPDATE users SET last_accessed_at = ? WHERE id = ? AND changes() > 0").bind(now, userId)
               ])
             )
           );
+          if (!refreshed[0]?.meta?.changes) return errJson(403, ERR.FORBIDDEN);
           this._upsertSeenUserDevice(userId, {
             deviceId: String(devRow.device_id),
             lastIp: clientIp,
@@ -7044,7 +7105,7 @@ ${isAndroidHint ? `<script nonce="${nonce}">
           const ltokenInfo = this._issueLtokenSession(userId, String(devRow.device_id), ltokenTtlMs, now, {
             locked: profile.locked,
             lockedAt: profile.lockedAt || 0
-          }, rowScope);
+          }, rowScope, actualDigest);
           return okJson(ERR.OK, {
             user_id: profile.id,
             device_id: String(devRow.device_id),
@@ -7100,6 +7161,7 @@ ${isAndroidHint ? `<script nonce="${nonce}">
         }
         const tracker = new D1UsageTracker();
         try {
+          this._requireCurrentAuthorization(request, auth);
           if (revokeAll) {
             this._revokeAllUserLtokens(auth.userId);
             this._deleteAllSeenUserDevices(auth.userId);
@@ -7241,7 +7303,7 @@ ${isAndroidHint ? `<script nonce="${nonce}">
           validateAuthBody(parsed, ["password", "new_email", "code"]);
           const newEmail = validateEmail(parsed.new_email);
           const code = validateOtpCode(parsed.code);
-          return await this._withUserWriteLock(auth.userId, async () => {
+          return await this._withAuthorizedWrite(request, auth, async () => {
             const tracker = new D1UsageTracker();
             try {
               const userRow = await this._execD1(
@@ -7453,7 +7515,7 @@ ${isAndroidHint ? `<script nonce="${nonce}">
           const password = validatePassword(parsed.password);
           const recoveryEmail = validateEmail(parsed.recovery_email);
           const code = validateOtpCode(parsed.code);
-          return await this._withUserWriteLock(auth.userId, async () => {
+          return await this._withAuthorizedWrite(request, auth, async () => {
             const tracker = new D1UsageTracker();
             try {
               const userRow = await this._execD1(
@@ -7616,7 +7678,7 @@ ${isAndroidHint ? `<script nonce="${nonce}">
           validateAuthBody(parsed, ["password", "code"]);
           const password = validatePassword(parsed.password);
           const code = validateOtpCode(parsed.code);
-          return await this._withUserWriteLock(auth.userId, async () => {
+          return await this._withAuthorizedWrite(request, auth, async () => {
             const tracker = new D1UsageTracker();
             try {
               const userRow = await this._execD1(
@@ -7747,7 +7809,7 @@ ${isAndroidHint ? `<script nonce="${nonce}">
           validateAuthBody(parsed, ["code", "new_password"]);
           const code = validateOtpCode(parsed.code);
           const newPassword = validatePassword(parsed.new_password);
-          return await this._withUserWriteLock(auth.userId, async () => {
+          return await this._withAuthorizedWrite(request, auth, async () => {
             const tracker = new D1UsageTracker();
             try {
               const userRow = await this._execD1(
@@ -7898,18 +7960,20 @@ ${isAndroidHint ? `<script nonce="${nonce}">
           const ttlMs = cfg.ttl.oauthLoginMs;
           const expiresAt = now + ttlMs;
           this.ctx.storage.sql.exec("DELETE FROM oauth_login_sessions WHERE expires_at <= ?", now);
+          this._requireCurrentAuthorization(request, auth);
           this.ctx.storage.sql.exec(
             `INSERT INTO oauth_login_sessions (
                         state, provider, platform, intent, bind_user_id, poll_secret_hash,
                         device_id, device_name, os_version, ip,
                         launch_token_hash, browser_nonce_hash, pkce_verifier, web_finish_code_hash, launched,
                         status, result_enc, error_code, created_at, expires_at
-                     ) VALUES (?, ?, ?, 'bind', ?, ?, '', '', '', ?, ?, ?, ?, '', 0, 'pending', NULL, 0, ?, ?)`,
+                    ) VALUES (?, ?, ?, 'bind', ?, ?, ?, '', '', ?, ?, ?, ?, '', 0, 'pending', NULL, 0, ?, ?)`,
             state,
             provider,
             platform,
             auth.userId,
             pollSecretHash,
+            auth.deviceId,
             clientIp,
             launchTokenHash,
             browserNonceHash,
@@ -7953,7 +8017,7 @@ ${isAndroidHint ? `<script nonce="${nonce}">
           if (provider !== "google" && provider !== "qq" && provider !== "wechat") {
             return errJson(400, ERR.OAUTH_PROVIDER_INVALID);
           }
-          return await this._withUserWriteLock(auth.userId, async () => {
+          return await this._withAuthorizedWrite(request, auth, async () => {
             const tracker = new D1UsageTracker();
             try {
               const ownerProfile = await this._getCachedUserProfile(tracker, keys, auth.userId, false);
@@ -8082,7 +8146,7 @@ ${isAndroidHint ? `<script nonce="${nonce}">
             }
             channel = rawCh;
           }
-          return await this._withUserWriteLock(auth.userId, async () => {
+          return await this._withAuthorizedWrite(request, auth, async () => {
             const tracker = new D1UsageTracker();
             try {
               const user = await this._execD1(
@@ -8172,7 +8236,7 @@ ${isAndroidHint ? `<script nonce="${nonce}">
             throw new AppError(400, ERR.ACCOUNT_DELETE_NOT_CONFIRMED);
           }
           const password = validatePassword(parsed.password);
-          return await this._withUserWriteLock(auth.userId, async () => {
+          return await this._withAuthorizedWrite(request, auth, async () => {
             const tracker = new D1UsageTracker();
             try {
               const user = await this._execD1(
@@ -8266,6 +8330,7 @@ ${isAndroidHint ? `<script nonce="${nonce}">
             const secretEnc = await encryptField(keys.dataAesKey, secret, auth.userId);
             const setupToken = toBase64Url(randomBytes(24));
             const expiresAt = now + TOTP_SETUP_TTL_MS;
+            this._requireCurrentAuthorization(request, auth);
             this.ctx.storage.sql.exec("DELETE FROM totp_setup_sessions WHERE expires_at <= ? OR user_id = ?", now, auth.userId);
             this.ctx.storage.sql.exec(
               "INSERT INTO totp_setup_sessions (setup_token, user_id, secret_enc, attempts, expires_at) VALUES (?, ?, ?, 0, ?)",
@@ -8313,7 +8378,7 @@ ${isAndroidHint ? `<script nonce="${nonce}">
           if (!/^\d{6}$/.test(code)) {
             return errJson(400, ERR.INVALID_OTP_FORMAT);
           }
-          return await this._withUserWriteLock(auth.userId, async () => {
+          return await this._withAuthorizedWrite(request, auth, async () => {
             const rows = this.ctx.storage.sql.exec(
               "SELECT * FROM totp_setup_sessions WHERE setup_token = ? AND user_id = ?",
               setupToken,
@@ -8348,6 +8413,12 @@ ${isAndroidHint ? `<script nonce="${nonce}">
               if (ownerProfile.locked) throw new AppError(423, ERR.ACCOUNT_LOCKED);
               if (ownerProfile.twoFaEnabled) return errJson(409, ERR.TWO_FA_ALREADY_ENABLED);
               const dbSecretEnc = await encryptField(keys.dataAesKey, secret, auth.userId);
+              this._requireCurrentAuthorization(request, auth);
+              const claimed = this.ctx.storage.sql.exec(
+                "DELETE FROM totp_setup_sessions WHERE setup_token = ? AND user_id = ? AND expires_at > ?",
+                setupToken, auth.userId, Date.now()
+              );
+              if (!claimed.rowsWritten) return errJson(410, ERR.TWO_FA_EXPIRED);
               const upd2fa = await this._execD1(
                 tracker,
                 async () => tracker.recordResult(
@@ -8379,7 +8450,7 @@ ${isAndroidHint ? `<script nonce="${nonce}">
           } = await readJsonBody(request, 8192);
           validateAuthBody(parsed, ["password"]);
           const password = validatePassword(parsed.password);
-          return await this._withUserWriteLock(auth.userId, async () => {
+          return await this._withAuthorizedWrite(request, auth, async () => {
             const tracker = new D1UsageTracker();
             try {
               const user = await this._execD1(
@@ -8520,7 +8591,7 @@ ${isAndroidHint ? `<script nonce="${nonce}">
           validateAuthBody(parsed, ["code", "name"]);
           const code = validateOtpCode(parsed.code);
           const keyName = sanitizeLoginKeyName(parsed.name);
-          return await this._withUserWriteLock(auth.userId, async () => {
+          return await this._withAuthorizedWrite(request, auth, async () => {
             const tracker = new D1UsageTracker();
             try {
               const profile = await this._getCachedUserProfile(tracker, keys, auth.userId, true);

@@ -1,3 +1,5 @@
+import { readServiceText } from "./hot/shared.mjs";
+
 export const REGISTRATION_LIMIT_MESSAGE = "今日注册用户已达上限";
 
 export function monitorRegistrationQuota(source, { db, fetchStatus = fetch, intervalMs = 30_000 } = {}) {
@@ -18,8 +20,7 @@ export function monitorRegistrationQuota(source, { db, fetchStatus = fetch, inte
     try {
       const response = await fetchStatus(url, { headers: { Accept: "application/json" }, cache: "no-store",
         redirect: "error", signal: AbortSignal.timeout(4_000) });
-      if (!response.ok) return;
-      const status = await response.json();
+      const status = JSON.parse(await readServiceText(response));
       if (!Number.isSafeInteger(status?.todayRemaining) || status.todayRemaining < 0) return;
       const next = status.todayRemaining === 0;
       if (next !== exhausted) save?.run(url.href, Number(next));

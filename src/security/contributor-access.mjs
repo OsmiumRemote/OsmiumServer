@@ -4,6 +4,7 @@ import { passwordMatchesAccount } from "./password-policy.mjs";
 import { readServicePolicy } from "../service-policy.mjs";
 import { REGISTRATION_LIMIT_MESSAGE } from "../registration-quota.mjs";
 import { sqliteTransaction } from "../storage-records.mjs";
+import { readServiceText } from "../hot/shared.mjs";
 
 const cookie = "__Host-osmium-contributor";
 const ttl = 12 * 3_600_000;
@@ -54,6 +55,16 @@ export function createContributorAccess(relay, env, origin, { sendCommunityVerif
   const creatingNodes = state.creatingNodes ??= new Set();
   const resettingPasswords = state.resettingPasswords ??= new Set();
   state.resetMailPending ??= 0;
+  state.passwordJobs ??= 0;
+  async function passwordHash(...args) {
+    if (state.passwordJobs >= 8) return null;
+    state.passwordJobs++;
+    try {
+      return await hashContributorPassword(...args);
+    } finally {
+      state.passwordJobs--;
+    }
+  }
   function allow(key, limit, duration) {
     const now = Date.now();
     let window = rate.get(key);
@@ -80,8 +91,7 @@ export function createContributorAccess(relay, env, origin, { sendCommunityVerif
         method: "POST", body: new URLSearchParams({ secret: captchaSecret, response: token, remoteip: ip }),
         redirect: "error", signal: AbortSignal.timeout(5000)
       });
-      if (!response.ok) return false;
-      const verified = await response.json();
+    const verified = JSON.parse(await readServiceText(response));
       return verified.success === true && verified.hostname === hostname && verified.action === action;
     } catch { return false; }
   }
@@ -107,7 +117,10 @@ export function createContributorAccess(relay, env, origin, { sendCommunityVerif
   }
 
   function identify(req, now) {
-    const sent = (req.headers.cookie ?? "").match(/(?:^|;\s*)__Host-osmium-contributor=([a-f0-9]{64})(?:;|$)/)?.[1];
+    const cookies = (req.headers.cookie ?? "").split(";").map(value => value.trim())
+      .filter(value => value.startsWith(cookie + "="));
+    const sent = cookies.length === 1 && cookies[0].slice(cookie.length + 1);
+    if (!sent || !/^[a-f0-9]{64}$/.test(sent)) return {};
     const token = sent && digest(sent);
     const account = token && db.prepare(`SELECT a.id,a.email FROM contributor_sessions s INNER JOIN contributor_accounts a
       ON a.id=s.owner WHERE s.token=? AND s.expires>?`).get(token, now);
@@ -149,7 +162,8 @@ export function createContributorAccess(relay, env, origin, { sendCommunityVerif
 
     resettingPasswords.add(user.id);
     try {
-      const encoded = await hashContributorPassword(password);
+      const encoded = await passwordHash(password);
+      if (!encoded) return null;
       return sqliteTransaction(db, () => {
         const consumed = db.prepare(`DELETE FROM contributor_password_reset_otps
           WHERE owner=? AND nonce=? AND expires>? AND EXISTS (
@@ -169,13 +183,14 @@ export function createContributorAccess(relay, env, origin, { sendCommunityVerif
 
   async function post(req, res, { path, ip, now, send, fail, respond }) {
     const requestOrigin = origins.get(req.headers.origin);
-    if (req.method !== "POST" || !requestOrigin ||
-        (origins.size > 1 && req.headers.host?.toLowerCase() !== requestOrigin.host)) return fail(403);
+    if (req.method !== "POST" || !requestOrigin || req.headers.host?.toLowerCase() !== requestOrigin.host ||
+        (req.headers["sec-fetch-site"] && !["same-origin", "none"].includes(req.headers["sec-fetch-site"]))) return fail(403);
     if (!allow(`post:${ip}`, 45, 60_000)) return fail(429);
     let data;
     try { data = await body(req); } catch { return fail(400); }
     const { email, password, validEmail } = contributorCredentials(data);
-    const { token, account } = identify(req, now);
+    const { token, account } = identify(req, Date.now());
+    const authorized = () => Boolean(account && identify(req, Date.now()).account?.id === account.id);
     const policy = getPolicy();
     const quotaExceeded = () => send(429, { code: "CP-4026", message: REGISTRATION_LIMIT_MESSAGE });
     const otpHash = code => createHmac("sha256", relay.maskKey).update(JSON.stringify(["contributor-otp", email, code])).digest("hex");
@@ -253,7 +268,8 @@ export function createContributorAccess(relay, env, origin, { sendCommunityVerif
           .run(email, otp.code, Date.now());
         if (!attempted.changes || !same(otp.code, otpHash(data.code))) return fail(400);
       }
-      const encoded = await hashContributorPassword(password);
+      const encoded = await passwordHash(password);
+      if (!encoded) return fail(503);
       if (!otp && env.REGISTRATION_QUOTA?.exhausted) return quotaExceeded();
       const id = randomUUID();
       if (otp && !db.prepare("DELETE FROM contributor_otps WHERE email=? AND code=? AND expires>?").run(email, otp.code, Date.now()).changes ||
@@ -271,7 +287,8 @@ export function createContributorAccess(relay, env, origin, { sendCommunityVerif
       if (!allow(`login-email:${digest(email)}`, 8, 600_000)) return fail(429);
       const user = db.prepare("SELECT * FROM contributor_accounts WHERE email=?").get(email);
       const expected = user?.password ?? `${"0".repeat(32)}:${"0".repeat(128)}`;
-      const actual = await hashContributorPassword(password, expected.split(":")[0]);
+      const actual = await passwordHash(password, expected.split(":")[0]);
+      if (!actual) return fail(503);
       if (!same(actual, expected) || !user ||
           db.prepare("SELECT password FROM contributor_accounts WHERE id=?").get(user.id)?.password !== expected) {
         if (user) relay.audit(user.id, "login_failed");
@@ -301,6 +318,7 @@ export function createContributorAccess(relay, env, origin, { sendCommunityVerif
       if (!allow(`node-otp-ip:${ip}`, 10, 600_000)) return fail(429);
       const verification = await verifyNodeCaptcha(data.captcha, ip, "create_node", requestOrigin.hostname);
       if (verification !== 200) return fail(verification);
+      if (!authorized()) return fail(401);
       if (!allow(`node-otp-acct:${account.id}`, 1, 60_000)) return fail(429);
       const code = String(randomInt(0, 1_000_000)).padStart(6, "0");
       const hash = nodeOtpHash(code);
@@ -319,13 +337,17 @@ export function createContributorAccess(relay, env, origin, { sendCommunityVerif
       if (!otp || otp.expires <= now || otp.attempts >= 5) return fail(400);
       const verification = await verifyNodeCaptcha(data.captcha, ip, "create_node", requestOrigin.hostname);
       if (verification !== 200) return fail(verification);
+      if (!authorized()) return fail(401);
       const attempted = db.prepare("UPDATE contributor_node_otps SET attempts=attempts+1 WHERE owner=? AND code=? AND expires>? AND attempts<5")
         .run(account.id, otp.code, Date.now());
       if (!attempted.changes || !same(otp.code, nodeOtpHash(data.code))) return fail(400);
       if (creatingNodes.has(account.id)) return fail(409);
       creatingNodes.add(account.id);
       try {
-        if (await respond("create", account.id, data)) {
+        const valid = () => authorized() && Boolean(db.prepare(
+          "SELECT 1 FROM contributor_node_otps WHERE owner=? AND code=? AND expires>?"
+        ).get(account.id, otp.code, Date.now()));
+        if (await respond("create", account.id, data, valid)) {
           db.prepare("DELETE FROM contributor_node_otps WHERE owner=? AND code=?").run(account.id, otp.code);
         }
       } finally {
@@ -335,7 +357,7 @@ export function createContributorAccess(relay, env, origin, { sendCommunityVerif
     }
     if (path === "/api/nodes/edit") {
       if (!allow(`edit:${account.id}`, 24, 600_000)) return fail(429);
-      return respond("edit", account.id, data);
+      return respond("edit", account.id, data, authorized);
     }
     if (path === "/api/nodes/bandwidth") {
       if (!allow(`bandwidth:${account.id}`, 24, 600_000)) return fail(429);
@@ -348,9 +370,10 @@ export function createContributorAccess(relay, env, origin, { sendCommunityVerif
     if (path === "/api/nodes/remove") {
       if (!allow(`remove:${account.id}`, 8, 600_000)) return fail(429);
       const user = db.prepare("SELECT password FROM contributor_accounts WHERE id=?").get(account.id);
-      if (!password || !user || !same(await hashContributorPassword(password, user.password.split(":")[0]), user.password)) {
+      if (!password || !user || !same(await passwordHash(password, user.password.split(":")[0]), user.password)) {
         return fail(403);
       }
+      if (!authorized()) return fail(401);
       return typeof data.id === "string" ? respond("remove", account.id, data.id) : fail(404);
     }
 

@@ -29,6 +29,9 @@ function pendingRegistrationIp(attachment) {
     return attachment?.deviceId ? "" : attachment?.observedIp || "unknown";
 }
 
+const maxSignalBacklog = 2 * 1024 * 1024;
+const maxQueuedMessages = 128;
+
 export class NodeWebSocketAdapter {
     constructor() {
         this._rawWs = null;
@@ -39,12 +42,43 @@ export class NodeWebSocketAdapter {
         this._closing = false;
         this._closeNotified = false;
         this._pendingSends = [];
+        this._pendingBytes = 0;
+        this._inbox = [];
+        this._inboxBytes = 0;
+        this._dispatching = false;
+    }
+
+    get closed() {
+        return this._closing || (this._rawWs !== null && this._rawWs.readyState !== 1);
+    }
+
+    _clearQueues() {
+        this._inbox.length = this._pendingSends.length = 0;
+        this._inboxBytes = this._pendingBytes = 0;
+    }
+
+    async _dispatchMessages(hub) {
+        this._dispatching = true;
+        try {
+            while (!this.closed && this._inbox.length) {
+                const { text, bytes } = this._inbox.shift();
+                this._inboxBytes -= bytes;
+                try {
+                    await hub.webSocketMessage(this, text);
+                } catch {
+                    console.error("[OsmiumServer] Signaling message failed");
+                }
+            }
+        } finally {
+            this._dispatching = false;
+        }
     }
 
     _notifyClosed(hub, ctx, isError, code = 1006, reason = "") {
         if (this._closeNotified) return;
         this._closeNotified = true;
         this._closing = true;
+        this._clearQueues();
         ctx._removeSocket(this);
         if (isError) {
             Promise.resolve(hub.webSocketError(this)).catch(() => {});
@@ -54,7 +88,6 @@ export class NodeWebSocketAdapter {
     }
 
     _abortBeforeBind(hub, ctx) {
-        this._pendingSends.length = 0;
         this._notifyClosed(hub, ctx, true, 1006, "Aborted before upgrade");
     }
 
@@ -62,24 +95,23 @@ export class NodeWebSocketAdapter {
         this._rawWs = rawWs;
 
         rawWs.on("message", (data, isBinary) => {
-            if (!isBinary) {
-                const text = typeof data === "string" ? data : Buffer.from(data).toString("utf8");
-                const autoPair = ctx._autoResponsePair;
-                if (autoPair && text === autoPair.request) {
-                    this._autoRespTimestamp = new Date();
-                    try { rawWs.send(autoPair.response); } catch {}
-                    return;
-                }
-                Promise.resolve(hub.webSocketMessage(this, text)).catch((err) => {
-                    console.error("[OsmiumServer] webSocketMessage error:", err?.message || err);
-                });
+            if (this.closed || isBinary) return;
+            const text = typeof data === "string" ? data : data.toString("utf8");
+            if (text.length > 131072) return;
+            const autoPair = ctx._autoResponsePair;
+            if (autoPair && text === autoPair.request) {
+                this._autoRespTimestamp = new Date();
+                this.send(autoPair.response);
                 return;
             }
-            const buf = Buffer.isBuffer(data) ? data : Buffer.from(data);
-            const ab = buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength);
-            Promise.resolve(hub.webSocketMessage(this, ab)).catch((err) => {
-                console.error("[OsmiumServer] webSocketMessage binary error:", err?.message || err);
-            });
+            const bytes = Buffer.byteLength(data);
+            if (this._inbox.length >= maxQueuedMessages || this._inboxBytes + bytes > maxSignalBacklog) {
+                this.close(1013, "Signaling backlog");
+                return;
+            }
+            this._inbox.push({ text, bytes });
+            this._inboxBytes += bytes;
+            if (!this._dispatching) void this._dispatchMessages(hub);
         });
 
         rawWs.on("close", (code, reason) => {
@@ -99,6 +131,7 @@ export class NodeWebSocketAdapter {
         }
 
         const pending = this._pendingSends.splice(0);
+        this._pendingBytes = 0;
         for (const item of pending) {
             try { this.send(item); } catch {}
         }
@@ -115,29 +148,35 @@ export class NodeWebSocketAdapter {
     }
 
     send(payload) {
-        if (this._closing) return;
-        if (!this._rawWs) {
-            if (this._pendingSends.length >= 64) {
-                this._pendingSends.shift();
-            }
-            this._pendingSends.push(payload);
+        if (this.closed) return;
+        const binary = payload instanceof ArrayBuffer || ArrayBuffer.isView(payload);
+        const data = binary ? payload : String(payload);
+        const bytes = binary ? data.byteLength : Buffer.byteLength(data);
+        if ((this._rawWs?.bufferedAmount ?? this._pendingBytes) + bytes > maxSignalBacklog) {
+            this.close(1013, "Signaling backlog");
             return;
         }
-        if (this._rawWs.readyState !== 1) return;
-        if (payload instanceof ArrayBuffer) {
-            this._rawWs.send(Buffer.from(payload), { binary: true });
-        } else if (ArrayBuffer.isView(payload)) {
-            this._rawWs.send(Buffer.from(payload.buffer, payload.byteOffset, payload.byteLength), { binary: true });
-        } else {
-            this._rawWs.send(String(payload));
+        if (!this._rawWs) {
+            if (this._pendingSends.length >= 64) return this.close(1013, "Signaling backlog");
+            this._pendingSends.push(data);
+            this._pendingBytes += bytes;
+            return;
+        }
+        try {
+            this._rawWs.send(data, { binary }, error => {
+                if (error) this.close(1011, "Signaling write failed");
+            });
+        } catch {
+            this.close(1011, "Signaling write failed");
         }
     }
 
     close(code = 1000, reason = "") {
+        if (this._closing) return;
         this._closing = true;
+        this._clearQueues();
         if (!this._rawWs) {
             // No WebSocket close event will release an unfinished upgrade.
-            this._pendingSends.length = 0;
             this._context?._removeSocket(this);
             return;
         }

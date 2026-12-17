@@ -58,6 +58,7 @@ export function openContributorPortal(relay, env, extractIp, { verifyCaptcha = v
     .filter(Boolean).map(value => new URL(value));
   if (alternateOrigins.some(url => url.protocol !== "https:" || url.username || url.password ||
       url.pathname !== "/" || url.search || url.hash)) throw new Error("Invalid CONTRIBUTOR_ADDITIONAL_ORIGINS");
+  const hosts = new Set([origin.host, ...alternateOrigins.map(url => url.host)]);
   const access = createContributorAccess(relay, env, origin, { sendCommunityVerification, alternateOrigins, verifyCaptcha, state: runtime });
   const archive = env.RELAY_DOWNLOAD_FILE || new URL("../../OsmiumRelay/dist/osmium-community-relay.tar.gz", import.meta.url);
 
@@ -73,6 +74,7 @@ export function openContributorPortal(relay, env, extractIp, { verifyCaptcha = v
     res.setHeader("Content-Security-Policy", `default-src 'self'; script-src 'self' https://challenges.cloudflare.com ${geetest}; frame-src https://challenges.cloudflare.com ${geetest}; connect-src 'self' https://challenges.cloudflare.com ${geetest}; style-src 'self' 'unsafe-inline' ${geetest}; img-src 'self' data: blob: ${geetest}; font-src 'self' data: ${geetest}; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'`);
     const send = (status, data) => res.writeHead(status, { "Content-Type": "application/json; charset=utf-8" }).end(JSON.stringify(data));
     const fail = status => send(status, { code: `CP-${status}` });
+    if (!hosts.has(req.headers.host?.toLowerCase())) return fail(403);
     const path = req.url;
     if (typeof path !== "string" || path.length > 2048) return fail(400);
     const ip = extractIp(req);
@@ -118,9 +120,9 @@ export function openContributorPortal(relay, env, extractIp, { verifyCaptcha = v
     }
     return access.post(req, res, {
       path, ip, now, send, fail,
-      async respond(operation, id, value) {
+      async respond(operation, id, value, authorized) {
         if (operation === "create") {
-          const node = await relay.create(id, value);
+          const node = await relay.create(id, value, authorized);
           if (!node) {
             fail(400);
             return false;
@@ -129,7 +131,7 @@ export function openContributorPortal(relay, env, extractIp, { verifyCaptcha = v
           return true;
         }
         if (operation === "edit") {
-          const { status, endpointChanged, configuration } = await relay.edit(id, value);
+          const { status, endpointChanged, configuration } = await relay.edit(id, value, authorized);
           return status === 200 ? send(200, { ok: true, endpointChanged, configuration }) : fail(status);
         }
         if (operation === "bandwidth" || operation === "pause") {

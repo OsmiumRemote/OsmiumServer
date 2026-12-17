@@ -2864,6 +2864,7 @@ var OsmiumSignalingHub = class extends DurableObject {
             return errJson(400, ERR.INVALID_INPUT);
           }
           const preset = await store.getItem("layout", auth.userId, parsed.id, true);
+          this._requireCurrentAuthorization(request, auth);
           if (preset && parsed.record_usage === true) this.env.LAYOUT_EXCHANGE?.markUsed(auth.userId, parsed.id, preset);
           return okJson(ERR.OK, { preset });
         }
@@ -2932,11 +2933,13 @@ var OsmiumSignalingHub = class extends DurableObject {
             return okJson(ERR.OK, { devices: found.values.map(row => row.device_id).sort(), degraded: found.degraded });
           }
           const row = await store.getItem("shell", auth.userId, requireValidDeviceId(rawId));
+          this._requireCurrentAuthorization(request, auth);
           return okJson(ERR.OK, { envelope: row?.envelope ?? null });
         }
         if (method !== "POST") return errJson(405, ERR.INVALID_INPUT);
         const { parsed } = await readJsonBody(request, deleting ? 512 : 22500);
         validateAuthBody(parsed, deleting ? ["device_id"] : ["device_id", "envelope"]);
+        this._requireCurrentAuthorization(request, auth);
         const id = requireValidDeviceId(parsed.device_id);
         if (deleting) {
           store.deleteItem("shell", auth.userId, id);
@@ -2989,7 +2992,7 @@ var OsmiumSignalingHub = class extends DurableObject {
           parsed
         } = await readJsonBody(request, 98304);
         validateAuthBody(parsed, ["username", "avatar_data"]);
-        return await this._withUserWriteLock(auth.userId, async () => {
+        return await this._withAuthorizedWrite(request, auth, async () => {
           const tracker = new D1UsageTracker();
           try {
             const profile = await this._getCachedUserProfile(tracker, keys, auth.userId, false);
@@ -3126,7 +3129,7 @@ var OsmiumSignalingHub = class extends DurableObject {
         } = await readJsonBody(request, 8192);
         validateAuthBody(parsed, ["device_id"]);
         const targetDevId = requireValidDeviceId(parsed.device_id);
-        return await this._withUserWriteLock(auth.userId, async () => {
+        return await this._withAuthorizedWrite(request, auth, async () => {
           const tracker = new D1UsageTracker();
           try {
             await this._execD1(
@@ -3163,7 +3166,7 @@ var OsmiumSignalingHub = class extends DurableObject {
         const targetDevId = requireValidDeviceId(parsed.device_id);
         const customName = parseDeviceCustomName(parsed.custom_name);
         const customNameEnc = customName ? await encryptField(keys.dataAesKey, customName, auth.userId) : null;
-        return await this._withUserWriteLock(auth.userId, async () => {
+        return await this._withAuthorizedWrite(request, auth, async () => {
           const tracker = new D1UsageTracker();
           try {
             const updateRes = await this._execD1(
@@ -3229,7 +3232,7 @@ var OsmiumSignalingHub = class extends DurableObject {
         const note = parseDeviceNote(parsed.note);
         const color = parsed.tag_color;
         if (note === undefined || !validDeviceTagColor(color)) return errJson(400, ERR.INVALID_INPUT);
-        return await this._withUserWriteLock(auth.userId, async () => {
+        return await this._withAuthorizedWrite(request, auth, async () => {
           const tracker = new D1UsageTracker();
           try {
             const device = await this._execD1(tracker, async () => tracker.recordResult(
@@ -3599,7 +3602,7 @@ var OsmiumSignalingHub = class extends DurableObject {
           }
           iconData = iconCheck.value;
         }
-        return await this._withUserWriteLock(auth.userId, async () => {
+        return await this._withAuthorizedWrite(request, auth, async () => {
           const tracker = new D1UsageTracker();
           try {
             await this._ensureD1Initialized(tracker);
@@ -3664,7 +3667,7 @@ var OsmiumSignalingHub = class extends DurableObject {
         if (!appId || appId.length > 64) {
           return errJson(400, ERR.INVALID_INPUT);
         }
-        return await this._withUserWriteLock(auth.userId, async () => {
+        return await this._withAuthorizedWrite(request, auth, async () => {
           store.deleteItem("quick", auth.userId, appId);
           this._broadcastQuickLaunchSync(auth.userId);
           return okJson(ERR.OK);
@@ -4358,6 +4361,7 @@ var OsmiumSignalingHub = class extends DurableObject {
     this.env.COMMUNITY_RELAY?.close(sessionId);
   }
   async webSocketMessage(ws, rawMessage, parsed) {
+    if (ws.closed) return;
     let meta = null;
     try {
       meta = ws.deserializeAttachment();
@@ -4394,7 +4398,7 @@ var OsmiumSignalingHub = class extends DurableObject {
       offlineAt: 0
     };
     const deviceId = meta.deviceId;
-    if (deviceId && msg.type !== "register") {
+    if (deviceId) {
       const offlineEntry = this.offlineDevices.get(deviceId);
       if (offlineEntry && offlineEntry.ws === ws) {
         const affectedUsers =   new Set();
@@ -4438,6 +4442,17 @@ var OsmiumSignalingHub = class extends DurableObject {
     }
     const sid = typeof msg.sessionId === "string" ? msg.sessionId.trim() : "";
     const tracked = sid && (this.pendingSessions.get(sid) ?? this.activeSessions.get(sid));
+    if (tracked && this.pendingSessions.has(sid) && (deviceId === tracked.hostId || deviceId === tracked.clientId) &&
+        msg.type !== "session_end" && msg.type !== "connect_reject") {
+      const client = this.devices.get(tracked.clientId);
+      const host = this.devices.get(tracked.hostId);
+      if ((host && (host.info.userId || null) !== (tracked.hostUserId || null)) ||
+          (client && (client.info.userId || null) !== (tracked.clientUserId || null))) {
+        this._deletePendingSession(sid);
+        if (client) this._sendError(client.ws, ERR.ACCOUNT_AUTH_REQUIRED, sid);
+        return;
+      }
+    }
     // File transfers use signaling only to authenticate and exchange direct candidates.
     if (tracked?.fileWorkspace && msg.type !== "session_end" && msg.type !== "connect_reject") {
       if (!FILE_WORKSPACE_SIGNALS.has(msg.type) || msg.channel === "audio" ||
@@ -4522,11 +4537,12 @@ var OsmiumSignalingHub = class extends DurableObject {
             }
           }
           const authUser = await this._resolveWsAuthenticatedUser(tracker, msg.ltoken, null, newDeviceId);
-          if (isWebClientOrigin(meta.wsClientOrigin) && authUser && authUser.tokenScope !== "web") {
+          if (ws.closed) return;
+          if (isWebWsSession && authUser && authUser.tokenScope !== "web") {
             this._sendError(ws, ERR.FORBIDDEN);
             return;
           }
-          const isWebToken = authUser?.tokenScope === "web" || isWebClientOrigin(meta.wsClientOrigin);
+          const isWebToken = authUser?.tokenScope === "web" || isWebWsSession;
           const rawDevSecret = isWebToken ? "" : normalizeDeviceSecret(msg.deviceSecret);
           const instanceId = typeof msg.instanceId === "string" ? msg.instanceId.trim().slice(0, 64) : "";
           const supportsDeviceIdReassign = !isWebToken && msg.supportsDeviceIdReassign === true;
@@ -4590,6 +4606,11 @@ var OsmiumSignalingHub = class extends DurableObject {
               newDeviceId = claimRes.deviceId;
               deviceIdReassigned = true;
             }
+          }
+          if (ws.closed || (deviceId && this.devices.get(deviceId)?.ws !== ws)) return;
+          if (!this._signalingAuthCurrent(authUser, newDeviceId, registerToken)) {
+            this._sendError(ws, ERR.FORBIDDEN);
+            return;
           }
           existing = this.devices.get(newDeviceId);
           existingOffline = this.offlineDevices.get(newDeviceId);
@@ -4662,6 +4683,14 @@ var OsmiumSignalingHub = class extends DurableObject {
             for (const uid of affectedSwitch) {
               this.ctx.waitUntil(this._broadcastAccountDevicesSync(uid));
             }
+          }
+          if (existing?.ws === ws && existing.info.userId && existing.info.userId !== authUser?.id) {
+            const previousUser = existing.info.userId;
+            this._unindexUserOnlineDevice(previousUser, newDeviceId);
+            this._invalidateUserPresenceSnapshot(previousUser);
+            const affected = new Set([previousUser]);
+            this._teardownOfflineDeviceSessions(newDeviceId, previousUser, affected);
+            for (const uid of affected) this.ctx.waitUntil(this._broadcastAccountDevicesSync(uid));
           }
           if (existing && existing.ws !== ws) {
             if (existing.info.instanceId && instanceId && existing.info.instanceId !== instanceId) {
@@ -4751,7 +4780,7 @@ var OsmiumSignalingHub = class extends DurableObject {
             observedIp: meta.observedIp || "unknown",
             wsOrigin: meta.wsOrigin || "https://osmium.fufu.skin",
             wsClientOrigin: meta.wsClientOrigin || "",
-            tokenScope: authUser?.tokenScope || (isWebClientOrigin(meta.wsClientOrigin) ? "web" : null),
+            tokenScope: authUser?.tokenScope || (isWebToken ? "web" : null),
             secretHmac: effectiveSecretHmac,
             instanceId,
             userId: authUser?.id || null,
@@ -4924,7 +4953,14 @@ var OsmiumSignalingHub = class extends DurableObject {
             this._sendError(ws, ERR.INVALID_DEVICE_ID, msg.sessionId);
             return;
           }
+          const controller = this.devices.get(deviceId);
           let authUser = await this._resolveWsAuthenticatedUser(tracker, msg.ltoken, meta.userId, deviceId);
+          if (ws.closed || this.devices.get(deviceId) !== controller || controller?.ws !== ws) return;
+          if (controller.info.userId !== meta.userId || (meta.userId && authUser?.id !== meta.userId) ||
+              !this._signalingAuthCurrent(authUser, deviceId, msg.ltoken)) {
+            this._sendError(ws, ERR.ACCOUNT_AUTH_REQUIRED, msg.sessionId);
+            return;
+          }
           if ((isWebClientOrigin(meta.wsClientOrigin) || meta.tokenScope === "web") && authUser && authUser.tokenScope !== "web") {
             this._sendError(ws, ERR.FORBIDDEN, msg.sessionId);
             return;
@@ -4947,9 +4983,6 @@ var OsmiumSignalingHub = class extends DurableObject {
               this._sendError(ws, ERR.RATE_LIMITED, msg.sessionId);
               return;
             }
-            if (meta.userId && meta.userId !== authUser.id) {
-              this._unindexUserOnlineDevice(meta.userId, deviceId);
-            }
             meta.userId = authUser.id;
             meta.userName = authUser.username;
             meta.accountLocked = authUser.locked;
@@ -4965,8 +4998,7 @@ var OsmiumSignalingHub = class extends DurableObject {
               meta.wolReady = false;
             }
             ws.serializeAttachment(meta);
-            const devEntry = this.devices.get(deviceId);
-            if (devEntry) devEntry.info = meta;
+            controller.info = meta;
             this._indexUserOnlineDevice(authUser.id, deviceId);
             this._upsertSeenUserDevice(authUser.id, {
               deviceId,
@@ -5059,7 +5091,8 @@ var OsmiumSignalingHub = class extends DurableObject {
               code: ERR.VERSION_UNSUPPORTED, reason: VERSION_COMPATIBILITY_MESSAGE });
             return;
           }
-          if (await this._isBlacklisted(tracker, target.info.userId, targetId, authUser.id, deviceId)) {
+          const targetUserId = target.info.userId;
+          if (await this._isBlacklisted(tracker, targetUserId, targetId, authUser.id, deviceId)) {
             sendJson(ws, {
               type: "connect_reject",
               sessionId: msg.sessionId,
@@ -5140,13 +5173,21 @@ var OsmiumSignalingHub = class extends DurableObject {
             }
           } catch {
           }
-          if (remoteDesktop) {
-            if (this.devices.get(targetId) !== target || !target.info.allowRemote) {
-              this._sendError(ws, target.info.allowRemote ? ERR.DEVICE_OFFLINE : ERR.REMOTE_DISABLED, msg.sessionId);
-              return;
-            }
-            viewOnlyRequested ||= !allowsRemoteInput(target.info);
+          if (ws.closed || this.devices.get(deviceId) !== controller) return;
+          if (controller.info.userId !== authUser.id || !this._signalingAuthCurrent(authUser, deviceId, msg.ltoken) ||
+              (authUser.id && this._getUserLockState(authUser.id).locked)) {
+            this._sendError(ws, ERR.ACCOUNT_AUTH_REQUIRED, msg.sessionId);
+            return;
           }
+          if (this.devices.get(targetId) !== target || target.ws.closed || target.info.userId !== targetUserId) {
+            this._sendError(ws, ERR.DEVICE_OFFLINE, msg.sessionId);
+            return;
+          }
+          if (!fileWorkspace && (!target.info.allowRemote || !(targetUserId ? this.policy.hosts : this.policy.guestHosts))) {
+            this._sendError(ws, ERR.REMOTE_DISABLED, msg.sessionId);
+            return;
+          }
+          if (remoteDesktop) viewOnlyRequested ||= !allowsRemoteInput(target.info);
           const hostDisplayName = sameOwner ? resolvedHostDevName : target.info.userName ? `${target.info.userName} \xB7 ${resolvedHostDevName}` : resolvedHostDevName;
           if (!fileWorkspace && this._hasReverseSession(deviceId, targetId)) {
             rejectReverseSession();
@@ -5967,6 +6008,12 @@ var OsmiumSignalingHub = class extends DurableObject {
             hostDeviceName = await this._resolveEffectiveDeviceName(tracker, nameKeys, meta.userId, deviceId, hostDeviceName);
           } catch {
           }
+          if (ws.closed || this.devices.get(deviceId)?.ws !== ws || this.devices.get(targetId) !== target ||
+              target.info.userId !== meta.userId || this.devices.get(deviceId).info.userId !== meta.userId ||
+              this._getUserLockState(meta.userId).locked || !this._hasActiveLtokenSession(meta.userId, deviceId, Date.now(), "client")) {
+            sendInviteReject(ERR.FORBIDDEN, "SAME_ACCOUNT_REQUIRED");
+            return;
+          }
           sendJson(target.ws, {
             type: "extended_display_invite",
             inviteId,
@@ -5985,7 +6032,8 @@ var OsmiumSignalingHub = class extends DurableObject {
           }
           const inviteId = typeof msg.inviteId === "string" ? msg.inviteId.trim().slice(0, 64) : "";
           const hostId = normalizeId(msg.hostDeviceId);
-          if (!inviteId || !/^\d{6,12}$/.test(hostId) || !meta.userId) return;
+          if (!inviteId || !/^\d{6,12}$/.test(hostId) || !meta.userId || meta.accountLocked ||
+              !isMobileOsVersion(meta.osVersion) || !this._hasActiveLtokenSession(meta.userId, deviceId, now, "client")) return;
           const host = this.devices.get(hostId);
           if (!host || !host.info?.userId || host.info.userId !== meta.userId) return;
           if (!this._peerVersionCompatibility(meta, host.info).compatible) return;

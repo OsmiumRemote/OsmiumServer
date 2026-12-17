@@ -65,25 +65,35 @@ export function openAdminPortal(relay, env, styles, { clock = Date.now, log = co
       ["127.0.0.1", "[::1]", "localhost"].includes(origin.hostname))))) throw new Error("Invalid admin origin");
   if (!loopback && !origin) throw new Error("Admin origin is required");
 
-  let displayed = generate();
   const configDirectory = mkdtempSync(join(process.env.RUNTIME_DIRECTORY || tmpdir(), "osmium-admin-"));
   const configKeyFile = join(configDirectory, "config-key");
-  let configHash;
-  try {
-    const configKey = generate();
-    writeFileSync(configKeyFile, configKey + "\n", { mode: 0o600, flag: "wx" });
-    configHash = hash(configKey);
-  } catch (error) {
-    try { rmdirSync(configDirectory); } catch {}
-    throw error;
+  const bootstrapFile = join(configDirectory, "startup-token");
+  let configHash, bootstrapHash;
+  function retireBootstrap() {
+    bootstrapHash = null;
+    try { unlinkSync(bootstrapFile); } catch (error) {
+      if (error.code !== "ENOENT") console.warn("[OsmiumAdmin] Could not remove expired startup token file");
+    }
   }
   function removeConfigKey() {
+    retireBootstrap();
     try { unlinkSync(configKeyFile); } catch {}
     try { rmdirSync(configDirectory); } catch {}
   }
+  try {
+    const configKey = generate();
+    const startupToken = generate();
+    writeFileSync(configKeyFile, configKey + "\n", { mode: 0o600, flag: "wx" });
+    writeFileSync(bootstrapFile, startupToken + "\n", { mode: 0o600, flag: "wx" });
+    configHash = hash(configKey);
+    bootstrapHash = hash(startupToken);
+  } catch (error) {
+    removeConfigKey();
+    throw error;
+  }
   process.once("exit", removeConfigKey);
-  let bootstrapHash = hash(displayed);
   const deadline = clock() + lifetimeMs;
+  const expiryTimer = setTimeout(retireBootstrap, lifetimeMs).unref();
   let processHash = null;
   let session = null;
   let loginWindow = { until: 0, count: 0 };
@@ -162,10 +172,10 @@ export function openAdminPortal(relay, env, styles, { clock = Date.now, log = co
       let input;
       try { input = await jsonBody(req); } catch { return fail(400); }
       const checkedAt = clock();
-      if (checkedAt >= deadline) bootstrapHash = null;
+      if (bootstrapHash && checkedAt >= deadline) retireBootstrap();
       const needsRotation = matches(input.token, bootstrapHash);
       if (!needsRotation && !matches(input.token, processHash)) return fail(401);
-      if (needsRotation) bootstrapHash = null;
+      if (needsRotation) retireBootstrap();
       const sessionToken = generate();
       session = { hash: hash(sessionToken), needsRotation, expiresAt: checkedAt + sessionMaxAgeMs, lastActiveAt: checkedAt };
       return send(200, { session: sessionToken });
@@ -256,11 +266,10 @@ export function openAdminPortal(relay, env, styles, { clock = Date.now, log = co
   server.maxConnections = 64;
   server.once("listening", () => {
     origin ??= new URL(`${tls ? "https" : "http"}://${host === "::1" ? "[::1]" : host}:${server.address().port}`);
-    log(`[OsmiumAdmin] configuration key file: ${configKeyFile}\n[OsmiumAdmin] ${origin.origin} — startup token: ${displayed}`);
-    displayed = null;
+    log(`[OsmiumAdmin] configuration key file: ${configKeyFile}\n[OsmiumAdmin] ${origin.origin} - startup token file (30 min): ${bootstrapFile}`);
   });
   server.once("close", () => {
-    displayed = null;
+    clearTimeout(expiryTimer);
     configHash = null;
     process.off("exit", removeConfigKey);
     removeConfigKey();
