@@ -1,4 +1,4 @@
-import { createCipheriv, createDecipheriv, createHash, hkdfSync, randomBytes, randomUUID } from "node:crypto";
+import { createCipheriv, createDecipheriv, createHash, createHmac, hkdfSync, randomBytes, randomUUID } from "node:crypto";
 import { openLayoutModeration } from "./moderation.mjs";
 import { openLoginAlerts } from "../login-alerts.mjs";
 import { maxIconBytes, readLayoutIcon } from "./image.mjs";
@@ -6,7 +6,7 @@ import { sqliteTransaction } from "../storage-records.mjs";
 import { encodeTouchLayouts, validTouchLayoutId, TOUCH_LAYOUT_MAX_BYTES } from "../touch-layouts.mjs";
 
 const dayMs = 86_400_000;
-const limits = { share: 1000, market: 5 };
+const limits = { share: 1000, code: 50, market: 5 };
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const present = value => typeof value === "string" && uuid.test(value);
 const dayOf = now => Math.floor((now + 8 * 3_600_000) / dayMs);
@@ -67,9 +67,9 @@ function listingQuery(value, limit = 80) {
 export function readLayoutSubmission(input, bytes, validateEmail) {
   requireInput(input && typeof input === "object" && !Array.isArray(input));
   const { kind, requestId, layout } = input;
-  requireInput(kind === "share" || kind === "market");
+  requireInput(kind === "share" || kind === "code" || kind === "market");
   requireInput(typeof requestId === "string" && /^[a-zA-Z0-9_-]{22,64}$/.test(requestId));
-  const fields = kind === "share" ? ["kind", "requestId", "layout", "email", "source"] :
+  const fields = kind === "code" ? ["kind", "requestId", "layout"] : kind === "share" ? ["kind", "requestId", "layout", "email", "source"] :
     ["kind", "requestId", "layout", "game", "description", "icon", "listingId", "revision"];
   requireInput(Object.keys(input).every(key => fields.includes(key)));
   const encoded = encodeTouchLayouts([layout]);
@@ -80,6 +80,7 @@ export function readLayoutSubmission(input, bytes, validateEmail) {
   requireInput(Buffer.byteLength(encoded.json) - layout.id.length + 43 <= TOUCH_LAYOUT_MAX_BYTES + 2,
     413, "PAYLOAD_TOO_LARGE");
   const digest = createHash("sha256").update(bytes).digest("hex");
+  if (kind === "code") return { kind, requestId, layout, digest };
   if (kind === "share") {
     requireInput(input.source == null || validTouchLayoutId(input.source));
     return { kind, requestId, layout, digest, email: validateEmail(input.email), source: input.source ?? null };
@@ -117,6 +118,11 @@ export function openLayoutExchange(db, accountStorage, secret, mail, runtime = {
       ) WITHOUT ROWID;
       CREATE INDEX IF NOT EXISTS layout_exchange_submissions_quota ON layout_exchange_submissions(uid,kind,day);
       CREATE INDEX IF NOT EXISTS layout_exchange_submissions_day ON layout_exchange_submissions(day);
+      CREATE TABLE IF NOT EXISTS layout_exchange_codes (
+        digest TEXT PRIMARY KEY, sender TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        recipient TEXT REFERENCES users(id) ON DELETE CASCADE, copy TEXT NOT NULL, payload BLOB, expires INTEGER NOT NULL
+      ) WITHOUT ROWID;
+      CREATE INDEX IF NOT EXISTS layout_exchange_codes_expires ON layout_exchange_codes(expires);
       CREATE TABLE IF NOT EXISTS layout_exchange_shares (
         seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE,
         sender TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -264,20 +270,54 @@ export function openLayoutExchange(db, accountStorage, secret, mail, runtime = {
   const addUse = db.prepare("UPDATE layout_exchange_listings SET uses=uses+1 WHERE id=?");
   const addShare = db.prepare("UPDATE layout_exchange_listings SET shares=shares+1 WHERE id=?");
 
+  function privateCode(uid, input) {
+    const token = createHmac("sha256", key)
+      .update(JSON.stringify(["private-layout-v1", uid, input.requestId, input.digest]))
+      .digest().subarray(0, 16).toString("base64url");
+    return "OS-" + token;
+  }
+
+  function savePrivateCode(uid, input, now) {
+    const code = privateCode(uid, input);
+    const digest = createHash("sha256").update(code).digest("hex");
+    const copy = "share-" + randomUUID();
+    const payload = seal("code:" + uid + ":" + digest, input.layout);
+    db.prepare("INSERT INTO layout_exchange_codes(digest,sender,copy,payload,expires) VALUES(?,?,?,?,?)")
+      .run(digest, uid, copy, payload, now + 7 * dayMs);
+    return { code };
+  }
+
+  function redeemPrivateCode(uid, code, now) {
+    requireInput(typeof code === "string" && /^OS-[a-zA-Z0-9_-]{22}$/.test(code));
+    const digest = createHash("sha256").update(code).digest("hex");
+    const row = db.prepare("SELECT * FROM layout_exchange_codes WHERE digest=? AND expires>?").get(digest, now);
+    requireInput(row && row.sender !== uid && activeUser.get(row.sender) &&
+      (!row.recipient || row.recipient === uid), 404, "NOT_FOUND");
+    if (row.recipient === uid) return { id: row.copy };
+    const layout = open("code:" + row.sender + ":" + digest, row.payload);
+    requireInput(!rejectedButtons(layout), 422, "LAYOUT_BUTTON_TEXT_REJECTED");
+    return accountStorage.importLayout(uid, { ...layout, id: row.copy }, () => {
+      const claimed = db.prepare("UPDATE layout_exchange_codes SET recipient=?,payload=NULL WHERE digest=? AND recipient IS NULL")
+        .run(uid, digest);
+      requireInput(claimed.changes === 1, 404, "NOT_FOUND");
+    });
+  }
+
   function checkSubmission(auth, input, now) {
     const previous = submission.get(auth.userId, input.requestId);
     if (previous) {
       requireInput(previous.digest === input.digest, 409, "CONCURRENT_OPERATION");
+      if (input.kind === "code") return { result: { code: privateCode(auth.userId, input) } };
       return { result: result(previous.listing, previous.result_status) };
     }
-    if (input.kind === "share") requireInput(!rejectedButtons(input.layout), 422, "LAYOUT_BUTTON_TEXT_REJECTED");
+    if (input.kind !== "market") requireInput(!rejectedButtons(input.layout), 422, "LAYOUT_BUTTON_TEXT_REJECTED");
     if (input.listingId) {
       const target = listingMeta.get(input.listingId);
       requireInput(target?.author === auth.userId, 404, "NOT_FOUND");
       requireInput(target.revision === input.revision && iconState(target) !== "pending", 409, "CONCURRENT_OPERATION");
     }
     requireInput(count.get(auth.userId, input.kind, dayOf(now)).n < limits[input.kind], 429,
-      input.kind === "share" ? "LAYOUT_SHARE_DAILY_LIMIT" : "LAYOUT_MARKET_DAILY_LIMIT");
+      input.kind !== "market" ? "LAYOUT_SHARE_DAILY_LIMIT" : "LAYOUT_MARKET_DAILY_LIMIT");
     const proof = grant.get(auth.userId, auth.deviceId, auth.scope, input.requestId);
     return { allowed: proof?.expires > now && proof.digest === input.digest };
   }
@@ -460,6 +500,7 @@ export function openLayoutExchange(db, accountStorage, secret, mail, runtime = {
         .run(auth.userId, input.requestId, input.digest, input.kind, dayOf(now), publication?.id ?? null,
           resultStatus);
       dropGrant.run(auth.userId, auth.deviceId, auth.scope, input.requestId);
+      if (input.kind === "code") return savePrivateCode(auth.userId, input, now);
       return publication ?? {};
     });
     if (recipient) notify?.(recipient);
@@ -616,6 +657,10 @@ export function openLayoutExchange(db, accountStorage, secret, mail, runtime = {
 
   async function importLayout(view, uid, id, now, authorized) {
     requireInput(activeUser.get(uid), 403, "FORBIDDEN");
+    if (view === "code") {
+      requireInput(authorized(), 401, "ACCOUNT_AUTH_REQUIRED");
+      return redeemPrivateCode(uid, id, now);
+    }
     if (view === "market") {
       const row = getListing.get(id);
       requireInput(row?.status === "published", 404, "NOT_FOUND");
@@ -711,6 +756,7 @@ export function openLayoutExchange(db, accountStorage, secret, mail, runtime = {
   function prune(now) {
     db.prepare("DELETE FROM layout_exchange_captcha WHERE expires<=?").run(now);
     db.prepare("DELETE FROM layout_exchange_submissions WHERE day<?").run(dayOf(now) - 2);
+    db.prepare("DELETE FROM layout_exchange_codes WHERE expires<=?").run(now);
     db.prepare("DELETE FROM layout_exchange_shares WHERE expires<=?").run(now);
     db.prepare("DELETE FROM account_notices WHERE expires<=?").run(now);
     loginAlerts.prune(now);

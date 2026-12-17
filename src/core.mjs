@@ -2721,7 +2721,11 @@ var OsmiumSignalingHub = class extends DurableObject {
       if (deleting || engagement || pathname.endsWith("/import")) {
         const { parsed } = await readJsonBody(request, 512);
         validateAuthBody(parsed, deleting ? ["id"] : engagement ? ["id", "action", "enabled"] : ["view", "id"]);
-        const id = readListingId(parsed.id);
+        const privateCode = !deleting && !engagement && parsed.view === "code";
+        if (privateCode && !this._checkIpRate(`layout_code:${auth.userId}`, 20, 60_000, Date.now()).ok) {
+          return errJson(429, ERR.RATE_LIMITED);
+        }
+        const id = privateCode ? parsed.id : readListingId(parsed.id);
         const authorized = () => this._hasActiveLtokenSession(auth.userId, auth.deviceId, Date.now(), auth.scope);
         if (!authorized()) return errJson(401, ERR.ACCOUNT_AUTH_REQUIRED);
         if (engagement) {
