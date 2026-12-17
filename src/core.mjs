@@ -1,6 +1,7 @@
 import { readServicePolicy } from "./service-policy.mjs";
 import { minimumClientVersion, releaseDownloadKinds, releaseDownloadSource, releasePlatforms, releaseUsesVersionCode, routeRelease } from "./release/versions.mjs";
 import { createCoreSecurity } from "./security/core-security.mjs";
+import { serveLegal } from "./legal.mjs";
 import { openLayoutModeration } from "./layout-exchange/moderation.mjs";
 import { REGISTRATION_LIMIT_MESSAGE } from "./registration-quota.mjs";
 import { encodeTouchLayouts, validTouchLayoutId, TOUCH_LAYOUTS_MAX_BYTES } from "./touch-layouts.mjs";
@@ -396,6 +397,7 @@ var ERR = Object.freeze({
   NOT_FOUND: 1013,
   OAUTH_PROVIDER_INVALID: 1014,
   PASSWORD_MATCHES_ACCOUNT: 1015,
+  AGREEMENTS_REQUIRED: 1016,
   FORBIDDEN: 2001,
   INVALID_CREDENTIALS: 2002,
   EMAIL_ALREADY_REGISTERED: 2003,
@@ -501,6 +503,12 @@ var MIN_SUPPORTED_CLIENT_SEMVER = parseSemver(MIN_SUPPORTED_CLIENT_VERSION);
 var REMOTE_PROTOCOL_VERSION = parseSemver("1.3.1.0");
 var BLOCKED_CLIENT_VERSION_RANGE = `<${MIN_SUPPORTED_CLIENT_VERSION}`;
 var SUPPORTED_CLIENT_VERSION_RANGE = `>=${MIN_SUPPORTED_CLIENT_VERSION}`;
+const AGREEMENT_CLIENT_VERSION = parseSemver("1.4.0.0");
+function isLegacyClientVersion(raw) {
+  const version = parseSemver(raw);
+  return version !== null && compareSemver(version, AGREEMENT_CLIENT_VERSION) < 0;
+}
+
 function isSupportedClientVersion(raw, limits) {
   const v = parseSemver(raw);
   if (!v) return false;
@@ -2816,6 +2824,7 @@ var OsmiumSignalingHub = class extends DurableObject {
     }
   }
   async _handleHttpApi(request, url) {
+    if (url.pathname === "/api/legal" || url.pathname.startsWith("/api/legal/")) return serveLegal(request, url);
     const context = await this._prepareHttpApi(request, url);
     if (context instanceof Response) return context;
     const restricted = await this._handleRestrictedHttpApi(context);
@@ -7106,6 +7115,7 @@ const { helpers, methods } = createCoreSecurity({
   getClientIp,
   getUtcDateKey,
   isPlainObject,
+  isLegacyClientVersion,
   isSupportedClientVersion,
   isWebOsVersion,
   isWebClientOrigin,

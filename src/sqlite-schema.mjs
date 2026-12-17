@@ -49,6 +49,15 @@ export const SQLITE_SCHEMA_STATEMENTS = [
         FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
     )`,
 
+    `CREATE TABLE IF NOT EXISTS agreement_acceptances (
+        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        terms_hash TEXT NOT NULL,
+        privacy_hash TEXT NOT NULL,
+        first_accepted_at INTEGER NOT NULL,
+        last_accepted_at INTEGER NOT NULL,
+        PRIMARY KEY (user_id, terms_hash, privacy_hash)
+    )`,
+
     `CREATE TABLE IF NOT EXISTS login_history (
         id TEXT PRIMARY KEY,
         user_id TEXT NOT NULL,

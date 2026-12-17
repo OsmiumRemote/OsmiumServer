@@ -9,7 +9,7 @@ const root = new URL("../", import.meta.url);
 const maxSize = 16 * 1024 * 1024;
 const names = text => text.trim().split(/\s+/).sort();
 export const modules = names(`
-business.mjs core.mjs community-relay.mjs contributor.mjs message-center.mjs login-alerts.mjs
+business.mjs core.mjs community-relay.mjs contributor.mjs message-center.mjs login-alerts.mjs legal.mjs
 device-annotations.mjs touch-layouts.mjs relay-geo.mjs relay-dns.mjs relay-observation.mjs
 relay-account-limits.mjs relay-node-lifecycle.mjs relay-routing-health.mjs
 security/core-security.mjs security/relay-security.mjs security/contributor-access.mjs
@@ -17,6 +17,7 @@ layout-exchange/store.mjs layout-exchange/moderation.mjs layout-exchange/image.m
 release/portal.mjs release/auth.mjs release/versions.mjs release/download-page.mjs release/mobile-artifacts.mjs
 `);
 const assets = names(`
+legal/terms.md legal/privacy.md legal/cross-border.md legal/recipients.md
 portal-ui/logo.png portal-ui/base.css portal-ui/auth.css portal-ui/workspace.css
 contributor/index.html contributor/login.js contributor/deploy.html contributor/deploy.css contributor/deploy.js
 contributor/portal.css contributor/portal.js contributor/node-map.js contributor/observations.js contributor/workspace.html

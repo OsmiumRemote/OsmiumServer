@@ -1,8 +1,13 @@
 import { verificationState } from "../hot/shared.mjs";
+import { acceptedAgreements, consentActions, consentPaths, legalManifest, legalRevision } from "../legal.mjs";
 import { readServicePolicy } from "../service-policy.mjs";
 import { REGISTRATION_LIMIT_MESSAGE } from "../registration-quota.mjs";
 import { passwordMatchesAccount } from "./password-policy.mjs";
 import { openLayoutModeration } from "../layout-exchange/moderation.mjs";
+
+const legacyFlowPrefix = "legacy_";
+const currentFlowPrefix = legalRevision + "_";
+const validLoginFlow = id => id.startsWith(currentFlowPrefix) || id.startsWith(legacyFlowPrefix);
 
 export function createCoreSecurity(dependencies) {
   const {
@@ -31,6 +36,7 @@ export function createCoreSecurity(dependencies) {
     getClientIp,
     getUtcDateKey,
     isPlainObject,
+    isLegacyClientVersion,
     isSupportedClientVersion,
     isWebOsVersion,
     isWebClientOrigin,
@@ -3362,6 +3368,7 @@ ${isAndroidHint ? `<script nonce="${nonce}">
       ip,
       eventType,
       loginMethod = eventType,
+      agreementsAccepted,
       registration = eventType === "register",
       tokenScope = "client",
       deviceSecretHmac = ""
@@ -3426,7 +3433,15 @@ ${isAndroidHint ? `<script nonce="${nonce}">
                            last_active_at = excluded.last_active_at`
             ).bind(userRow.id, normDevId, devNameEnc, effectiveOsVersion, ipEnc, stokenHmac, stokenExpiresAt,
               effectiveScope, nowMs, nowMs, userRow.id, normDevId, userRow.id, MAX_USER_DEVICES),
-            this.env.DB.prepare("UPDATE users SET last_accessed_at = ? WHERE id = ?").bind(nowMs, userRow.id)
+            this.env.DB.prepare("UPDATE users SET last_accessed_at = ? WHERE id = ?").bind(nowMs, userRow.id),
+            ...(agreementsAccepted ? [this.env.DB.prepare(
+              `INSERT INTO agreement_acceptances (user_id, terms_hash, privacy_hash, first_accepted_at, last_accepted_at)
+               SELECT ?, ?, ?, ?, ? WHERE EXISTS (
+                 SELECT 1 FROM user_devices WHERE user_id = ? AND device_id = ? AND stoken_hmac = ?
+               )
+               ON CONFLICT (user_id, terms_hash, privacy_hash) DO UPDATE SET
+                 last_accepted_at = MAX(last_accepted_at, excluded.last_accepted_at)`
+            ).bind(userRow.id, legalManifest.terms, legalManifest.privacy, nowMs, nowMs, userRow.id, normDevId, stokenHmac)] : [])
           ])
         )
       );
@@ -3632,6 +3647,7 @@ ${isAndroidHint ? `<script nonce="${nonce}">
             osVersion: sanitizeDeviceText(rawRegOsVer, "Windows", 64),
             ip: clientIp,
             eventType: "register",
+            agreementsAccepted: true,
             tokenScope: regScope,
             deviceSecretHmac: regDevSecretHmac
           });
@@ -3643,6 +3659,7 @@ ${isAndroidHint ? `<script nonce="${nonce}">
     },
 
     async _challengeOrExecute(origin, cfg, keys, action, payload, ip, now) {
+      if (consentActions.has(action)) payload = { ...payload, legalRevision };
       if (action.endsWith("_send_code") && !this.policy.sendEmailCodes) return errJson(403, ERR.FORBIDDEN);
       if (this.policy.captcha) {
         const challenge = await this._createEncryptedChallenge(origin, cfg, keys, action, payload, ip, now);
@@ -3658,6 +3675,8 @@ ${isAndroidHint ? `<script nonce="${nonce}">
     },
 
     async _executePostCaptchaAction(tracker, cfg, keys, action, payload) {
+      if (consentActions.has(action) && payload.legalRevision !== legalRevision)
+        throw new AppError(428, ERR.AGREEMENTS_REQUIRED);
       if (action === "layout_exchange_submit") {
         const now = Date.now();
         if (!this.env.LAYOUT_EXCHANGE || !this._hasActiveLtokenSession(payload.userId, payload.deviceId, now, payload.scope)) {
@@ -3949,6 +3968,7 @@ ${isAndroidHint ? `<script nonce="${nonce}">
           };
         }
         const sessRes = await this._issueSessionForDevice(tracker, cfg, keys, user, {
+          agreementsAccepted: !payload.legacyClient,
           deviceId: payload.deviceId,
           deviceName: payload.deviceName,
           osVersion: payload.osVersion,
@@ -4229,6 +4249,7 @@ ${isAndroidHint ? `<script nonce="${nonce}">
       if (action === "qr_create") {
         const origin = typeof payload.origin === "string" && payload.origin ? payload.origin : "https://osmium.fufu.skin";
         const qrData = await this._createQrLoginSessionData(origin, cfg, keys, {
+          legacyClient: payload.legacyClient,
           deviceId: String(payload.deviceId || "000000"),
           deviceName: String(payload.deviceName || "Osmium PC"),
           osVersion: String(payload.osVersion || "Windows"),
@@ -4365,10 +4386,11 @@ ${isAndroidHint ? `<script nonce="${nonce}">
         };
       }
       if (action === "login_2fa_verify") {
-        return await this._verifyTwoFaLoginCode(tracker, cfg, keys, String(payload.twoFaToken || ""), String(payload.code || ""), now);
+        return await this._verifyTwoFaLoginCode(tracker, cfg, keys, String(payload.twoFaToken || ""), String(payload.code || ""), payload.legacyClient, now);
       }
       if (action === "login_key") {
         return await this._verifyLoginKeyAndIssueSession(tracker, cfg, keys, {
+          legacyClient: payload.legacyClient,
           loginKey: String(payload.loginKey || ""),
           deviceId: String(payload.deviceId || "000000"),
           deviceName: String(payload.deviceName || "Osmium PC"),
@@ -4502,7 +4524,7 @@ ${isAndroidHint ? `<script nonce="${nonce}">
       throw new AppError(400, ERR.INVALID_INPUT);
     },
 
-    async _verifyTwoFaLoginCode(tracker, cfg, keys, twoFaToken, rawCode, now = Date.now()) {
+    async _verifyTwoFaLoginCode(tracker, cfg, keys, twoFaToken, rawCode, legacyClient, now = Date.now()) {
       if (!this.inFlightTwoFaTokens) this.inFlightTwoFaTokens =   new Set();
       if (this.inFlightTwoFaTokens.has(twoFaToken)) {
         return { status: 409, body: { ok: false, code: ERR.CONCURRENT_OPERATION } };
@@ -4579,6 +4601,7 @@ ${isAndroidHint ? `<script nonce="${nonce}">
         }
         const twoFaScope = String(sess.token_scope || "") === "web" || isWebOsVersion(sess.os_version) ? "web" : "client";
         const sessRes = await this._issueSessionForDevice(tracker, cfg, keys, user, {
+          agreementsAccepted: !legacyClient,
           deviceId: String(sess.device_id || "000000"),
           deviceName: String(sess.device_name || "Osmium PC"),
           osVersion: String(sess.os_version || "Windows"),
@@ -4682,7 +4705,7 @@ ${isAndroidHint ? `<script nonce="${nonce}">
       return { ok: false, status: 400, code: ERR.EMAIL_MISMATCH };
     },
 
-    async _verifyLoginKeyAndIssueSession(tracker, cfg, keys, { loginKey, deviceId, deviceName, osVersion, clientIp, tokenScope = "client", deviceSecretHmac = "" }, now = Date.now()) {
+    async _verifyLoginKeyAndIssueSession(tracker, cfg, keys, { legacyClient, loginKey, deviceId, deviceName, osVersion, clientIp, tokenScope = "client", deviceSecretHmac = "" }, now = Date.now()) {
       const trimmed = String(loginKey || "").trim();
       if (!trimmed.startsWith("osmk_") || trimmed.length < 24 || trimmed.length > 128) {
         this._recordLoginKeyFailure(clientIp, now);
@@ -4721,6 +4744,7 @@ ${isAndroidHint ? `<script nonce="${nonce}">
         this.loginKeyFailMap.delete(clientIp);
       }
       const sessRes = await this._issueSessionForDevice(tracker, cfg, keys, user, {
+        agreementsAccepted: !legacyClient,
         deviceId,
         deviceName,
         osVersion,
@@ -4778,6 +4802,7 @@ ${isAndroidHint ? `<script nonce="${nonce}">
     },
 
     async _createQrLoginSessionData(origin, cfg, keys, {
+      legacyClient,
       deviceId,
       deviceName,
       osVersion,
@@ -4785,7 +4810,7 @@ ${isAndroidHint ? `<script nonce="${nonce}">
       pcGeo,
       deviceSecretHmac = ""
     }, now = Date.now()) {
-      const qrId = toBase64Url(randomBytes(24));
+      const qrId = (legacyClient ? legacyFlowPrefix : currentFlowPrefix) + toBase64Url(randomBytes(24));
       const pollSecret = toBase64Url(randomBytes(24));
       const pcSecretHash = await hmacHex(keys.authPepperKey, pollSecret);
       const nonce = toBase64Url(randomBytes(12));
@@ -4850,17 +4875,21 @@ ${isAndroidHint ? `<script nonce="${nonce}">
         pathname === "/api/auth/oauth/google/callback" ||
         pathname === "/api/auth/oauth/qq/callback" ||
         pathname === "/api/auth/oauth/wechat/callback";
-      if (!isPublicBrowserRoute) {
-        const reqClientVer = (request.headers.get("X-Client-Version") || "").trim();
-        if (!isSupportedClientVersion(reqClientVer, this.env.RELEASE_UPDATES?.limits)) {
+      const version = (request.headers.get("X-Client-Version") || "").trim();
+      if (!isPublicBrowserRoute && !isSupportedClientVersion(version, this.env.RELEASE_UPDATES?.limits))
+        return errJson(426, ERR.VERSION_UNSUPPORTED);
+      const legacyClient = pathname.startsWith("/api/auth/") && !isPublicBrowserRoute && isLegacyClientVersion(version);
+      if (method === "POST" && consentPaths.has(pathname)) {
+        if (legacyClient && pathname.startsWith("/api/auth/register/"))
           return errJson(426, ERR.VERSION_UNSUPPORTED);
-        }
+        if (!legacyClient && !acceptedAgreements(request.headers))
+          return errJson(428, ERR.AGREEMENTS_REQUIRED);
       }
-      return { request, url, pathname, method, clientIp, cfg, keys, now };
+      return { request, url, pathname, method, clientIp, cfg, keys, now, legacyClient };
     },
 
     async _handleRestrictedHttpApi(context) {
-      const { request, url, pathname, method, clientIp, cfg, keys, now } = context;
+      const { request, url, pathname, method, clientIp, cfg, keys, now, legacyClient } = context;
       if (pathname.startsWith("/captcha/")) {
         const rest = pathname.slice("/captcha/".length);
         if (rest.endsWith("/submit") && method === "POST") {
@@ -5144,6 +5173,7 @@ ${isAndroidHint ? `<script nonce="${nonce}">
             keys,
             "qr_create",
             {
+              legacyClient,
               origin: url.origin,
               deviceId,
               deviceName,
@@ -5157,6 +5187,7 @@ ${isAndroidHint ? `<script nonce="${nonce}">
           );
         }
         const qrData = await this._createQrLoginSessionData(url.origin, cfg, keys, {
+          legacyClient,
           deviceId,
           deviceName,
           osVersion,
@@ -5384,6 +5415,8 @@ ${isAndroidHint ? `<script nonce="${nonce}">
         const qrId = validateOpaqueId(parsed.qid || "");
         const rawConfirmAction = requireOptionalString(parsed.action);
         const action = rawConfirmAction.trim() ? rawConfirmAction.trim().toLowerCase() : "confirm";
+        if (action === "confirm" && !validLoginFlow(qrId))
+          return errJson(428, ERR.AGREEMENTS_REQUIRED);
         if (action !== "confirm" && action !== "cancel") {
           return errJson(400, ERR.INVALID_INPUT);
         }
@@ -5453,6 +5486,7 @@ ${isAndroidHint ? `<script nonce="${nonce}">
           const channel = String(qr.channel || "in_app");
           const qrTokenScope = isWebOsVersion(qr.pc_os_version) ? "web" : "client";
           const sessRes = await this._issueSessionForDevice(tracker, cfg, keys, userRow, {
+            agreementsAccepted: qrId.startsWith(currentFlowPrefix),
             deviceId: String(qr.pc_device_id || ""),
             deviceName: String(qr.pc_device_name || "Osmium PC"),
             osVersion: String(qr.pc_os_version || "Windows"),
@@ -5534,7 +5568,7 @@ ${isAndroidHint ? `<script nonce="${nonce}">
         const osVersion = platform === "web" ? "Web" : rawOAuthOsVer.trim().replace(/[\u0000-\u001F\u007F]/g, "").slice(0, 64) || defaultOsVer;
         const oauthRawDevSecret = platform === "web" ? "" : requireOptionalDeviceSecret(parsed.device_secret);
         const oauthDevSecretHmac = oauthRawDevSecret ? await hmacHex(keys.authPepperKey, oauthRawDevSecret) : "";
-        const state = toBase64Url(randomBytes(24));
+        const state = (legacyClient ? legacyFlowPrefix : currentFlowPrefix) + toBase64Url(randomBytes(24));
         const pollSecret = toBase64Url(randomBytes(24));
         const pollSecretHash = await hmacHex(keys.authPepperKey, pollSecret);
         const launchToken = toBase64Url(randomBytes(24));
@@ -5707,6 +5741,8 @@ ${isAndroidHint ? `<script nonce="${nonce}">
         const intent = String(sessRow.intent || "login");
         const platform = resolveOAuthPlatform(sessRow.platform, intent);
         const bindUserId = String(sessRow.bind_user_id || "");
+        if (intent === "login" && !validLoginFlow(state))
+          return errJson(428, ERR.AGREEMENTS_REQUIRED);
         if (String(sessRow.provider) !== cbProvider || Number(sessRow.expires_at) <= now || String(sessRow.status) !== "pending") {
           return renderOAuthResultPage({
             ok: false,
@@ -5906,6 +5942,7 @@ ${isAndroidHint ? `<script nonce="${nonce}">
               }
             }
             if (!userRow) {
+              if (state.startsWith(legacyFlowPrefix)) throw new AppError(426, ERR.VERSION_UNSUPPORTED);
               if (!this.policy.registration) throw new AppError(403, ERR.FORBIDDEN);
               if (this.env.REGISTRATION_QUOTA?.exhausted) throw new AppError(429, ERR.REGISTRATION_DAILY_LIMIT);
               const newUserId = crypto.randomUUID();
@@ -6017,6 +6054,7 @@ ${isAndroidHint ? `<script nonce="${nonce}">
             });
           }
           const sessRes = await this._issueSessionForDevice(tracker, cfg, keys, userRow, {
+            agreementsAccepted: state.startsWith(currentFlowPrefix),
             deviceId: String(sessRow.device_id || "000000"),
             deviceName: String(sessRow.device_name || "Osmium PC"),
             osVersion: String(sessRow.os_version || oauthOsNames[platform]),
@@ -6074,6 +6112,8 @@ ${isAndroidHint ? `<script nonce="${nonce}">
             ? "\u8BE5\u90AE\u7BB1\u8D26\u6237\u5DF2\u5F00\u542F\u4E24\u6B65\u9A8C\u8BC1\uFF0C\u8BF7\u5148\u4F7F\u7528\u5BC6\u7801\u767B\u5F55\u540E\u5728\u8D26\u6237\u8BBE\u7F6E\u4E2D\u7ED1\u5B9A"
             : errCode === ERR.ACCOUNT_LOCKED
             ? "\u8BE5\u90AE\u7BB1\u8D26\u6237\u5DF2\u9501\u5B9A\uFF0C\u65E0\u6CD5\u81EA\u52A8\u5173\u8054"
+            : errCode === ERR.VERSION_UNSUPPORTED
+            ? "请升级到1.4.0.0或更高版本后再注册。已有账号可继续登录。"
             : errCode === ERR.REGISTRATION_DAILY_LIMIT ? REGISTRATION_LIMIT_MESSAGE : "";
           return renderOAuthResultPage({
             ok: false,
@@ -6238,6 +6278,7 @@ ${isAndroidHint ? `<script nonce="${nonce}">
           keys,
           "login",
           {
+            legacyClient,
             email,
             password,
             deviceId: loginDeviceId,
@@ -6281,6 +6322,7 @@ ${isAndroidHint ? `<script nonce="${nonce}">
             keys,
             "login_2fa_verify",
             {
+              legacyClient,
               twoFaToken,
               code,
               ip: clientIp
@@ -6291,7 +6333,7 @@ ${isAndroidHint ? `<script nonce="${nonce}">
         }
         const tracker = new D1UsageTracker();
         try {
-          const outcome = await this._verifyTwoFaLoginCode(tracker, cfg, keys, twoFaToken, code, now);
+          const outcome = await this._verifyTwoFaLoginCode(tracker, cfg, keys, twoFaToken, code, legacyClient, now);
           return new Response(JSON.stringify(outcome.body), {
             status: outcome.status,
             headers: API_SECURITY_HEADERS
@@ -6326,6 +6368,7 @@ ${isAndroidHint ? `<script nonce="${nonce}">
             keys,
             "login_key",
             {
+              legacyClient,
               loginKey,
               deviceId,
               deviceName,
@@ -6341,6 +6384,7 @@ ${isAndroidHint ? `<script nonce="${nonce}">
         const tracker = new D1UsageTracker();
         try {
           const outcome = await this._verifyLoginKeyAndIssueSession(tracker, cfg, keys, {
+            legacyClient,
             loginKey,
             deviceId,
             deviceName,
@@ -6358,7 +6402,7 @@ ${isAndroidHint ? `<script nonce="${nonce}">
         }
       }
       if (pathname === "/api/auth/registration-config" && method === "GET") {
-        return okJson(ERR.OK, { enabled: this.policy.registration && (!this.policy.verifyEmail || this.policy.sendEmailCodes),
+        return okJson(ERR.OK, { enabled: !legacyClient && this.policy.registration && (!this.policy.verifyEmail || this.policy.sendEmailCodes),
           captcha: this.policy.captcha,
           verify_email: this.policy.verifyEmail, send_code: this.policy.sendEmailCodes });
       }
@@ -6908,6 +6952,7 @@ ${isAndroidHint ? `<script nonce="${nonce}">
             }, 202);
           }
           const sessRes = await this._issueSessionForDevice(tracker, cfg, keys, user, {
+            agreementsAccepted: !legacyClient,
             deviceId: devId,
             deviceName: effDeviceName,
             osVersion: effOsVersion,
