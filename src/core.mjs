@@ -6139,10 +6139,23 @@ var OsmiumSignalingHub = class extends DurableObject {
           const peerId = deviceId === sessionRef.clientId ? sessionRef.hostId : sessionRef.clientId;
           const peer = peerId ? this.devices.get(peerId) : null;
           if (peer) {
+            let reason;
+            if (isActiveParticipant && active.established === true && !isFailedAttempt &&
+                !active.extendedDisplay && !active.fileWorkspace && deviceId === active.hostId &&
+                peerId === active.clientId && msg.role === "host" &&
+                (!active.hostInstanceId || active.hostInstanceId === meta.instanceId) &&
+                (!active.clientInstanceId || active.clientInstanceId === peer.info.instanceId) &&
+                (active.hostUserId || null) === (meta.userId || null) &&
+                (active.clientUserId || null) === (peer.info.userId || null)) {
+              if (msg.reason === "HOST_VIDEO_STALLED") reason = "HOST_VIDEO_STALLED";
+              else if (msg.reason === "NETWORK_PATH_LOST" || msg.reason === "Client connection timed out" ||
+                       msg.reason === "Transport closed") reason = "NETWORK_PATH_LOST";
+            }
             sendJson(peer.ws, {
               type: "session_end",
               sessionId: sid,
               fromDeviceId: deviceId,
+              reason,
               ...appliedCooldownMs > 0 && peerId === controllerId ? {
                 cooldownMs: appliedCooldownMs,
                 remainingMs: appliedCooldownMs
