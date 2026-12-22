@@ -1017,6 +1017,7 @@ export function startNode(env, update) {
         else callback(null, address, 4);
       };
     }
+    const useSocket = cdn ? !fallback : fallback;
     let ws;
     try {
       const connection = {
@@ -1027,10 +1028,11 @@ export function startNode(env, update) {
           "X-Osmium-Node-Name": Buffer.from(node.name.normalize("NFC").trim()).toString("base64url"),
           "X-Osmium-Management-Port": node.managementPort.toString(), "X-Osmium-User-Port": node.userPort.toString(),
           "X-Osmium-Bandwidth-Limit": "2", "X-Osmium-Account-Quota": "1", "X-Osmium-Browser-Relay": "1",
-          "X-Osmium-Origin-Version": "2", "X-Osmium-Browser-Proof": "1", "X-Osmium-Browser-Probe": "1"
+          "X-Osmium-Origin-Version": "2", "X-Osmium-Browser-Proof": "1", "X-Osmium-Browser-Probe": "1",
+          "X-Osmium-Relay-Transport": "https"
         }
       };
-      if (fallback) {
+      if (useSocket) {
         endpoint.protocol = "wss:";
         ws = new WebSocket(endpoint, { ...connection, handshakeTimeout: 5000, maxPayload: 128 * 1024,
           perMessageDeflate: false, followRedirects: false });
@@ -1060,7 +1062,7 @@ export function startNode(env, update) {
       lastCpu = cpu;
       const memory = totalmem();
       send(ws, { type: "heartbeat", seq: sequence, bootId, pingMs, ...metrics, ...plane.bandwidthLimits(),
-        relayRevision: update?.revision,
+        relayRevision: update?.revision, relayTransport: "https",
         updateFloor: update?.floor(),
         cpuPercent, memoryPercent: memory > 0 ? percent(1 - freemem() / memory) : null,
         inBps: Math.round((metrics.inBytes - byteIn) * 8000 / elapsed),
@@ -1079,12 +1081,13 @@ export function startNode(env, update) {
     ws.on("close", () => {
       if (ws !== control) return;
       const heartbeatExpired = verified && !controlReady();
-      const retrySocket = !stopping && !fallback && (ws.trySocket === true || heartbeatExpired);
-      if (cdn && !retrySocket) {
+      const retryAlternate = !stopping && !fallback &&
+        (heartbeatExpired || (useSocket ? !verified : ws.trySocket === true));
+      if (cdn && !retryAlternate) {
         if (heartbeatExpired) preferPinnedCdn = false;
         else if (!verified) preferPinnedCdn = !usePinnedAddress;
       }
-      refreshOrigin = !retrySocket && (heartbeatExpired || (!verified &&
+      refreshOrigin = !retryAlternate && (heartbeatExpired || (!verified &&
         (preferPinnedCdn || (!assignedCdn && (!node.ddns || reconnectAttempts % 3 === 2)))));
       control = undefined;
       verified = false;
@@ -1093,8 +1096,8 @@ export function startNode(env, update) {
       clearTimeout(handshake);
       clearTimeout(speedRetry);
       clearInterval(heartbeat);
-      if (retrySocket) {
-        console.warn("[community-relay] HTTPS control unavailable, retrying with WSS");
+      if (retryAlternate) {
+        console.warn(`[community-relay] Retrying control connection with ${useSocket ? "HTTPS" : "WSS"}`);
         setTimeout(() => void connect(true), 100);
       } else retryConnect();
     });

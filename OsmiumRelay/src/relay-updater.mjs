@@ -5,7 +5,7 @@ import { appendFileSync, closeSync, fstatSync, mkdirSync, openSync, readFileSync
 import { resolve } from "node:path";
 import { verifyRelease } from "./relay-release.mjs";
 
-const bundledRevision = 8;
+const bundledRevision = 9;
 const workerFlag = "--osmium-relay-worker";
 const replaceExitCode = 75;
 const trialMs = 60_000;

@@ -25,6 +25,9 @@ const relayPrepareTimeoutMs = 1_800;
 const telemetryIntervalMs = 5_000;
 const requestedBandwidth = { video: 9_000_000, audio: 250_000 };
 const maxRelayUpdateMessageBytes = 90 * 1024;
+const maxControlBufferBytes = 128 * 1024;
+const relayEndpoint = (node, channel) =>
+  `https://${node.hostname ?? node.ip}:${node.user_port}/${channel === "audio" ? "relay-audio" : "relay"}`;
 const validBandwidth = value => Number.isSafeInteger(value) && value >= 1 && value <= 100_000;
 
 function loadRelayUpdate(path) {
@@ -461,7 +464,7 @@ export class CommunityRelay {
   }
 
   send(state, message) {
-    if (state.ws.readyState !== 1 || state.ws.bufferedAmount > 128 * 1024) return false;
+    if (state.ws.readyState !== 1 || state.ws.bufferedAmount > maxControlBufferBytes) return false;
     try {
       state.ws.send(JSON.stringify(message));
       return true;
@@ -481,7 +484,7 @@ export class CommunityRelay {
     const release = this.updateRelease;
     if (!release || !Number.isSafeInteger(floor) || floor < 1 || floor >= release.revision ||
         state.updateOffered || now < this.nextUpdateOfferAt || !state.bandwidthApplied ||
-        state.ws.bufferedAmount !== 0) return;
+        state.ws.bufferedAmount + maxRelayUpdateMessageBytes > maxControlBufferBytes) return;
     if (this.send(state, release)) {
       state.updateOffered = true;
       this.nextUpdateOfferAt = now + 15_000;
@@ -703,7 +706,7 @@ export class CommunityRelay {
     }
     const entries = candidates.map(state => ({
       state, endpoint: this.pathHistory.endpoint(state),
-      url: `https://${state.node.hostname ?? state.node.ip}:${state.node.user_port}/relay`,
+      url: relayEndpoint(state.node, "video"),
       address: state.node.ip
     }));
     const id = randomUUID();
@@ -1204,7 +1207,7 @@ export class CommunityRelay {
           }
           continue;
         }
-        const path = `https://${state.node.hostname ?? state.node.ip}:${state.node.user_port}/${route.channel === "audio" ? "relay-audio" : "relay"}`;
+        const path = relayEndpoint(state.node, route.channel);
         const health = this.routeHealth(state, route);
         Object.assign(route, { routeId, path, expires, tokens, proofs, node: state, grant,
           probeHealth: health, probeIncident: health.probeSlots && route.channel === "video" ? health.incident : null,

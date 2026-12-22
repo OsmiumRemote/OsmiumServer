@@ -23,6 +23,7 @@ export function createRelaySecurity(dependencies) {
 
   const HEARTBEAT_TIMEOUT = 10_000;
   const CONTROL_PING_INTERVAL = 5_000;
+  const HTTPS_REVISION_WITHOUT_TRANSPORT_FIELD = 8;
 
   const controlTimedOut = (state, now) => now - Math.min(state.last, state.heartbeatAckAt ?? state.last) >= HEARTBEAT_TIMEOUT ||
     (state.controlPing !== undefined && now >= state.controlPing.deadline);
@@ -632,6 +633,15 @@ export function createRelaySecurity(dependencies) {
             Math.min(25_000_000_000, Math.max(0, metrics.outBytes - state.lastTraffic.outBytes)));
         }
         if (Number.isSafeInteger(msg.relayRevision) && msg.relayRevision > 0) metrics.relayRevision = msg.relayRevision;
+        const httpsRelay = msg.relayTransport === "https" ||
+          (msg.relayTransport === undefined && metrics.relayRevision === HTTPS_REVISION_WITHOUT_TRANSPORT_FIELD);
+        if (state.httpsRelay !== httpsRelay || state.metrics.relayRevision !== metrics.relayRevision) {
+          state.httpsRelay = httpsRelay;
+          console.info("[community-relay] Node transport", JSON.stringify({
+            node: this.displayNodeId(state.node.id), revision: metrics.relayRevision ?? null,
+            control: state.upgraded ? "wss" : "https", media: httpsRelay ? "https" : "unsupported"
+          }));
+        }
         state.lastTraffic = { ...metrics, bootId };
         state.metrics = metrics;
         if (!this.acknowledgeBandwidth(state, msg)) {
@@ -702,7 +712,7 @@ export function createRelaySecurity(dependencies) {
     },
 
     available(state, now) {
-      return !state.node.paused && state.dnsMatches &&
+      return state.httpsRelay === true && !state.node.paused && state.dnsMatches &&
         (!state.node.hostname || now < state.dnsValidUntil) && this.connected(state, now);
     },
 
