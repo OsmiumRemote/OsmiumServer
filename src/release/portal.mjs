@@ -11,7 +11,6 @@ import { digestPattern } from "./processor-protocol.mjs";
 import { openRemoteReleaseObjects } from "./remote-objects.mjs";
 import { openReleaseVersions, releaseKinds, releasePlatforms, validateReleaseChange } from "./versions.mjs";
 import { parseMessageId } from "../message-center.mjs";
-import { openDownloadPage } from "./download-page.mjs";
 import { openWindowsUpdates } from "./windows-updates.mjs";
 
 const base = "/release";
@@ -106,25 +105,12 @@ export function openReleasePortal(db, env, { origin, secure, peerIp, host,
   const auth = openReleaseAuth(store, env, helpers, { state: runtime.auth ??= {} });
   const releases = openReleaseVersions(store, env);
   const windows = runtime.windows ??= openWindowsUpdates(store, env);
-  const downloadPage = openDownloadPage(env, windows);
   const objects = runtime.objects ??= env.OSMIUM_RELEASE_PROCESSOR_ORIGIN
     ? openRemoteReleaseObjects(store, env, windows, processorFetch)
     : openReleaseObjects(store, env, origin, { clientFactory });
   const tickets = runtime.tickets ??= new Map();
-  let downloadPageFailed = false;
-
-  function syncDownloadPage() {
-    try {
-      downloadPage?.(env.RELEASE_UPDATES.manifests);
-      downloadPageFailed = false;
-    } catch {
-      if (!downloadPageFailed) console.error("[Release] Failed to refresh public downloads");
-      downloadPageFailed = true;
-    }
-  }
 
   if (!runtime.ready) {
-    syncDownloadPage();
     recoverUploads();
     runtime.ready = true;
   }
@@ -243,7 +229,6 @@ export function openReleasePortal(db, env, { origin, secure, peerIp, host,
     if (kind === "upload") advanceUploads();
     else {
       releases.refresh();
-      if (kind === "version") syncDownloadPage();
       if (kind === "message") env.BROADCAST_MESSAGE_CENTER?.();
     }
     wakeMail();
@@ -612,7 +597,6 @@ export function openReleasePortal(db, env, { origin, secure, peerIp, host,
   }
 
   function maintain() {
-    syncDownloadPage();
     try {
       const now = Date.now();
       for (const [id, ticket] of tickets) {

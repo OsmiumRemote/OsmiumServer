@@ -14,8 +14,10 @@ id "$account" >/dev/null
 case "$node" in /*) ;; *) echo 'Set NODE_BIN to the absolute Node.js executable path.' >&2; exit 1;; esac
 [ -x "$node" ] && "$node" -e 'if (Number(process.versions.node.split(".")[0]) < 24) process.exit(1)' ||
   { echo 'Install Node.js 24 or later.' >&2; exit 1; }
-[ -f "$root/src/node.mjs" ] && [ -d "$root/node_modules/ws" ] ||
-  { echo 'Run npm ci --omit=dev --ignore-scripts in the deployment directory first.' >&2; exit 1; }
+[ -f "$root/node_modules/ws/package.json" ] || { echo 'Run npm install --omit=dev --ignore-scripts in the relay directory first.' >&2; exit 1; }
+for source in node.mjs relay-updater.mjs relay-release.mjs; do
+  [ -f "$root/src/$source" ] || { echo "Missing relay source: $source" >&2; exit 1; }
+done
 if [ -f "$unit" ] && ! grep -Fx -e "WorkingDirectory=$root" -e "WorkingDirectory=\"$root\"" "$unit" >/dev/null; then
   echo 'The existing osmium-relay service points to another directory.' >&2
   exit 1

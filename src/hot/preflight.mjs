@@ -34,13 +34,14 @@ async function probe(api) {
   if (response.status !== 200 || !(await response.json()).ok) throw new Error("Health check failed");
   const logo = await app.fetch(new Request(settings.PUBLIC_ORIGIN + "/assets/logo.png"), ctx);
   if (logo.status !== 200 || (await logo.arrayBuffer()).byteLength < 16) throw new Error("Asset check failed");
-  const reply = await app.fetch(new Request(settings.PUBLIC_ORIGIN + "/ws", { headers: { Upgrade: "websocket" } }), ctx);
-  if (reply.status !== 101) throw new Error("WebSocket upgrade failed");
-  const socket = reply.webSocket;
+  const socket = app.hub.openSignal(new Request(settings.PUBLIC_ORIGIN + "/api/v2/signal", {
+    headers: { "X-Client-Version": "1.4.1.0" }
+  }));
+  if (!socket._bindRawSocket) throw new Error("HTTPS signaling failed");
   const messages = [];
   socket.send = value => messages.push(JSON.parse(value));
   await app.hub.webSocketMessage(socket, JSON.stringify({ type: "ping", clientTs: 413 }));
-  if (messages.at(-1)?.type !== "pong") throw new Error("WebSocket heartbeat failed");
+  if (messages.at(-1)?.type !== "pong") throw new Error("HTTPS heartbeat failed");
   relay.maintain();
   if (!Array.isArray(relay.bandwidthSettings().nodes)) throw new Error("Invalid relay state");
   ctx.shutdown();

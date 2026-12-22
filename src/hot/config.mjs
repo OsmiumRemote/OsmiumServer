@@ -2,9 +2,7 @@ import { readFileSync } from "node:fs";
 import { isIP } from "node:net";
 import { createSecureContext } from "node:tls";
 import { verifySmtpConnection } from "../core.mjs";
-import { createProxyTrust } from "../security/proxy-trust.mjs";
 import { createSmtpUpstreamRouter, readSmtpUpstreams } from "../smtp-upstreams.mjs";
-import { ipv4 } from "../community-relay.mjs";
 
 const ranges = {
   SMTP_PORT: [1, 65535], OSMIUM_STUN_PORT: [1, 65535], RELAY_ROUTING_PILOT_PERCENT: [0, 100],
@@ -17,7 +15,7 @@ const ranges = {
 const redirects = ["GOOGLE_REDIRECT_URI", "QQ_REDIRECT_URI", "WECHAT_REDIRECT_URI"];
 export const liveKeys = new Set([...Object.keys(ranges), ...redirects, "OSMIUM_STUN_HOST", "OSMIUM_STUN_SERVERS_JSON",
   "RELAY_GEO_WEIGHTS_JSON", "OSMIUM_VERSION_COMPAT_JSON", "OSMIUM_UPDATE_MANIFEST_JSON", "ALLOWED_WEB_ORIGINS",
-  "SMTP_UPSTREAMS_JSON", "OSMIUM_CDN_ORIGIN_HELPER", "GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET",
+  "SMTP_UPSTREAMS_JSON", "GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET",
   "QQ_APP_ID", "QQ_APP_KEY", "WECHAT_APP_ID", "WECHAT_APP_SECRET", "WECHAT_MOBILE_APP_ID", "WECHAT_MOBILE_APP_SECRET"]);
 
 function check(valid) {
@@ -84,18 +82,7 @@ export function validateLive(values, keys) {
   }
 }
 
-export function liveConfiguration({ db, env, relay, proxy, refresh }) {
-  let previousTrust;
-  let until = 0;
-  let current = proxy;
-  const trust = {};
-  for (const name of Object.keys(proxy)) {
-    trust[name] = req => {
-      if (previousTrust && Date.now() >= until) previousTrust = undefined;
-      const source = previousTrust?.isRelayCdnIngress(req) ? previousTrust : current;
-      return source[name](req);
-    };
-  }
+export function liveConfiguration({ db, env, relay, refresh }) {
   const certificates = [];
   function register(server, prefix) {
     const certFile = env[prefix + "_TLS_CERT"], keyFile = env[prefix + "_TLS_KEY"];
@@ -119,7 +106,6 @@ export function liveConfiguration({ db, env, relay, proxy, refresh }) {
   }
   async function prepare(next, keys) {
     validateLive(next, keys);
-    const trusted = keys.includes("OSMIUM_CDN_ORIGIN_HELPER") ? createProxyTrust(next, ipv4) : null;
     let smtp;
     if (keys.includes("SMTP_UPSTREAMS_JSON")) {
       const upstreams = readSmtpUpstreams(next.SMTP_UPSTREAMS_JSON);
@@ -133,15 +119,10 @@ export function liveConfiguration({ db, env, relay, proxy, refresh }) {
     }
     return () => {
       refresh();
-      if (trusted) {
-        previousTrust = current;
-        until = Date.now() + 120_000;
-        current = trusted;
-      }
       if (smtp !== undefined) env.SMTP_UPSTREAM_ROUTER = smtp;
       if (keys.includes("RELAY_ROUTING_PILOT_PERCENT")) relay.routingPilot = Number(next.RELAY_ROUTING_PILOT_PERCENT);
       if (keys.includes("RELAY_GEO_WEIGHTS_JSON")) relay.geoIndex.configure(json(next.RELAY_GEO_WEIGHTS_JSON));
     };
   }
-  return { trust, prepare, register, renew };
+  return { prepare, register, renew };
 }

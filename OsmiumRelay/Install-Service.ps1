@@ -5,9 +5,13 @@ $ErrorActionPreference = 'Stop'
 $node = (Get-Command node.exe -CommandType Application).Source
 & $node -e 'if (Number(process.versions.node.split(".")[0]) < 24) process.exit(1)'
 if ($LASTEXITCODE) { throw 'Install Node.js 24 or later.' }
-if (!(Test-Path -LiteralPath (Join-Path $PSScriptRoot 'src/node.mjs')) -or
-    !(Test-Path -LiteralPath (Join-Path $PSScriptRoot 'node_modules/ws'))) {
-    throw 'Run npm ci --omit=dev --ignore-scripts in the deployment directory first.'
+if (!(Test-Path -LiteralPath (Join-Path $PSScriptRoot 'node_modules/ws/package.json') -PathType Leaf)) {
+    throw 'Run npm install --omit=dev --ignore-scripts in the relay directory first.'
+}
+foreach ($source in 'node.mjs', 'relay-updater.mjs', 'relay-release.mjs') {
+    if (!(Test-Path -LiteralPath (Join-Path $PSScriptRoot "src/$source") -PathType Leaf)) {
+        throw "Missing relay source: $source"
+    }
 }
 
 $existing = Get-ScheduledTask -TaskName $TaskName -TaskPath '\' -ErrorAction SilentlyContinue

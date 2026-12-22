@@ -14,7 +14,7 @@ device-annotations.mjs touch-layouts.mjs relay-geo.mjs relay-dns.mjs relay-obser
 relay-account-limits.mjs relay-node-lifecycle.mjs relay-routing-health.mjs
 security/core-security.mjs security/relay-security.mjs security/contributor-access.mjs
 layout-exchange/store.mjs layout-exchange/moderation.mjs layout-exchange/image.mjs layout-exchange/review.mjs
-release/portal.mjs release/auth.mjs release/versions.mjs release/download-page.mjs release/mobile-artifacts.mjs
+release/portal.mjs release/auth.mjs release/versions.mjs release/mobile-artifacts.mjs
 `);
 const assets = names(`
 legal/terms.md legal/privacy.md legal/cross-border.md legal/recipients.md
@@ -28,7 +28,7 @@ release/ui/index.html release/ui/common.js release/ui/login.js release/ui/worksp
 release/ui/workspace.html release/ui/forms.js release/ui/publishing.js release/ui/storage.js
 `);
 const fixed = names(`
-../package.json ../package-lock.json server.mjs host.mjs cf-compat.mjs db-sqlite.mjs hybrid-state-store.mjs sqlite-schema.mjs image-review.mjs review-supervisor.mjs
+../package.json ../package-lock.json server.mjs host.mjs https-events.mjs http3-edge.mjs cf-compat.mjs db-sqlite.mjs hybrid-state-store.mjs sqlite-schema.mjs image-review.mjs review-supervisor.mjs
 hot/shared.mjs hot/bundle.mjs hot/runtime.mjs hot/loader.mjs hot/preflight.mjs hot/config.mjs
 runtime-settings.mjs service-policy.mjs smtp-upstreams.mjs registration-quota.mjs security/proxy-trust.mjs
 account-storage.mjs account-storage-backup.mjs storage-link.mjs storage-protocol.mjs storage-channel.mjs storage-records.mjs

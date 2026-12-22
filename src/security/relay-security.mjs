@@ -6,7 +6,6 @@ import { relayNetwork } from "../relay-routing-health.mjs";
 
 export function createRelaySecurity(dependencies) {
   const {
-    WebSocket,
     chinaDate,
     createHash,
     createHmac,
@@ -38,7 +37,7 @@ export function createRelaySecurity(dependencies) {
 
   const digest = value => createHash("sha256").update(value).digest("hex");
 
-  const relaySocketPath = "/internal/community-relay";
+
 
   function validRelayPublicKey(value) {
     if (typeof value !== "string" || value.length > 128 || !/^[A-Za-z0-9+/]+={0,2}$/.test(value)) return false;
@@ -367,11 +366,25 @@ export function createRelaySecurity(dependencies) {
           managementPort: management_port, userPort: user_port } : undefined };
     },
 
-    async handleUpgrade(req, socket, head, sourceIp, viaCdn = false) {
-      if (req.url !== relaySocketPath) return false;
-      socket.on("error", () => {});
-      const reject = (status = "403 Forbidden") => socket.end(`HTTP/1.1 ${status}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`);
-      if (this.stopping || (this.cdnControlOrigin && !viaCdn)) {
+    async handleUpgrade(req, socket, head, sourceIp) {
+      if (req.url !== "/internal/community-relay" || req.method !== "GET" || req.headers.origin) return false;
+      const accept = callback => this.wss.handleUpgrade(req, socket, head, callback);
+      const reject = status => socket.end("HTTP/1.1 " + status + "\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
+      return this.admitControl(req, socket, accept, reject, sourceIp, true);
+    },
+
+    async openControl(req, res, create, sourceIp) {
+      const accept = callback => {
+        const ws = create();
+        if (ws) callback(ws);
+      };
+      const reject = status => res.writeHead(Number.parseInt(status, 10)).end();
+      return this.admitControl(req, res, accept, reject, sourceIp, false);
+    },
+
+    async admitControl(req, res, accept, deny, sourceIp, upgraded) {
+      const reject = (status = "403 Forbidden") => deny(status);
+      if (this.stopping) {
         reject();
         return true;
       }
@@ -410,7 +423,7 @@ export function createRelaySecurity(dependencies) {
       if (node.hostname) {
         dnsRecord = await this.resolveHostname(node.hostname);
         const latest = readNode.get(id);
-        if (socket.destroyed) return true;
+        if (res.destroyed) return true;
         if (dnsRecord?.ip !== ip || !authentic(latest) || !sameEndpoint(node, latest) || this.stopping) {
           reject();
           return true;
@@ -419,15 +432,15 @@ export function createRelaySecurity(dependencies) {
       }
       const previous = this.nodes.get(id);
       if (this.pendingNodes.has(id) ||
-          previous?.ws.readyState === WebSocket.OPEN && !controlTimedOut(previous, this.clock()) &&
+          previous?.ws.readyState === 1 && !controlTimedOut(previous, this.clock()) &&
           (!node.ddns || previous.node.ip === ip)) {
         reject();
         return true;
       }
       const originKey = req.headers["x-osmium-origin-version"] === "2" ? sealOriginKey(this.maskKey, id, password) : null;
       node.ip = ip;
-      this.wss.handleUpgrade(req, socket, head,
-        ws => this.register(node, ws, previous, bandwidthVersion, browserRelay, presented, dnsRecord, originKey, browserProof, browserProbe));
+      accept(ws => this.register(node, ws, previous, bandwidthVersion, browserRelay, presented,
+        dnsRecord, originKey, browserProof, browserProbe, upgraded));
       return true;
     },
 
@@ -460,7 +473,7 @@ export function createRelaySecurity(dependencies) {
       const { ws, node } = state;
       state.dnsCheckAt = Infinity;
       void this.resolveHostname(node.hostname).then(record => {
-        if (state.ws !== ws || ws.readyState !== WebSocket.OPEN) return;
+        if (state.ws !== ws || ws.readyState !== 1) return;
         state.dnsMatches = record?.ip === node.ip;
         this.scheduleDnsCheck(state, record);
         this.drainQueue();
@@ -471,10 +484,11 @@ export function createRelaySecurity(dependencies) {
       });
     },
 
-    register(node, ws, previous, bandwidthVersion, browserRelay, presented, dnsRecord, originKey, browserProof, browserProbe) {
+    register(node, ws, previous, bandwidthVersion, browserRelay, presented, dnsRecord, originKey, browserProof, browserProbe,
+      upgraded = false) {
       const now = this.clock();
       const state = {
-        node, ws, last: now, verified: false, speedReady: false, speed: [], online: false,
+        node, ws, upgraded, last: now, verified: false, speedReady: false, speed: [], online: false,
         sessions: new Set(), reservations: new Set(),
         quotaGrants: new Set(), metrics: {},
         geo: this.geo(node.ip), lastTraffic: previous?.lastTraffic,
@@ -488,9 +502,6 @@ export function createRelaySecurity(dependencies) {
       const nonce = secret(), proof = secret();
       const deadline = setTimeout(() => { if (!state.verified && state.ws === ws) ws.terminate(); }, 15_000).unref();
       ws.on("error", () => {});
-      ws.on("pong", data => {
-        if (state.controlPing?.token.equals(data)) state.controlPing = undefined;
-      });
       ws.on("close", () => {
         clearTimeout(deadline);
         if (this.pendingNodes.get(node.id) === ws) this.pendingNodes.delete(node.id);
@@ -499,11 +510,14 @@ export function createRelaySecurity(dependencies) {
           try { this.offline(state); } catch { console.error("[community-relay] Node disconnect handling failed"); }
         }
       });
+      if (upgraded) ws.on("pong", data => {
+        if (state.controlPing && data.toString() === state.controlPing.token) state.controlPing = undefined;
+      });
       let verifying = false;
       let msgWindowUntil = 0;
       let msgWindowCount = 0;
       ws.on("message", (data, binary) => {
-        if (binary || this.stopping || ws.readyState !== WebSocket.OPEN) return;
+        if (binary || this.stopping || ws.readyState !== 1) return;
         const msgNow = this.clock();
         if (msgNow >= msgWindowUntil) {
           msgWindowUntil = msgNow + 10_000;
@@ -516,6 +530,10 @@ export function createRelaySecurity(dependencies) {
         let msg;
         try { msg = JSON.parse(data.toString()); } catch { return; }
         if (!msg || typeof msg !== "object") return;
+        if (msg.type === "transport_pong") {
+          if (!upgraded && state.controlPing && msg.nonce === state.controlPing.token) state.controlPing = undefined;
+          return;
+        }
         if (msg.type === "listening" && !verifying) {
           verifying = true;
           void this.probe(node, nonce, proof).then(async ok => {
@@ -524,7 +542,7 @@ export function createRelaySecurity(dependencies) {
               ok = latest?.ip === node.ip;
               if (ok) this.scheduleDnsCheck(state, latest);
             }
-            if (state.ws !== ws || ws.readyState !== WebSocket.OPEN) return;
+            if (state.ws !== ws || ws.readyState !== 1) return;
             if (!ok || this.stopping || this.pendingNodes.get(node.id) !== ws) return ws.close(1008, "Endpoint verification failed");
             const current = this.db.prepare("SELECT * FROM community_nodes WHERE id=?").get(node.id);
             const rotating = current && equals(presented, current.pending);
@@ -680,7 +698,7 @@ export function createRelaySecurity(dependencies) {
 
     connected(state, now) {
       return state.online && state.verified &&
-        !controlTimedOut(state, now) && state.ws.readyState === WebSocket.OPEN;
+        !controlTimedOut(state, now) && state.ws.readyState === 1;
     },
 
     available(state, now) {
@@ -696,7 +714,7 @@ export function createRelaySecurity(dependencies) {
         this.pruneUnconnectedNodes(now);
       }
       for (const state of this.nodes.values()) {
-        if (state.ws.readyState !== WebSocket.OPEN) continue;
+        if (state.ws.readyState !== 1) continue;
         if (controlTimedOut(state, now) ||
             (state.bandwidthSentAt !== null && now - state.bandwidthSentAt >= 4000)) {
           this.closeControlSocket(state.ws, 1011);
@@ -704,10 +722,11 @@ export function createRelaySecurity(dependencies) {
           continue;
         }
         if (!state.controlPing && now >= state.nextControlPingAt) {
-          const token = randomBytes(8);
+          const token = randomBytes(8).toString("hex");
           state.controlPing = { token, deadline: now + HEARTBEAT_TIMEOUT };
           state.nextControlPingAt = now + CONTROL_PING_INTERVAL;
-          state.ws.ping(token);
+          if (state.upgraded) state.ws.ping(token);
+          else this.send(state, { type: "transport_ping", nonce: token });
         }
         if (state.node.hostname && this.connected(state, now) && now >= state.dnsCheckAt) this.refreshDns(state);
         this.inspectRoutingHealth(state, now);

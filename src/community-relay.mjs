@@ -1,3 +1,4 @@
+import { WebSocketServer } from "ws";
 import { RelayAttemptFeedback } from "./relay-attempt-feedback.mjs";
 import { observeRelayNode } from "./relay-observation.mjs";
 import { createRelaySecurity } from "./security/relay-security.mjs";
@@ -7,6 +8,7 @@ import { RelayPathHistory, compareRelayPaths, relayLatencyToleranceMs } from "./
 import { RelayGeoIndex } from "./relay-geo.mjs";
 import { RelayNodeLifecycle, chinaDate } from "./relay-node-lifecycle.mjs";
 import { relayHostname, relayResolver } from "./relay-dns.mjs";
+import { readPublicOrigin } from "./service-policy.mjs";
 import { sqliteTransaction } from "./storage-records.mjs";
 import { createHash, createHmac, createPublicKey, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { Resolver } from "node:dns/promises";
@@ -14,7 +16,6 @@ import { openSync, closeSync, readSync, fstatSync } from "node:fs";
 import https from "node:https";
 import { isIP } from "node:net";
 import maxmind from "maxmind";
-import { WebSocket, WebSocketServer } from "ws";
 
 const roles = ["client", "host"];
 const mainlandChina = "CN";
@@ -223,6 +224,13 @@ function sameMainlandCity(a, b) {
   return Boolean(city && city === comparableRegion(b.city) && sameMainlandProvince(a, b));
 }
 
+function englishPlaceName(names) {
+  const name = names?.en;
+  if (typeof name !== "string") return null;
+  const text = name.trim().normalize("NFC");
+  return /\p{Script=Latin}/u.test(text) && /^[\p{Script=Latin}\p{M}\p{P}0-9 &]+$/u.test(text) ? text : null;
+}
+
 function networkMapGroups(data, owner) {
   const groups = new Map();
   for (const { row, geo, available } of data) {
@@ -272,6 +280,7 @@ export class CommunityRelay {
     routingPilot = 0,
     resolveHostname = relayResolver(isPublicIPv4), resolveControlEdges } = {}) {
     this.db = db;
+    this.wss = new WebSocketServer({ noServer: true, maxPayload: 32 * 1024, perMessageDeflate: false });
     this.city = city;
     this.asn = asn;
     this.clock = clock;
@@ -303,7 +312,6 @@ export class CommunityRelay {
     this.stopping = false;
     this.pendingTraffic = new Map();
     this.nextTelemetryFlush = this.clock() + telemetryIntervalMs;
-    this.wss = new WebSocketServer({ noServer: true, maxPayload: 32 * 1024, perMessageDeflate: false });
     openCommunitySchema(db);
     this.recordDaily = db.prepare(`INSERT INTO community_daily VALUES(?,?,?,?,?,?,?,?)
       ON CONFLICT DO UPDATE SET succeeded=succeeded+excluded.succeeded, failed=failed+excluded.failed,
@@ -322,17 +330,15 @@ export class CommunityRelay {
       const url = new URL(item.url);
       return url.protocol !== "https:" || url.username || url.password ||
         !isSafeProbeHost(url.hostname) ||
-        url.hostname === new URL(env.PUBLIC_ORIGIN || "https://osmium.fufu.skin").hostname ||
+        url.hostname === new URL(readPublicOrigin(env)).hostname ||
         typeof item.region !== "string" || !item.region || typeof item.isp !== "string" || !item.isp;
     })) throw new Error("Invalid RELAY_SPEED_PROBES configuration");
     if (probes.length && (!city || !asn)) throw new Error("Community relay requires both City and ASN GeoIP databases");
-    const useCdn = String(env.OSMIUM_CDN_ORIGIN_AUTH ?? "false").trim().toLowerCase() === "true";
-    const cdnOriginValue = useCdn ? env.RELAY_CDN_CONTROL_ORIGIN?.trim() : "";
+    const cdnOriginValue = env.RELAY_CDN_CONTROL_ORIGIN?.trim();
     const cdnControlOrigin = cdnOriginValue ? new URL(cdnOriginValue) : undefined;
     if (cdnControlOrigin && (cdnControlOrigin.protocol !== "https:" || cdnControlOrigin.username ||
         cdnControlOrigin.password || cdnControlOrigin.pathname !== "/" || cdnControlOrigin.search ||
-        cdnControlOrigin.hash || relayHostname(cdnControlOrigin.hostname) !== cdnControlOrigin.hostname ||
-        !env.OSMIUM_CDN_ORIGIN_HELPER?.trim())) {
+        cdnControlOrigin.hash || relayHostname(cdnControlOrigin.hostname) !== cdnControlOrigin.hostname)) {
       throw new Error("Invalid CDN relay ingress configuration");
     }
     const relay = new CommunityRelay(db, { city, asn, probes, cdnControlOrigin, controlOriginFile: env.RELAY_CONTROL_ORIGIN_FILE?.trim(),
@@ -455,7 +461,7 @@ export class CommunityRelay {
   }
 
   send(state, message) {
-    if (state.ws.readyState !== WebSocket.OPEN || state.ws.bufferedAmount > 128 * 1024) return false;
+    if (state.ws.readyState !== 1 || state.ws.bufferedAmount > 128 * 1024) return false;
     try {
       state.ws.send(JSON.stringify(message));
       return true;
@@ -465,10 +471,10 @@ export class CommunityRelay {
   }
 
   closeControlSocket(ws, code) {
-    if (ws.readyState === WebSocket.CLOSED) return;
+    if (ws.readyState === 3) return;
     const deadline = setTimeout(() => ws.terminate(), 1500).unref();
     ws.once("close", () => clearTimeout(deadline));
-    if (ws.readyState === WebSocket.OPEN) ws.close(code);
+    if (ws.readyState === 1) ws.close(code);
   }
 
   offerUpdate(state, floor, now) {
@@ -697,7 +703,7 @@ export class CommunityRelay {
     }
     const entries = candidates.map(state => ({
       state, endpoint: this.pathHistory.endpoint(state),
-      url: `${web ? "wss" : "https"}://${state.node.hostname ?? state.node.ip}:${state.node.user_port}/relay`,
+      url: `https://${state.node.hostname ?? state.node.ip}:${state.node.user_port}/relay`,
       address: state.node.ip
     }));
     const id = randomUUID();
@@ -921,7 +927,7 @@ export class CommunityRelay {
     if (state) {
       Object.assign(state.node, { bandwidth_limit_mbps: Math.min(uploadLimitMbps, downloadLimitMbps),
         upload_limit_mbps: uploadLimitMbps, download_limit_mbps: downloadLimitMbps });
-      if (state.ws.readyState === WebSocket.OPEN) {
+      if (state.ws.readyState === 1) {
         state.bandwidthApplied = false;
         state.bandwidthSentAt = this.clock();
         if (!this.send(state, { type: "bandwidth_limit", ...this.bandwidthLimits(state.node) })) state.ws.terminate();
@@ -1198,7 +1204,7 @@ export class CommunityRelay {
           }
           continue;
         }
-        const path = `wss://${state.node.hostname ?? state.node.ip}:${state.node.user_port}/${route.channel === "audio" ? "relay-audio" : "relay"}`;
+        const path = `https://${state.node.hostname ?? state.node.ip}:${state.node.user_port}/${route.channel === "audio" ? "relay-audio" : "relay"}`;
         const health = this.routeHealth(state, route);
         Object.assign(route, { routeId, path, expires, tokens, proofs, node: state, grant,
           probeHealth: health, probeIncident: health.probeSlots && route.channel === "video" ? health.incident : null,
@@ -1290,6 +1296,39 @@ export class CommunityRelay {
       this.inFlight.get(route.pendingId)?.finish(false);
       this.finishUnavailable(route);
     }
+  }
+
+  publicNodeLocation(ip) {
+    const address = ipv4(ip);
+    const record = isIP(address) ? this.city?.get(address) : null;
+    const code = record?.country?.iso_code ?? this.geoIndex?.get(address)?.country;
+    return {
+      country: typeof code === "string" && /^[A-Z]{2}$/.test(code) ? code : null,
+      region: englishPlaceName(record?.subdivisions?.[0]?.names),
+      city: englishPlaceName(record?.city?.names)
+    };
+  }
+
+  publicNodeTraffic(now = this.clock()) {
+    const day = chinaDate(now);
+    const monthStart = day.slice(0, 8) + "01";
+    const rows = this.db.prepare(`SELECT n.id, n.name, n.ip,
+      COALESCE(sum(d.upstream + d.downstream) FILTER (WHERE d.day = ?), 0) AS todayBytes,
+      COALESCE(sum(d.upstream + d.downstream), 0) AS monthBytes
+      FROM community_nodes n LEFT JOIN community_daily d ON d.node = n.id AND d.day BETWEEN ? AND ?
+      GROUP BY n.id ORDER BY n.name_key`).all(day, monthStart, day);
+    const nodes = rows.map(({ id, name, ip, todayBytes, monthBytes }) => {
+      for (const [date, traffic] of this.pendingTraffic) {
+        if (date < monthStart || date > day) continue;
+        const pending = traffic.get(id);
+        if (!pending) continue;
+        const bytes = pending.ingress + pending.egress;
+        if (date === day) todayBytes += bytes;
+        monthBytes += bytes;
+      }
+      return { name, location: this.publicNodeLocation(ip), todayBytes, monthBytes };
+    });
+    return { day, nodes };
   }
 
   snapshot(owner) {
@@ -1397,13 +1436,12 @@ export class CommunityRelay {
     } catch {
       console.error("[community-relay] Final telemetry write failed");
     }
-    for (const ws of this.wss.clients) this.closeControlSocket(ws, 1012);
+    for (const ws of new Set([...this.pendingNodes.values(), ...Array.from(this.nodes.values(), state => state.ws)])) this.closeControlSocket(ws, 1012);
     return Promise.all([new Promise(resolve => this.wss.close(resolve)), this.lifecycle.noticeJob]);
   }
 }
 
 const { helpers, methods } = createRelaySecurity({
-  WebSocket,
   chinaDate,
   createHash,
   createHmac,

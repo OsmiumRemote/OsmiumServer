@@ -1,4 +1,4 @@
-import { readServicePolicy } from "./service-policy.mjs";
+import { readAllowedWebOrigins, readPublicOrigin, readServicePolicy } from "./service-policy.mjs";
 import { minimumClientVersion, releaseDownloadKinds, releaseDownloadSource, releasePlatforms, releaseUsesVersionCode, routeRelease } from "./release/versions.mjs";
 import { createCoreSecurity } from "./security/core-security.mjs";
 import { serveLegal } from "./legal.mjs";
@@ -219,7 +219,7 @@ function evaluateVersionCompatibility(cfg, clientVersionRaw, hostVersionRaw) {
   }
   const cStr = clientVer.normalized;
   const hStr = hostVer.normalized;
-  if ((compareSemver(clientVer, REMOTE_PROTOCOL_VERSION) < 0) !== (compareSemver(hostVer, REMOTE_PROTOCOL_VERSION) < 0)) {
+  if (compareSemver(clientVer, REMOTE_PROTOCOL_VERSION) < 0 || compareSemver(hostVer, REMOTE_PROTOCOL_VERSION) < 0) {
     return { compatible: false, code: "VERSION_INCOMPATIBLE", clientVersion: cStr, hostVersion: hStr,
       reason: VERSION_COMPATIBILITY_MESSAGE };
   }
@@ -500,15 +500,9 @@ var AppError = class extends Error {
 
 var MIN_SUPPORTED_CLIENT_VERSION = minimumClientVersion;
 var MIN_SUPPORTED_CLIENT_SEMVER = parseSemver(MIN_SUPPORTED_CLIENT_VERSION);
-var REMOTE_PROTOCOL_VERSION = parseSemver("1.3.1.0");
+var REMOTE_PROTOCOL_VERSION = MIN_SUPPORTED_CLIENT_SEMVER;
 var BLOCKED_CLIENT_VERSION_RANGE = `<${MIN_SUPPORTED_CLIENT_VERSION}`;
 var SUPPORTED_CLIENT_VERSION_RANGE = `>=${MIN_SUPPORTED_CLIENT_VERSION}`;
-const AGREEMENT_CLIENT_VERSION = parseSemver("1.4.0.0");
-function isLegacyClientVersion(raw) {
-  const version = parseSemver(raw);
-  return version !== null && compareSemver(version, AGREEMENT_CLIENT_VERSION) < 0;
-}
-
 function isSupportedClientVersion(raw, limits) {
   const v = parseSemver(raw);
   if (!v) return false;
@@ -729,14 +723,40 @@ function okJson(code = Number(ERR.OK), data = void 0, status = 200, extraHeaders
 __name(okJson, "okJson");
 __name2(okJson, "okJson");
 
-function formatUpdateVersionForClient(version, request) {
-  const reqClientVer = (request?.headers?.get("X-Client-Version") || "").trim();
-  if (isSupportedClientVersion(reqClientVer)) return version;
-  const parts = version.split(".");
-  return parts.length === 4 ? parts.slice(0, 3).join(".") : version;
+const publicRelayLists = new WeakMap();
+const publicRelayHeaders = {
+  "Access-Control-Allow-Origin": "*",
+  "Access-Control-Allow-Methods": "GET, HEAD, OPTIONS",
+  "Access-Control-Allow-Headers": "Content-Type",
+  "Cross-Origin-Resource-Policy": "cross-origin"
+};
+
+function publicRelayNodesResponse(request, relay) {
+  if (request.method === "OPTIONS") {
+    return new Response(null, { status: 204, headers: publicRelayHeaders });
+  }
+  if (request.method !== "GET" && request.method !== "HEAD") {
+    return errJson(405, ERR.INVALID_INPUT, { ...publicRelayHeaders, Allow: publicRelayHeaders["Access-Control-Allow-Methods"] });
+  }
+  if (!relay) return errJson(503, ERR.INTERNAL_ERROR, publicRelayHeaders);
+  try {
+    const now = relay.clock();
+    const second = Math.floor(now / 1000);
+    let cached = publicRelayLists.get(relay);
+    if (cached?.second !== second) {
+      const data = relay.publicNodeTraffic(now);
+      cached = { second, body: JSON.stringify({ ok: true, code: ERR.OK, data }) };
+      publicRelayLists.set(relay, cached);
+    }
+    return new Response(request.method === "HEAD" ? null : cached.body, {
+      headers: { ...API_SECURITY_HEADERS, ...publicRelayHeaders }
+    });
+  } catch {
+    return errJson(503, ERR.INTERNAL_ERROR, publicRelayHeaders);
+  }
 }
-__name(formatUpdateVersionForClient, "formatUpdateVersionForClient");
-__name2(formatUpdateVersionForClient, "formatUpdateVersionForClient");
+
+
 
 function updateManifestResponse(request, url, config, updates) {
   const platform = url.searchParams.get("platform");
@@ -783,7 +803,7 @@ function updateManifestResponse(request, url, config, updates) {
       return okJson(ERR.OK, null, 200, { Vary: "X-Client-Version" });
     }
     return okJson(ERR.OK, {
-      version: formatUpdateVersionForClient(version, request),
+      version,
       ...(usesVersionCode ? { versionCode } : {}),
       notes: notes?.trim().slice(0, 12000) ?? "",
       downloads
@@ -1382,7 +1402,7 @@ function isWebOsVersion(osVersion) {
 __name(isWebOsVersion, "isWebOsVersion");
 __name2(isWebOsVersion, "isWebOsVersion");
 function isWebClientOrigin(origin) {
-  return origin === "https://web.osmiumremote.org" || origin === "https://web.osmium.fufu.skin";
+  return origin === "https://web.osmium.org.cn" || origin === "https://web.osmium.fufu.skin";
 }
 function isWindowsOsVersion(osVersion) {
   const text = String(osVersion || "");
@@ -2890,11 +2910,8 @@ var OsmiumSignalingHub = class extends DurableObject {
         }
         if (method !== "POST") return errJson(405, ERR.INVALID_INPUT);
         const { parsed } = await readJsonBody(request, TOUCH_LAYOUTS_MAX_BYTES);
-        const legacy = parsed && Object.hasOwn(parsed, "presets");
-        validateAuthBody(parsed, legacy ? ["revision", "presets"] : ["revision", "upserts", "removes"]);
-        const { revision } = parsed;
-        const upserts = legacy ? parsed.presets : parsed.upserts;
-        const removes = legacy ? [] : parsed.removes;
+        validateAuthBody(parsed, ["revision", "upserts", "removes"]);
+        const { revision, upserts, removes } = parsed;
         if (!Number.isSafeInteger(revision) || revision < 0 || !Array.isArray(upserts) ||
             !Array.isArray(removes) || removes.length > STORAGE_PAGE_LIMIT ||
             removes.some(id => !validTouchLayoutId(id)) || new Set(removes).size !== removes.length) {
@@ -2915,7 +2932,7 @@ var OsmiumSignalingHub = class extends DurableObject {
         }
         if (this._getUserLockState(auth.userId).locked) return errJson(423, ERR.ACCOUNT_LOCKED);
         try {
-          const result = store.changeLayouts(auth.userId, revision, upserts, removes, legacy);
+          const result = store.changeLayouts(auth.userId, revision, upserts, removes);
           return result.error ? errJson(409, ERR.CONCURRENT_OPERATION) : okJson(ERR.OK, result);
         } catch (error) {
           if (error.storageLimit) return errJson(409, ERR.TOUCH_LAYOUT_LIMIT_EXCEEDED);
@@ -4302,60 +4319,49 @@ var OsmiumSignalingHub = class extends DurableObject {
     if (url.pathname === "/relay" || url.pathname === "/relay-audio") {
       return new Response(null, { status: 410 });
     }
-    const upgrade = request.headers.get("Upgrade");
-    if (upgrade && upgrade.toLowerCase() === "websocket") {
-      const wsOriginHeader = (request.headers.get("Origin") || "").trim();
-      const allowedOrigins = new Set(
-        String(this.env?.ALLOWED_WEB_ORIGINS || "https://web.osmiumremote.org,https://api.osmiumremote.org,https://web.osmium.fufu.skin,https://osmium.fufu.skin")
-          .split(",")
-          .map((s) => s.trim())
-          .filter(Boolean)
-      );
-      if (typeof this.env?.PUBLIC_ORIGIN === "string" && this.env.PUBLIC_ORIGIN.trim()) {
-        try {
-          allowedOrigins.add(new URL(this.env.PUBLIC_ORIGIN.trim()).origin);
-        } catch {
-        }
-      }
-      if (wsOriginHeader && !allowedOrigins.has(wsOriginHeader)) {
-        return errJson(403, ERR.FORBIDDEN);
-      }
-      const wsClientIp = getClientIp(request);
-      const wsOpenRl = this._limitSignaling("ws_open", wsClientIp, now);
-      if (!wsOpenRl.ok) {
-        return errJson(429, ERR.RATE_LIMITED, {
-          "Retry-After": String(wsOpenRl.retryAfterSec)
-        });
-      }
-      if (this.ctx.pendingRegistrationCount(wsClientIp) >= 16) {
-        return errJson(429, ERR.RATE_LIMITED, {
-          "Retry-After": "10"
-        });
-      }
-      const pair = new WebSocketPair();
-      const [client, server] = Object.values(pair);
-      this.ctx.acceptWebSocket(server);
-      server.serializeAttachment({
-        deviceId: null,
-        userId: null,
-        userName: null,
-        accountLocked: false,
-        observedIp: wsClientIp,
-        wsOrigin: url.origin,
-        wsClientOrigin: wsOriginHeader,
-        tokenScope: null,
-        connectedAt: now,
-        lastHeartbeatAt: now,
-        heartbeatOffline: false,
-        offlineAt: 0
-      });
-      this.ctx.waitUntil(this._syncHeartbeatAlarm(now));
-      return new Response(null, {
-        status: 101,
-        webSocket: client
+    return errJson(404, ERR.NOT_FOUND);
+  }
+  openSignal(request) {
+    if (!isSupportedClientVersion(request.headers.get("X-Client-Version"), this.env.RELEASE_UPDATES?.limits))
+      return errJson(426, ERR.VERSION_UNSUPPORTED);
+    const url = new URL(request.url);
+    const now = Date.now();
+    this._pruneTimedOutDevices(now);
+    const wsOriginHeader = (request.headers.get("Origin") || "").trim();
+    if (wsOriginHeader && !readAllowedWebOrigins(this.env).has(wsOriginHeader)) {
+      return errJson(403, ERR.FORBIDDEN);
+    }
+    const wsClientIp = getClientIp(request);
+    const wsOpenRl = this._limitSignaling("ws_open", wsClientIp, now);
+    if (!wsOpenRl.ok) {
+      return errJson(429, ERR.RATE_LIMITED, {
+        "Retry-After": String(wsOpenRl.retryAfterSec)
       });
     }
-    return errJson(404, ERR.NOT_FOUND);
+    if (this.ctx.pendingRegistrationCount(wsClientIp) >= 16) {
+      return errJson(429, ERR.RATE_LIMITED, {
+        "Retry-After": "10"
+      });
+    }
+    const pair = new WebSocketPair();
+    const [client, server] = Object.values(pair);
+    this.ctx.acceptWebSocket(server);
+    server.serializeAttachment({
+      deviceId: null,
+      userId: null,
+      userName: null,
+      accountLocked: false,
+      observedIp: wsClientIp,
+      wsOrigin: url.origin,
+      wsClientOrigin: wsOriginHeader,
+      tokenScope: null,
+      connectedAt: now,
+      lastHeartbeatAt: now,
+      heartbeatOffline: false,
+      offlineAt: 0
+    });
+    this.ctx.waitUntil(this._syncHeartbeatAlarm(now));
+    return client;
   }
   _closeRelaySession(sessionId) {
     this.env.COMMUNITY_RELAY?.close(sessionId);
@@ -4389,7 +4395,7 @@ var OsmiumSignalingHub = class extends DurableObject {
       userName: null,
       accountLocked: false,
       observedIp: "unknown",
-      wsOrigin: "https://osmium.fufu.skin",
+      wsOrigin: readPublicOrigin(this.env),
       wsClientOrigin: "",
       tokenScope: null,
       connectedAt: now,
@@ -4712,7 +4718,7 @@ var OsmiumSignalingHub = class extends DurableObject {
                 userName: null,
                 accountLocked: false,
                 observedIp: existing.info.observedIp || "unknown",
-                wsOrigin: existing.info.wsOrigin || "https://osmium.fufu.skin",
+                wsOrigin: existing.info.wsOrigin || readPublicOrigin(this.env),
                 connectedAt: Number(existing.info.connectedAt || 0),
                 lastHeartbeatAt: Number(existing.info.lastHeartbeatAt || 0),
                 heartbeatOffline: false,
@@ -4748,7 +4754,7 @@ var OsmiumSignalingHub = class extends DurableObject {
                   userName: null,
                   accountLocked: false,
                   observedIp: existingOffline.info.observedIp || "unknown",
-                  wsOrigin: existingOffline.info.wsOrigin || "https://osmium.fufu.skin",
+                  wsOrigin: existingOffline.info.wsOrigin || readPublicOrigin(this.env),
                   connectedAt: Number(existingOffline.info.connectedAt || 0),
                   lastHeartbeatAt: Number(existingOffline.info.lastHeartbeatAt || 0),
                   heartbeatOffline: false,
@@ -4778,7 +4784,7 @@ var OsmiumSignalingHub = class extends DurableObject {
             osVersion: osVerStr,
             capabilities: sanitizeCapabilities(msg.capabilities),
             observedIp: meta.observedIp || "unknown",
-            wsOrigin: meta.wsOrigin || "https://osmium.fufu.skin",
+            wsOrigin: meta.wsOrigin || readPublicOrigin(this.env),
             wsClientOrigin: meta.wsClientOrigin || "",
             tokenScope: authUser?.tokenScope || (isWebToken ? "web" : null),
             secretHmac: effectiveSecretHmac,
@@ -5117,7 +5123,7 @@ var OsmiumSignalingHub = class extends DurableObject {
             const cfg = getConfig(this.env);
             const keys = await getKeyRing(cfg.appSecret);
             const challenge = await this._createEncryptedChallenge(
-              meta.wsOrigin || "https://osmium.fufu.skin",
+              meta.wsOrigin || readPublicOrigin(this.env),
               cfg,
               keys,
               "remote_connect",
@@ -6190,12 +6196,10 @@ var OsmiumSignalingHub = class extends DurableObject {
             reply("failed", ERR.FORBIDDEN);
             return;
           }
-          // Local controls and legacy mobile disconnects act on the current host.
           const disconnect = msg.type === "account_force_disconnect";
           const unbound = msg.expectedSessionId === undefined && msg.expectedControllerDeviceId === undefined &&
             msg.expectedControllerUserId === undefined;
-          const legacy = unbound && (isSelfHost || disconnect && isMobileOsVersion(meta.osVersion));
-          const matches = () => legacy || Boolean(
+          const matches = () => (unbound && isSelfHost) || Boolean(
             active.sessionId && active.clientId && msg.expectedSessionId === active.sessionId &&
             msg.expectedControllerDeviceId === active.clientId &&
             msg.expectedControllerUserId === (active.clientUserId || "")
@@ -6794,7 +6798,7 @@ var OsmiumSignalingHub = class extends DurableObject {
             userName: null,
             accountLocked: false,
             observedIp: entry.info?.observedIp || "unknown",
-            wsOrigin: entry.info?.wsOrigin || "https://osmium.fufu.skin",
+            wsOrigin: entry.info?.wsOrigin || readPublicOrigin(this.env),
             connectedAt: Number(entry.info?.connectedAt || 0),
             lastHeartbeatAt: prevHb,
             heartbeatOffline: false,
@@ -7015,7 +7019,7 @@ var OsmiumSignalingHub = class extends DurableObject {
     }
     if (recoverable.size) {
       this.offlineDevices.set(deviceId, { ws, info: { ...info,
-        heartbeatOffline: true, offlineAt: now, sessionRecoveryUntil: now + 30_000
+        heartbeatOffline: true, offlineAt: now, sessionRecoveryUntil: now + 120_000
       } });
     } else if (offline === existing) {
       this.offlineDevices.delete(deviceId);
@@ -7066,6 +7070,9 @@ var worker_default = {
         return errJson(405, ERR.INVALID_INPUT, { Allow: "GET" });
       }
       return updateManifestResponse(request, url, env.OSMIUM_UPDATE_MANIFEST_JSON, env.RELEASE_UPDATES);
+    }
+    if (url.pathname === "/api/community-relay/nodes") {
+      return publicRelayNodesResponse(request, env.COMMUNITY_RELAY);
     }
     if (url.pathname === messageCenterPath || url.pathname.startsWith(messageCenterPath + "/")) {
       if (request.method !== "GET") {
@@ -7126,27 +7133,23 @@ var worker_default = {
       return resp;
     }
     const stub = env.SIGNALING_HUB.get(env.SIGNALING_HUB.idFromName("global"));
-    const isWebSocketUpgrade = (request.headers.get("Upgrade") || "").trim().toLowerCase() === "websocket" && !url.pathname.startsWith("/api/") && !url.pathname.startsWith("/captcha/") && url.pathname !== "/qr/login";
-    if (!isWebSocketUpgrade) {
-      const cf = request.cf || {};
-      const forwardedHeaders = new Headers(request.headers);
-      forwardedHeaders.delete("X-Osmium-Geo-Country");
-      forwardedHeaders.delete("X-Osmium-Geo-Region");
-      forwardedHeaders.delete("X-Osmium-Geo-City");
-      if (typeof cf.country === "string" && cf.country) {
-        forwardedHeaders.set("X-Osmium-Geo-Country", cf.country.slice(0, 16));
-      }
-      if (typeof cf.region === "string" && cf.region) {
-        forwardedHeaders.set("X-Osmium-Geo-Region", cf.region.slice(0, 64));
-      }
-      if (typeof cf.city === "string" && cf.city) {
-        forwardedHeaders.set("X-Osmium-Geo-City", cf.city.slice(0, 64));
-      }
-      return stub.fetch(new Request(request, {
-        headers: forwardedHeaders
-      }));
+    const cf = request.cf || {};
+    const forwardedHeaders = new Headers(request.headers);
+    forwardedHeaders.delete("X-Osmium-Geo-Country");
+    forwardedHeaders.delete("X-Osmium-Geo-Region");
+    forwardedHeaders.delete("X-Osmium-Geo-City");
+    if (typeof cf.country === "string" && cf.country) {
+      forwardedHeaders.set("X-Osmium-Geo-Country", cf.country.slice(0, 16));
     }
-    return stub.fetch(request);
+    if (typeof cf.region === "string" && cf.region) {
+      forwardedHeaders.set("X-Osmium-Geo-Region", cf.region.slice(0, 64));
+    }
+    if (typeof cf.city === "string" && cf.city) {
+      forwardedHeaders.set("X-Osmium-Geo-City", cf.city.slice(0, 64));
+    }
+    return stub.fetch(new Request(request, {
+      headers: forwardedHeaders
+    }));
   }
 };
 
@@ -7176,7 +7179,6 @@ const { helpers, methods } = createCoreSecurity({
   getClientIp,
   getUtcDateKey,
   isPlainObject,
-  isLegacyClientVersion,
   isSupportedClientVersion,
   isWebOsVersion,
   isWebClientOrigin,

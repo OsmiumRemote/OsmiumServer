@@ -1,12 +1,10 @@
-import { WebSocket } from "ws";
-
 const sampleInterval = 5_000;
 const historyWindow = 15 * 60_000;
 
 export function observeRelayNode(relay, row, state, now) {
   const connected = Boolean(state && relay.connected(state, now));
-  const connecting = Boolean(relay.pendingNodes.get(row.id)?.readyState === WebSocket.OPEN ||
-    (state?.lastSeq === -1 && state.ws.readyState === WebSocket.OPEN));
+  const connecting = Boolean(relay.pendingNodes.get(row.id)?.readyState === 1 ||
+    (state?.lastSeq === -1 && state.ws.readyState === 1));
   const connection = connected ? "online" : connecting ? "connecting" : row.first_online_at ? "offline" : "pending";
   const routing = relay.routingHealth?.get(row.id)?.status(now) ?? "available";
   const ready = connected && relay.available(state, now) && state.bandwidthApplied !== false;

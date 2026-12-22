@@ -1,3 +1,24 @@
+const defaultApiOrigin = "https://api.osmium.org.cn";
+
+export function readPublicOrigin(env) {
+  return (env.PUBLIC_ORIGIN || defaultApiOrigin).replace(/\/+$/, "");
+}
+
+export function readContributorOrigin(env) {
+  if (env.CONTRIBUTOR_ORIGIN) return new URL(env.CONTRIBUTOR_ORIGIN);
+  const api = new URL(readPublicOrigin(env));
+  if (api.origin === defaultApiOrigin) return new URL("https://contrib.osmium.org.cn");
+  api.port = "49382";
+  return api;
+}
+
+export function readAllowedWebOrigins(env) {
+  const configured = env.ALLOWED_WEB_ORIGINS || "https://web.osmium.org.cn,https://web.osmium.fufu.skin";
+  const origins = new Set(configured.split(",").map(value => value.trim()).filter(Boolean));
+  origins.add(new URL(readPublicOrigin(env)).origin);
+  return origins;
+}
+
 export function readServicePolicy(env) {
   const flag = (name, fallback) => {
     const value = String(env[name] ?? "").trim().toLowerCase();

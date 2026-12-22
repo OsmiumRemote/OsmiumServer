@@ -5,6 +5,9 @@ import { openImageReviews } from "./image-review.mjs";
 import { liveConfiguration, validateLive } from "./hot/config.mjs";
 import http from "node:http";
 import https from "node:https";
+import { createSecureServer } from "node:http2";
+import { http3Edge } from "./http3-edge.mjs";
+import { createEventChannels } from "./https-events.mjs";
 import { readFileSync } from "node:fs";
 import { Readable } from "node:stream";
 import { WebSocketServer } from "ws";
@@ -18,6 +21,7 @@ import { portalStyles } from "./contributor.mjs";
 import { createProxyTrust } from "./security/proxy-trust.mjs";
 import { openAdminPortal } from "./security/admin-portal.mjs";
 import { createRuntimeSettings } from "./runtime-settings.mjs";
+import { readAllowedWebOrigins, readPublicOrigin } from "./service-policy.mjs";
 import { createSmtpUpstreamRouter, readSmtpUpstreams } from "./smtp-upstreams.mjs";
 import { monitorRegistrationQuota } from "./registration-quota.mjs";
 import { openAccountStorage } from "./account-storage.mjs";
@@ -27,9 +31,9 @@ import { isWindowsUpdateRequest } from "./release/windows-updates.mjs";
 
 const HOST = (process.env.HOST || "127.0.0.1").trim();
 const PORT = Number.parseInt(process.env.PORT || "8787", 10) || 8787;
-const PUBLIC_ORIGIN = (process.env.PUBLIC_ORIGIN || "https://api.osmiumremote.org").replace(/\/+$/, "");
-let proxyTrust = createProxyTrust(process.env, ipv4);
-const extractVerifiedIp = req => proxyTrust.verifiedIp(req);
+const PUBLIC_ORIGIN = readPublicOrigin(process.env);
+const proxyTrust = createProxyTrust(process.env, ipv4);
+const extractVerifiedIp = req => req.osmiumH3Address ?? proxyTrust.verifiedIp(req);
 
 const HOST_HEADER_RE = /^(?:[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)*|\[[0-9a-fA-F:]+\])(?::\d{1,5})?$/;
 const publicUrl = new URL(PUBLIC_ORIGIN);
@@ -46,7 +50,7 @@ function sanitizeHostHeader(raw) {
 function requestTarget(req) {
     const rawUrl = req.url;
     if (!rawUrl || rawUrl.length > 4096 || !rawUrl.startsWith("/") || rawUrl.startsWith("//") ||
-        /[\\#\u0000-\u001f\u007f]/.test(rawUrl) || !sanitizeHostHeader(req.headers.host) ||
+        /[\\#\u0000-\u001f\u007f]/.test(rawUrl) || !sanitizeHostHeader(req.headers.host ?? req.headers[":authority"]) ||
         ["TRACE", "TRACK", "CONNECT"].includes(req.method)) {
         throw Object.assign(new Error("Invalid request target"), { statusCode: 400 });
     }
@@ -54,8 +58,8 @@ function requestTarget(req) {
     if (url.origin !== publicUrl.origin || url.pathname !== rawUrl.split("?", 1)[0]) {
         throw Object.assign(new Error("Invalid request path"), { statusCode: 400 });
     }
-    for (const name of ["host", "authorization", "origin", "x-stoken", "x-ltoken", "x-client-version", "x-osmium-client-scope"]) {
-        if (req.headersDistinct[name]?.length > 1) {
+    for (const name of ["host", "authorization", "origin", "x-stoken", "x-ltoken", "x-client-version", "x-osmium-client-scope", "x-osmium-channel", "x-osmium-ack", "x-osmium-seq", "x-osmium-poll"]) {
+        if (req.headersDistinct?.[name]?.length > 1) {
             throw Object.assign(new Error("Ambiguous request header"), { statusCode: 400 });
         }
     }
@@ -68,7 +72,7 @@ function buildWebRequest(req, url, bodyBuffer = null, signal = undefined) {
 
     const headers = new Headers();
     for (const [k, v] of Object.entries(req.headers)) {
-        if (v === undefined) continue;
+        if (v === undefined || k.startsWith(":")) continue;
         const lower = k.toLowerCase();
         if (["host", "forwarded", "x-helper", "x-osmium-peer-ip", "x-real-ip", "cf-connecting-ip"].includes(lower) ||
             lower.startsWith("x-forwarded-") || (lower === "upgrade" && !req.upgrade)) continue;
@@ -245,9 +249,8 @@ async function bootstrap() {
         REDIS: redisClient,
         SIGNALING_HUB: null
     };
-    const config = liveConfiguration({ db, env, relay: communityRelay, proxy: proxyTrust,
+    const config = liveConfiguration({ db, env, relay: communityRelay,
         refresh: () => runtime?.current.refresh() });
-    proxyTrust = config.trust;
     if (env.RELAY_GEO_WEIGHTS_JSON) validateLive(env, ["RELAY_GEO_WEIGHTS_JSON"]);
     env.RUNTIME_SETTINGS = createRuntimeSettings(env, {
         prepare: config.prepare,
@@ -256,29 +259,23 @@ async function bootstrap() {
     });
     const releaseOrigin = env.OSMIUM_RELEASE_ORIGIN || PUBLIC_ORIGIN;
     const releasePort = env.OSMIUM_RELEASE_PORT ? Number(env.OSMIUM_RELEASE_PORT) : null;
-    const cdnIngress = req => req.headers["x-forwarded-proto"] === "https" && proxyTrust.isRelayCdnIngress(req);
     const enabled = env.OSMIUM_RELEASE_ENABLED === "true";
     const releaseAccess = {
         origin: releaseOrigin,
-        secure: req => proxyTrust.secureRelayTraffic(req) &&
-            (env.OSMIUM_RELEASE_CDN_AUTH_REQUIRED !== "true" || req.socket.encrypted || proxyTrust.isRelayCdnIngress(req)),
+        secure: proxyTrust.secureRelayTraffic,
         peerIp: extractVerifiedIp,
-        host: req => (proxyTrust.forwardsRequest(req) && sanitizeHostHeader(req.headers["x-forwarded-host"])) || sanitizeHostHeader(req.headers.host)
+        host: req => (proxyTrust.forwardsRequest(req) && sanitizeHostHeader(req.headers["x-forwarded-host"])) || sanitizeHostHeader(req.headers.host ?? req.headers[":authority"])
     };
     const contributorPort = Number(env.CONTRIBUTOR_PORT || 49382);
     const admin = openAdminPortal(communityRelay, env, portalStyles);
     if (admin.port === PORT || admin.port === contributorPort) throw new Error("Admin portal requires a separate port");
     const reviewPort = Number(env.OSMIUM_LAYOUT_REVIEW_PORT || 49386);
-    const reviewNeedsCdn = env.OSMIUM_LAYOUT_REVIEW_CDN_AUTH_REQUIRED === "true";
     const validPortalPort = port => Number.isInteger(port) && port >= 1024 && port <= 65535 &&
         ![PORT, admin.port, contributorPort].includes(port);
     if (enabled && releasePort !== null && !validPortalPort(releasePort)) throw new Error("Invalid release portal port");
     if (env.OSMIUM_LAYOUT_REVIEW_ORIGIN && (appSecret.length < 32 || !validPortalPort(reviewPort) || reviewPort === releasePort)) {
         throw new Error("Invalid layout review configuration");
     }
-    const releaseNeedsCdn = env.OSMIUM_RELEASE_CDN_AUTH_REQUIRED === "true";
-    if ((env.OSMIUM_LAYOUT_REVIEW_ORIGIN && reviewNeedsCdn || enabled && releasePort && releaseNeedsCdn) &&
-        env.OSMIUM_CDN_ORIGIN_AUTH !== "true") throw new Error("CDN origin authentication is required");
     const reviewSockets = (process.env.OSMIUM_IMAGE_REVIEW_SOCKETS ||
         "/run/osmium-review-1/review.sock,/run/osmium-review-2/review.sock").split(",").map(value => value.trim());
     env.IMAGE_REVIEWS = openImageReviews(db, appSecret, () => runtime.current, reviewSockets);
@@ -291,7 +288,7 @@ async function bootstrap() {
         access: {
             peerIp: extractVerifiedIp,
             release: releaseAccess,
-            review: { secure: reviewNeedsCdn ? cdnIngress : undefined, peerIp: reviewNeedsCdn ? extractVerifiedIp : undefined }
+            review: { secure: proxyTrust.secureRelayTraffic, peerIp: extractVerifiedIp }
         }
     }, dbPath, config);
     env.HOT_RUNTIME = runtime;
@@ -303,8 +300,7 @@ async function bootstrap() {
     const releaseServer = enabled && releasePort !== null ? http.createServer({
         requestTimeout: 30_000, headersTimeout: 10_000, maxHeaderSize: 16_384
     }, (req, res) => {
-        if (req.headers.host?.toLowerCase() !== releaseHost ||
-            !(releaseNeedsCdn ? cdnIngress(req) : proxyTrust.secureRelayTraffic(req))) {
+        if (req.headers.host?.toLowerCase() !== releaseHost || !proxyTrust.secureRelayTraffic(req)) {
             res.writeHead(403, { "Cache-Control": "no-store", "Content-Type": "application/json; charset=utf-8" });
             return res.end(JSON.stringify({ ok: false, code: "RP-403" }));
         }
@@ -329,22 +325,40 @@ async function bootstrap() {
         }
     };
 
-    const wss = new WebSocketServer({
-        noServer: true,
-        maxPayload: 256 * 1024,
-        perMessageDeflate: false
+    const origins = readAllowedWebOrigins(env);
+    const events = createEventChannels({
+        origins, readBody: readNodeRequestBody,
+        async open(req, res, create, control) {
+            if (control) {
+                await communityRelay.openControl(req, res, create, extractVerifiedIp(req));
+                return;
+            }
+            const adapter = runtime.current.hub.openSignal(buildWebRequest(req, requestTarget(req)));
+            if (!adapter._bindRawSocket) return sendWebResponse(res, adapter);
+            const channel = create();
+            if (!channel) return adapter._abortBeforeBind(hub, doCtx);
+            adapter._bindRawSocket(channel, hub, doCtx);
+        }
     });
 
     const { MAIN_TLS_CERT, MAIN_TLS_KEY } = process.env;
     if (Boolean(MAIN_TLS_CERT) !== Boolean(MAIN_TLS_KEY)) throw new Error("MAIN_TLS_CERT and MAIN_TLS_KEY must be set together");
     const tls = MAIN_TLS_CERT ? { cert: readFileSync(MAIN_TLS_CERT), key: readFileSync(MAIN_TLS_KEY), minVersion: "TLSv1.2" } : null;
+    const h3 = http3Edge({ bin: process.env.OSMIUM_HTTP3_BIN, host: HOST, port: PORT,
+        role: "main", cert: MAIN_TLS_CERT, key: MAIN_TLS_KEY });
     const handleHttp = async (req, res) => {
+        req.osmiumH3Address = h3.address(req);
         res.setHeader("X-Content-Type-Options", "nosniff");
         res.setHeader("Referrer-Policy", "no-referrer");
         res.setHeader("Cache-Control", "no-store");
         const abort = new AbortController();
         res.once("close", () => abort.abort());
         try {
+            if (req.url === "/api/v2/signal" || req.url === "/internal/community-relay") {
+                requestTarget(req);
+                if (!proxyTrust.secureRelayTraffic(req)) return res.writeHead(426).end();
+                return await events.handle(req, res, extractVerifiedIp(req), req.url === "/internal/community-relay");
+            }
             const app = runtime.http(req, res);
             const { release, isReleasePath } = app;
             if (release && isReleasePath(req.url)) {
@@ -376,7 +390,7 @@ async function bootstrap() {
                 return;
             }
             if (err?.statusCode === 413) {
-                if (!res.headersSent) res.writeHead(413, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff", Connection: "close" });
+                if (!res.headersSent) res.writeHead(413, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff", ...(req.httpVersionMajor === 1 ? { Connection: "close" } : {}) });
                 if (!res.writableEnded) res.end(JSON.stringify({ ok: false, code: 1003 }));
                 return;
             }
@@ -389,7 +403,7 @@ async function bootstrap() {
             }
         }
     };
-    const server = tls ? https.createServer(tls, handleHttp) : http.createServer(handleHttp);
+    const server = tls ? createSecureServer({ ...tls, allowHTTP1: true }, handleHttp) : http.createServer(handleHttp);
     server.headersTimeout = 10_000;
     server.requestTimeout = 30_000;
     server.keepAliveTimeout = 15_000;
@@ -398,71 +412,27 @@ async function bootstrap() {
     config.register(contributor, "CONTRIBUTOR");
     config.register(admin.server, "ADMIN");
 
-    server.on("upgrade", async (req, socket, head) => {
+    server.on("upgrade", (req, socket, head) => {
         socket.on("error", () => {});
-        try {
-            const app = runtime.current;
-            const { release, isReleasePath } = app;
-            if (release && (isReleasePath(req.url) || isWindowsUpdateRequest(req.url))) return socket.end("HTTP/1.1 404 Not Found\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
-            if (storageLink?.accept(req, socket, head)) return;
-            const relayIp = proxyTrust.secureRelayTraffic(req) ? extractVerifiedIp(req) : "";
-            if (await communityRelay.handleUpgrade(req, socket, head, relayIp, proxyTrust.isRelayCdnIngress(req))) return;
-            const url = requestTarget(req);
-            if (req.method !== "GET" || req.headers.upgrade?.toLowerCase() !== "websocket") {
-                return socket.end("HTTP/1.1 400 Bad Request\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
-            }
-            const webReq = buildWebRequest(req, url);
-            const webResp = await app.fetch(webReq, execCtx);
-
-            if (webResp.status === 101 && webResp.webSocket) {
-                const adapter = webResp.webSocket;
-                if (socket.destroyed || !socket.writable) {
-                    adapter._abortBeforeBind(hub, doCtx);
+        if (storageLink?.accept(req, socket, head)) return;
+        if (req.url === "/internal/community-relay" && req.method === "GET" && !req.headers.origin) {
+            try {
+                requestTarget(req);
+                if (proxyTrust.secureRelayTraffic(req)) {
+                    const ip = extractVerifiedIp(req);
+                    void communityRelay.handleUpgrade(req, socket, head, ip)
+                        .catch(() => socket.destroy());
                     return;
                 }
-                const abort = () => adapter._abortBeforeBind(hub, doCtx);
-                socket.once("close", abort);
-                wss.handleUpgrade(req, socket, head, (rawWs) => {
-                    socket.off("close", abort);
-                    adapter._bindRawSocket(rawWs, hub, doCtx);
-                });
-                return;
+            } catch {
+                return socket.destroy();
             }
-
-            if (socket.destroyed || !socket.writable) return;
-            const bodyText = await webResp.text().catch(() => "");
-            const statusText = http.STATUS_CODES[webResp.status] || "Error";
-            const rawLines = [`HTTP/1.1 ${webResp.status} ${statusText}`];
-            for (const [k, v] of webResp.headers.entries()) {
-                const safeK = String(k).replace(/[\r\n:]/g, "");
-                const safeV = String(v).replace(/[\r\n]/g, "");
-                if (safeK) rawLines.push(`${safeK}: ${safeV}`);
-            }
-            rawLines.push(`Content-Length: ${Buffer.byteLength(bodyText)}`);
-            rawLines.push("Connection: close", "", bodyText);
-            socket.write(rawLines.join("\r\n"));
-            socket.destroy();
-        } catch (err) {
-            if (err?.statusCode === 400) {
-                try {
-                    if (!socket.destroyed && socket.writable) {
-                        socket.write("HTTP/1.1 400 Bad Request\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
-                    }
-                    socket.destroy();
-                } catch {}
-                return;
-            }
-            console.error("[OsmiumServer] WS upgrade failed");
-            try {
-                if (!socket.destroyed && socket.writable) {
-                    socket.write("HTTP/1.1 500 Internal Server Error\r\nConnection: close\r\n\r\n");
-                }
-                socket.destroy();
-            } catch {}
         }
+        socket.end("HTTP/1.1 426 Upgrade Required\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
     });
 
     server.listen({ port: PORT, host: HOST, backlog: 4096 }, () => {
+        h3.start();
         env.IMAGE_REVIEWS.start();
         console.log(`[OsmiumServer] Listening on ${tls ? "https" : "http"}://${HOST}:${PORT} (public: ${PUBLIC_ORIGIN})`);
     });
@@ -479,7 +449,9 @@ async function bootstrap() {
         if (shuttingDown) return;
         shuttingDown = true;
         console.log(`[OsmiumServer] Received ${signal}, shutting down gracefully...`);
+        h3.close();
         server.close();
+        events.close();
         const relayShutdown = communityRelay.shutdown();
         contributor.close();
         admin.server.close();

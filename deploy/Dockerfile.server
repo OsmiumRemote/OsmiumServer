@@ -1,3 +1,9 @@
+FROM --platform=$BUILDPLATFORM golang:1.26-bookworm AS http3
+ARG TARGETOS TARGETARCH
+WORKDIR /build
+COPY OsmiumRelay/http3/ ./
+RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -mod=readonly -trimpath -ldflags="-s -w" -o /osmium-http3 .
+
 # 主服务端镜像(构建上下文 = 仓库根目录,源码位于根目录 src/ 与 package.json)
 # 多阶段构建: 依赖安装独立成层,package.json 未变更时直接命中缓存,跳过安装
 FROM node:24-bookworm-slim AS deps
@@ -7,8 +13,10 @@ RUN --mount=type=cache,target=/root/.npm npm ci --omit=dev --ignore-scripts
 
 FROM node:24-bookworm-slim
 WORKDIR /app
+COPY --from=http3 /osmium-http3 /usr/local/bin/osmium-http3
+ENV OSMIUM_HTTP3_BIN=/usr/local/bin/osmium-http3
 COPY --from=deps /app/node_modules ./node_modules
-COPY package.json ./
+COPY package.json package-lock.json ./
 COPY src ./src
 ENV HOST=0.0.0.0
 ENV PORT=443

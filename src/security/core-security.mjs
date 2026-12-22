@@ -1,13 +1,12 @@
 import { readServiceText, verificationState } from "../hot/shared.mjs";
 import { acceptedAgreements, consentActions, consentPaths, legalManifest, legalRevision } from "../legal.mjs";
-import { readServicePolicy } from "../service-policy.mjs";
+import { readContributorOrigin, readPublicOrigin, readServicePolicy } from "../service-policy.mjs";
 import { REGISTRATION_LIMIT_MESSAGE } from "../registration-quota.mjs";
 import { passwordMatchesAccount } from "./password-policy.mjs";
 import { openLayoutModeration } from "../layout-exchange/moderation.mjs";
 
-const legacyFlowPrefix = "legacy_";
 const currentFlowPrefix = legalRevision + "_";
-const validLoginFlow = id => id.startsWith(currentFlowPrefix) || id.startsWith(legacyFlowPrefix);
+const validLoginFlow = id => id.startsWith(currentFlowPrefix);
 
 export function createCoreSecurity(dependencies) {
   const {
@@ -36,7 +35,6 @@ export function createCoreSecurity(dependencies) {
     getClientIp,
     getUtcDateKey,
     isPlainObject,
-    isLegacyClientVersion,
     isSupportedClientVersion,
     isWebOsVersion,
     isWebClientOrigin,
@@ -542,7 +540,7 @@ ${statusIconSvg}
 </main>
 <script nonce="${nonce}">
 (function(){
-  try{if(window.opener){window.opener.postMessage(${payloadJson},'https://web.osmiumremote.org');}}catch(_){}
+  try{if(window.opener){window.opener.postMessage(${payloadJson},'https://web.osmium.org.cn');}}catch(_){}
   setTimeout(function(){try{window.close();}catch(_){}},450);
 })();
 <\/script>
@@ -879,7 +877,7 @@ ${isAndroidHint ? `<script nonce="${nonce}">
 })();
 <\/script>` : isWebHint ? `<script nonce="${nonce}">
 (function(){
-  try{if(window.opener){window.opener.postMessage(${webPostPayload},'https://web.osmiumremote.org');}}catch(_){}
+  try{if(window.opener){window.opener.postMessage(${webPostPayload},'https://web.osmium.org.cn');}}catch(_){}
   setTimeout(function(){try{window.close();}catch(_){}},450);
 })();
 <\/script>` : ""}
@@ -1079,13 +1077,11 @@ ${isAndroidHint ? `<script nonce="${nonce}">
     }
   }
 
-  const oauthOsNames = { windows: "Windows", macos: "macOS", linux: "Linux", android: "Android", web: "Web" };
+  const oauthOsNames = { windows: "Windows", macos: "macOS", linux: "Linux", android: "Android", ios: "iOS", web: "Web" };
 
-  function resolveOAuthPlatform(value, intent, { listing = false } = {}) {
+  function resolveOAuthPlatform(value, intent) {
     const platform = requireOptionalString(value).trim().toLowerCase() || "windows";
     if (!Object.hasOwn(oauthOsNames, platform) || (intent === "bind" && platform === "web")) {
-      // Older iOS clients retry with Android after a successful legacy listing.
-      if (listing) return "windows";
       throw new AppError(400, ERR.INVALID_INPUT);
     }
     return platform;
@@ -1115,7 +1111,7 @@ ${isAndroidHint ? `<script nonce="${nonce}">
         scope: "get_user_info",
         state
       });
-      if (platform === "android") qp2.set("display", "mobile");
+      if (platform === "android" || platform === "ios") qp2.set("display", "mobile");
       return `https://graph.qq.com/oauth2.0/authorize?${qp2.toString()}`;
     }
     const qp = new URLSearchParams({
@@ -1496,7 +1492,7 @@ ${isAndroidHint ? `<script nonce="${nonce}">
     const safeDesc = escapeHtmlAttr(description);
     const safeEmail = escapeHtmlAttr(email);
     const safeOtp = escapeHtmlAttr(otp);
-    const logoCid = `logo-${crypto.randomUUID()}@osmiumremote.org`;
+    const logoCid = `logo-${crypto.randomUUID()}@osmium.org.cn`;
     const year = (  new Date()).getUTCFullYear();
     const html = `<!doctype html>
 <html lang="zh-CN">
@@ -2023,8 +2019,7 @@ ${isAndroidHint ? `<script nonce="${nonce}">
 
   async function sendCommunityNotice(env, to, headline, description, actionLabel) {
     const { smtp } = getConfig(env);
-    const origin = new URL(env.CONTRIBUTOR_ORIGIN || env.PUBLIC_ORIGIN || "https://osmium.fufu.skin");
-    if (!env.CONTRIBUTOR_ORIGIN) origin.port = "49382";
+    const origin = readContributorOrigin(env);
     if (origin.protocol !== "https:" || origin.username || origin.password) throw new Error("Invalid contributor portal origin");
     const actionUrl = new URL("/workspace/nodes", origin).href;
     const message = renderAccountEmail({ appName: "Osmium", email: to, headline, description,
@@ -3983,7 +3978,7 @@ ${isAndroidHint ? `<script nonce="${nonce}">
           };
         }
         const sessRes = await this._issueSessionForDevice(tracker, cfg, keys, user, {
-          agreementsAccepted: !payload.legacyClient,
+          agreementsAccepted: true,
           deviceId: payload.deviceId,
           deviceName: payload.deviceName,
           osVersion: payload.osVersion,
@@ -4262,9 +4257,8 @@ ${isAndroidHint ? `<script nonce="${nonce}">
         };
       }
       if (action === "qr_create") {
-        const origin = typeof payload.origin === "string" && payload.origin ? payload.origin : "https://osmium.fufu.skin";
+        const origin = typeof payload.origin === "string" && payload.origin ? payload.origin : readPublicOrigin(this.env);
         const qrData = await this._createQrLoginSessionData(origin, cfg, keys, {
-          legacyClient: payload.legacyClient,
           deviceId: String(payload.deviceId || "000000"),
           deviceName: String(payload.deviceName || "Osmium PC"),
           osVersion: String(payload.osVersion || "Windows"),
@@ -4404,11 +4398,10 @@ ${isAndroidHint ? `<script nonce="${nonce}">
         };
       }
       if (action === "login_2fa_verify") {
-        return await this._verifyTwoFaLoginCode(tracker, cfg, keys, String(payload.twoFaToken || ""), String(payload.code || ""), payload.legacyClient, now);
+        return await this._verifyTwoFaLoginCode(tracker, cfg, keys, String(payload.twoFaToken || ""), String(payload.code || ""), now);
       }
       if (action === "login_key") {
         return await this._verifyLoginKeyAndIssueSession(tracker, cfg, keys, {
-          legacyClient: payload.legacyClient,
           loginKey: String(payload.loginKey || ""),
           deviceId: String(payload.deviceId || "000000"),
           deviceName: String(payload.deviceName || "Osmium PC"),
@@ -4542,7 +4535,7 @@ ${isAndroidHint ? `<script nonce="${nonce}">
       throw new AppError(400, ERR.INVALID_INPUT);
     },
 
-    async _verifyTwoFaLoginCode(tracker, cfg, keys, twoFaToken, rawCode, legacyClient, now = Date.now()) {
+    async _verifyTwoFaLoginCode(tracker, cfg, keys, twoFaToken, rawCode, now = Date.now()) {
       if (!this.inFlightTwoFaTokens) this.inFlightTwoFaTokens =   new Set();
       if (this.inFlightTwoFaTokens.has(twoFaToken)) {
         return { status: 409, body: { ok: false, code: ERR.CONCURRENT_OPERATION } };
@@ -4622,7 +4615,7 @@ ${isAndroidHint ? `<script nonce="${nonce}">
         }
         const twoFaScope = String(sess.token_scope || "") === "web" || isWebOsVersion(sess.os_version) ? "web" : "client";
         const sessRes = await this._issueSessionForDevice(tracker, cfg, keys, user, {
-          agreementsAccepted: !legacyClient,
+          agreementsAccepted: true,
           deviceId: String(sess.device_id || "000000"),
           deviceName: String(sess.device_name || "Osmium PC"),
           osVersion: String(sess.os_version || "Windows"),
@@ -4726,7 +4719,7 @@ ${isAndroidHint ? `<script nonce="${nonce}">
       return { ok: false, status: 400, code: ERR.EMAIL_MISMATCH };
     },
 
-    async _verifyLoginKeyAndIssueSession(tracker, cfg, keys, { legacyClient, loginKey, deviceId, deviceName, osVersion, clientIp, tokenScope = "client", deviceSecretHmac = "" }, now = Date.now()) {
+    async _verifyLoginKeyAndIssueSession(tracker, cfg, keys, { loginKey, deviceId, deviceName, osVersion, clientIp, tokenScope = "client", deviceSecretHmac = "" }, now = Date.now()) {
       const trimmed = String(loginKey || "").trim();
       if (!trimmed.startsWith("osmk_") || trimmed.length < 24 || trimmed.length > 128) {
         this._recordLoginKeyFailure(clientIp, now);
@@ -4765,7 +4758,7 @@ ${isAndroidHint ? `<script nonce="${nonce}">
         this.loginKeyFailMap.delete(clientIp);
       }
       const sessRes = await this._issueSessionForDevice(tracker, cfg, keys, user, {
-        agreementsAccepted: !legacyClient,
+        agreementsAccepted: true,
         deviceId,
         deviceName,
         osVersion,
@@ -4823,7 +4816,6 @@ ${isAndroidHint ? `<script nonce="${nonce}">
     },
 
     async _createQrLoginSessionData(origin, cfg, keys, {
-      legacyClient,
       deviceId,
       deviceName,
       osVersion,
@@ -4831,7 +4823,7 @@ ${isAndroidHint ? `<script nonce="${nonce}">
       pcGeo,
       deviceSecretHmac = ""
     }, now = Date.now()) {
-      const qrId = (legacyClient ? legacyFlowPrefix : currentFlowPrefix) + toBase64Url(randomBytes(24));
+      const qrId = currentFlowPrefix + toBase64Url(randomBytes(24));
       const pollSecret = toBase64Url(randomBytes(24));
       const pcSecretHash = await hmacHex(keys.authPepperKey, pollSecret);
       const nonce = toBase64Url(randomBytes(12));
@@ -4899,18 +4891,13 @@ ${isAndroidHint ? `<script nonce="${nonce}">
       const version = (request.headers.get("X-Client-Version") || "").trim();
       if (!isPublicBrowserRoute && !isSupportedClientVersion(version, this.env.RELEASE_UPDATES?.limits))
         return errJson(426, ERR.VERSION_UNSUPPORTED);
-      const legacyClient = pathname.startsWith("/api/auth/") && !isPublicBrowserRoute && isLegacyClientVersion(version);
-      if (method === "POST" && consentPaths.has(pathname)) {
-        if (legacyClient && pathname.startsWith("/api/auth/register/"))
-          return errJson(426, ERR.VERSION_UNSUPPORTED);
-        if (!legacyClient && !acceptedAgreements(request.headers))
-          return errJson(428, ERR.AGREEMENTS_REQUIRED);
-      }
-      return { request, url, pathname, method, clientIp, cfg, keys, now, legacyClient };
+      if (method === "POST" && consentPaths.has(pathname) && !acceptedAgreements(request.headers))
+        return errJson(428, ERR.AGREEMENTS_REQUIRED);
+      return { request, url, pathname, method, clientIp, cfg, keys, now };
     },
 
     async _handleRestrictedHttpApi(context) {
-      const { request, url, pathname, method, clientIp, cfg, keys, now, legacyClient } = context;
+      const { request, url, pathname, method, clientIp, cfg, keys, now } = context;
       if (pathname.startsWith("/captcha/")) {
         const rest = pathname.slice("/captcha/".length);
         if (rest.endsWith("/submit") && method === "POST") {
@@ -5196,7 +5183,6 @@ ${isAndroidHint ? `<script nonce="${nonce}">
             keys,
             "qr_create",
             {
-              legacyClient,
               origin: url.origin,
               deviceId,
               deviceName,
@@ -5210,7 +5196,6 @@ ${isAndroidHint ? `<script nonce="${nonce}">
           );
         }
         const qrData = await this._createQrLoginSessionData(url.origin, cfg, keys, {
-          legacyClient,
           deviceId,
           deviceName,
           osVersion,
@@ -5561,7 +5546,7 @@ ${isAndroidHint ? `<script nonce="${nonce}">
       }
       if (pathname === "/api/auth/oauth/providers" && method === "GET") {
         this._preFlightCheck(cfg, `oauth_prov:${clientIp}`, 120, 15 * 6e4, now);
-        const platform = resolveOAuthPlatform(url.searchParams.get("platform"), "login", { listing: true });
+        const platform = resolveOAuthPlatform(url.searchParams.get("platform"), "login");
         const google = getOAuthProviderRuntimeConfig(cfg, "google", url.origin, platform).configured;
         const qq = getOAuthProviderRuntimeConfig(cfg, "qq", url.origin, platform).configured;
         const wechat = getOAuthProviderRuntimeConfig(cfg, "wechat", url.origin, platform).configured;
@@ -5602,7 +5587,7 @@ ${isAndroidHint ? `<script nonce="${nonce}">
         const osVersion = platform === "web" ? "Web" : rawOAuthOsVer.trim().replace(/[\u0000-\u001F\u007F]/g, "").slice(0, 64) || defaultOsVer;
         const oauthRawDevSecret = platform === "web" ? "" : requireOptionalDeviceSecret(parsed.device_secret);
         const oauthDevSecretHmac = oauthRawDevSecret ? await hmacHex(keys.authPepperKey, oauthRawDevSecret) : "";
-        const state = (legacyClient ? legacyFlowPrefix : currentFlowPrefix) + toBase64Url(randomBytes(24));
+        const state = currentFlowPrefix + toBase64Url(randomBytes(24));
         const pollSecret = toBase64Url(randomBytes(24));
         const pollSecretHash = await hmacHex(keys.authPepperKey, pollSecret);
         const launchToken = toBase64Url(randomBytes(24));
@@ -5994,7 +5979,6 @@ ${isAndroidHint ? `<script nonce="${nonce}">
               }
             }
             if (!userRow) {
-              if (state.startsWith(legacyFlowPrefix)) throw new AppError(426, ERR.VERSION_UNSUPPORTED);
               if (!this.policy.registration) throw new AppError(403, ERR.FORBIDDEN);
               if (this.env.REGISTRATION_QUOTA?.exhausted) throw new AppError(429, ERR.REGISTRATION_DAILY_LIMIT);
               const newUserId = crypto.randomUUID();
@@ -6087,7 +6071,7 @@ ${isAndroidHint ? `<script nonce="${nonce}">
               return new Response(null, {
                 status: 302,
                 headers: {
-                  Location: `https://web.osmiumremote.org/web-api/auth/oauth/callback?state=${encodeURIComponent(state)}&fc=${encodeURIComponent(webFinishCode)}`,
+                  Location: `https://web.osmium.org.cn/web-api/auth/oauth/callback?state=${encodeURIComponent(state)}&fc=${encodeURIComponent(webFinishCode)}`,
                   "Set-Cookie": clearOAuthBindCookie(),
                   "Cache-Control": "no-store, no-cache, must-revalidate, private",
                   "Referrer-Policy": "no-referrer",
@@ -6142,7 +6126,7 @@ ${isAndroidHint ? `<script nonce="${nonce}">
             return new Response(null, {
               status: 302,
               headers: {
-                Location: `https://web.osmiumremote.org/web-api/auth/oauth/callback?state=${encodeURIComponent(state)}&fc=${encodeURIComponent(webFinishCode)}`,
+                Location: `https://web.osmium.org.cn/web-api/auth/oauth/callback?state=${encodeURIComponent(state)}&fc=${encodeURIComponent(webFinishCode)}`,
                 "Set-Cookie": clearOAuthBindCookie(),
                 "Cache-Control": "no-store, no-cache, must-revalidate, private",
                 "Referrer-Policy": "no-referrer",
@@ -6166,7 +6150,7 @@ ${isAndroidHint ? `<script nonce="${nonce}">
             : errCode === ERR.ACCOUNT_LOCKED
             ? "\u8BE5\u90AE\u7BB1\u8D26\u6237\u5DF2\u9501\u5B9A\uFF0C\u65E0\u6CD5\u81EA\u52A8\u5173\u8054"
             : errCode === ERR.VERSION_UNSUPPORTED
-            ? "请升级到1.4.0.0或更高版本后再注册。已有账号可继续登录。"
+            ? "请升级到1.4.1.0或更高版本。"
             : errCode === ERR.REGISTRATION_DAILY_LIMIT ? REGISTRATION_LIMIT_MESSAGE : "";
           return renderOAuthResultPage({
             ok: false,
@@ -6331,7 +6315,6 @@ ${isAndroidHint ? `<script nonce="${nonce}">
           keys,
           "login",
           {
-            legacyClient,
             email,
             password,
             deviceId: loginDeviceId,
@@ -6375,7 +6358,6 @@ ${isAndroidHint ? `<script nonce="${nonce}">
             keys,
             "login_2fa_verify",
             {
-              legacyClient,
               twoFaToken,
               code,
               ip: clientIp
@@ -6386,7 +6368,7 @@ ${isAndroidHint ? `<script nonce="${nonce}">
         }
         const tracker = new D1UsageTracker();
         try {
-          const outcome = await this._verifyTwoFaLoginCode(tracker, cfg, keys, twoFaToken, code, legacyClient, now);
+          const outcome = await this._verifyTwoFaLoginCode(tracker, cfg, keys, twoFaToken, code, now);
           return new Response(JSON.stringify(outcome.body), {
             status: outcome.status,
             headers: API_SECURITY_HEADERS
@@ -6421,7 +6403,6 @@ ${isAndroidHint ? `<script nonce="${nonce}">
             keys,
             "login_key",
             {
-              legacyClient,
               loginKey,
               deviceId,
               deviceName,
@@ -6437,7 +6418,6 @@ ${isAndroidHint ? `<script nonce="${nonce}">
         const tracker = new D1UsageTracker();
         try {
           const outcome = await this._verifyLoginKeyAndIssueSession(tracker, cfg, keys, {
-            legacyClient,
             loginKey,
             deviceId,
             deviceName,
@@ -6455,7 +6435,7 @@ ${isAndroidHint ? `<script nonce="${nonce}">
         }
       }
       if (pathname === "/api/auth/registration-config" && method === "GET") {
-        return okJson(ERR.OK, { enabled: !legacyClient && this.policy.registration && (!this.policy.verifyEmail || this.policy.sendEmailCodes),
+        return okJson(ERR.OK, { enabled: this.policy.registration && (!this.policy.verifyEmail || this.policy.sendEmailCodes),
           captcha: this.policy.captcha,
           verify_email: this.policy.verifyEmail, send_code: this.policy.sendEmailCodes });
       }
@@ -7005,7 +6985,7 @@ ${isAndroidHint ? `<script nonce="${nonce}">
             }, 202);
           }
           const sessRes = await this._issueSessionForDevice(tracker, cfg, keys, user, {
-            agreementsAccepted: !legacyClient,
+            agreementsAccepted: true,
             deviceId: devId,
             deviceName: effDeviceName,
             osVersion: effOsVersion,
@@ -7865,7 +7845,7 @@ ${isAndroidHint ? `<script nonce="${nonce}">
             requireUnlocked: false,
             countDailyOp: false
           });
-          const platform = resolveOAuthPlatform(url.searchParams.get("platform"), "bind", { listing: true });
+          const platform = resolveOAuthPlatform(url.searchParams.get("platform"), "bind");
           const available = {
             google: getOAuthProviderRuntimeConfig(cfg, "google", url.origin, platform).configured,
             qq: getOAuthProviderRuntimeConfig(cfg, "qq", url.origin, platform).configured,

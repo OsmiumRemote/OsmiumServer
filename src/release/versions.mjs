@@ -11,7 +11,7 @@ const platformDownloadKinds = Object.freeze({
 });
 export const releasePlatforms = Object.keys(platformDownloadKinds);
 export const releaseKinds = ["version", "limits", "routes", "message"];
-export const minimumClientVersion = "1.3.0.0";
+export const minimumClientVersion = "1.4.1.0";
 const versionPattern = /^(0|[1-9]\d{0,8})(\.(0|[1-9]\d{0,8})){2,3}$/;
 const rangeToken = /^(?:>=|<=|!=|==|>|<|=|\^|~)?[vV]?(?:\d{1,9}|[xX*])(?:\.(?:\d{1,9}|[xX*])){0,3}$/;
 
@@ -107,6 +107,7 @@ function manifest(platform, input, fullPackageArch) {
 
 function limits(input) {
   const minimum = releaseVersion(input?.minimum);
+  requireRelease(compareReleaseVersions(minimum, minimumClientVersion) >= 0);
   requireRelease(Array.isArray(input.blocked) && input.blocked.length <= 64);
   const blocked = input.blocked.map(value => {
     const expression = text(value, 160, true);
@@ -176,10 +177,14 @@ export function openReleaseVersions(store, env) {
     const minimum = previousLimits.globalMinVersion || minimumClientVersion;
     const base = { minimum: versionPattern.test(minimum) ? minimum : minimumClientVersion,
       blocked: Array.isArray(previousLimits.blockedVersions) ? previousLimits.blockedVersions : [] };
+    const saved = store.getSetting("limits", base);
+    const floor = saved.value.minimum;
+    const limits = versionPattern.test(floor) && compareReleaseVersions(floor, minimumClientVersion) >= 0
+      ? saved : { ...saved, value: { ...saved.value, minimum: minimumClientVersion } };
     return {
       manifests: Object.fromEntries(releasePlatforms.map(platform =>
         [platform, store.getSetting("manifest:" + platform, existing[platform] ?? null)])),
-      limits: store.getSetting("limits", base),
+      limits,
       routes: store.getSetting("routes", [])
     };
   }
@@ -199,7 +204,7 @@ export function openReleaseVersions(store, env) {
     env.RELEASE_UPDATES = {
       manifests: Object.fromEntries(releasePlatforms.map(platform => [platform, current.manifests[platform].value])),
       routes: current.routes.value,
-      limits: current.limits.revision ? current.limits.value : null
+      limits: current.limits.value
     };
   }
 

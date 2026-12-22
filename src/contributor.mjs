@@ -1,4 +1,5 @@
 import { readAsset } from "./hot/shared.mjs";
+import { readContributorOrigin } from "./service-policy.mjs";
 import { relayNodeHistory } from "./relay-observation.mjs";
 import { createReadStream, statSync, readFileSync } from "node:fs";
 import http from "node:http";
@@ -51,8 +52,7 @@ workspaceAssets.set("/workspace.css", [css, portalStyles.workspace]);
 
 export function openContributorPortal(relay, env, extractIp, { verifyCaptcha = verifyGeetestV4, runtime } = {}) {
   const { db } = relay;
-  const origin = new URL(env.CONTRIBUTOR_ORIGIN || env.PUBLIC_ORIGIN || "https://osmium.fufu.skin");
-  if (!env.CONTRIBUTOR_ORIGIN) origin.port = "49382";
+  const origin = readContributorOrigin(env);
   if (origin.protocol !== "https:" || origin.username || origin.password) throw new Error("CONTRIBUTOR_ORIGIN must be HTTPS");
   const alternateOrigins = (env.CONTRIBUTOR_ADDITIONAL_ORIGINS || "").split(",").map(value => value.trim())
     .filter(Boolean).map(value => new URL(value));

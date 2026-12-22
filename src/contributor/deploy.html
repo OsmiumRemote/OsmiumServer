@@ -32,7 +32,7 @@
         <li>准备可直达的<strong>公网IPv4</strong>。使用域名时，设置为仅DNS解析，域名须解析到节点唯一的公网IPv4，移除该域名的AAAA记录。</li>
         <li>公网IPv4会变化时，在DNS服务商设置自动更新，并采用该服务商支持的较短TTL。</li>
         <li>在防火墙和安全组中放行<strong>用户TCP端口</strong>（如<code>49383</code>）。<strong class="danger">管理端口严禁对公网开放</strong>。</li>
-        <li>允许节点访问主服务端（HTTPS/WSS）和测速地址。</li>
+        <li>允许节点访问主服务端（HTTPS）和测速地址。</li>
         <li>在Linux或Windows上安装<strong>Node.js 24及以上版本</strong>，或使用<strong>Linux Docker</strong>容器运行。</li>
       </ul>
     </section>
@@ -73,15 +73,16 @@ chmod 700 data</code></pre>
       <p>将<code>relay.env.example</code>复制为<code>.env</code>，按下方示例配置，然后在部署目录中安装依赖。</p>
       <div class="code-block">
         <div class="code-head"><span>.env配置示例（宿主机）</span><button class="copy-btn" type="button">复制</button></div>
-        <pre><code>RELAY_MAIN_ORIGIN=https://api.osmiumremote.org
+        <pre><code>RELAY_MAIN_ORIGIN=https://api.osmium.org.cn
 RELAY_CONFIG_FILE=./data/node.json
 RELAY_DATA_DIR=./data
 RELAY_TLS_CERT=./certs/fullchain.pem
 RELAY_TLS_KEY=./certs/privkey.pem</code></pre>
       </div>
       <div class="code-block">
-          <div class="code-head"><span>安装生产依赖</span><button class="copy-btn" type="button">复制</button></div>
-          <pre><code>npm ci --omit=dev --ignore-scripts</code></pre>
+          <div class="code-head"><span>检查节点程序</span><button class="copy-btn" type="button">复制</button></div>
+          <pre><code>npm install --omit=dev --ignore-scripts
+node --check src/node.mjs</code></pre>
       </div>
       <p>前台试运行可执行<code>npm start</code>。注册开机自启前，先停止正在前台运行的同一节点。</p>
       <p>Linux在部署目录执行下方命令。服务账户需要能读取配置与证书，并能写入<code>data</code>目录。脚本会注册并启动<code>osmium-relay.service</code>。</p>
@@ -102,7 +103,7 @@ Get-ScheduledTask -TaskName 'Osmium Community Relay'</code></pre>
       <p>将下方配置保存为部署目录下的<code>.env</code>。确保容器内的<code>node</code>用户（<strong>UID 1000</strong>）可读写<code>data</code>目录，并可读取<code>certs</code>目录中的证书和私钥。</p>
       <div class="code-block">
         <div class="code-head"><span>.env配置示例（Docker容器）</span><button class="copy-btn" type="button">复制</button></div>
-        <pre><code>RELAY_MAIN_ORIGIN=https://api.osmiumremote.org
+        <pre><code>RELAY_MAIN_ORIGIN=https://api.osmium.org.cn
 RELAY_CONFIG_FILE=/app/data/node.json
 RELAY_DATA_DIR=/app/data
 RELAY_TLS_CERT=/app/certs/fullchain.pem
@@ -131,9 +132,9 @@ docker run -d \
       <p>将命令中的管理端口替换为登记的端口，在节点本机执行。使用Docker时，在容器内执行，或用<code>docker logs osmium-relay</code>查看日志。</p>
       <div class="code-block">
         <div class="code-head"><span>本机健康检查</span><button class="copy-btn" type="button">复制</button></div>
-        <pre><code>curl -i http://127.0.0.1:&lt;管理端口&gt;/health</code></pre>
+        <pre><code>node --env-file-if-exists=.env src/node.mjs --health</code></pre>
       </div>
-      <p>确认健康检查返回<code>HTTP/1.1 204 No Content</code>，并在贡献平台的<strong>我的节点</strong>中确认状态为<strong>可用</strong>。</p>
+      <p>确认健康检查命令的退出码为<code>0</code>，并在贡献平台的<strong>我的节点</strong>中确认状态为<strong>可用</strong>。</p>
 
       <dl class="guide-faq">
         <dt>节点离线或未通过公网验证</dt>
