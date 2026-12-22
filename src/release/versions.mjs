@@ -72,6 +72,60 @@ export function httpsUrl(raw) {
   return url;
 }
 
+export function publishedVersion(platform, release) {
+  const version = release?.version;
+  if (typeof version !== "string" || !versionPattern.test(version)) return null;
+  const versionCode = release.versionCode;
+  if (!releaseUsesVersionCode(platform, versionCode)) return { version };
+  if (!Number.isSafeInteger(versionCode) || versionCode < 1 || versionCode > 2147483647) return null;
+  return { version, versionCode };
+}
+
+export function publishedDownloads(platform, source) {
+  const links = {};
+  for (const kind of releaseDownloadKinds(platform)) {
+    const link = source?.[kind];
+    if (typeof link !== "string" || link.length > 4096) continue;
+    const url = link.trim();
+    if (!url.startsWith("https://")) continue;
+    try {
+      httpsUrl(url);
+      links[kind] = url;
+    } catch {}
+  }
+  return links;
+}
+
+function downloadFileName(url) {
+  const segment = new URL(url).pathname.split("/").pop();
+  if (!segment) return null;
+  try {
+    const name = decodeURIComponent(segment);
+    return /[\/\\\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]/.test(name) || name === "." || name === ".." ? null : name;
+  } catch {
+    return null;
+  }
+}
+
+export function publicClientDownloads(manifests) {
+  return releasePlatforms.map(platform => {
+    const release = manifests?.[platform];
+    const info = publishedVersion(platform, release);
+    const files = [];
+    if (info) {
+      const arches = releaseUsesArchDownloads(platform) ? ["x64", "arm64"] : [null];
+      for (const arch of arches) {
+        const source = platform === "windows" && arch === "arm64"
+          ? windowsArmDownloads(release) : releaseDownloadSource(release, platform, arch);
+        for (const [kind, url] of Object.entries(publishedDownloads(platform, source))) {
+          files.push({ arch, kind, fileName: downloadFileName(url), url });
+        }
+      }
+    }
+    return { platform, latestVersion: info?.version ?? null, versionCode: info?.versionCode ?? null, files };
+  });
+}
+
 function downloads(input, kinds, allowEmpty = false) {
   const result = {};
   for (const kind of kinds) {

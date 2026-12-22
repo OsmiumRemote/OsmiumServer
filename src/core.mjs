@@ -1,5 +1,5 @@
 import { readAllowedWebOrigins, readPublicOrigin, readServicePolicy } from "./service-policy.mjs";
-import { minimumClientVersion, releaseDownloadKinds, releaseDownloadSource, releasePlatforms, releaseUsesVersionCode, routeRelease } from "./release/versions.mjs";
+import { minimumClientVersion, publicClientDownloads, publishedDownloads, publishedVersion, releaseDownloadSource, releasePlatforms, routeRelease } from "./release/versions.mjs";
 import { createCoreSecurity } from "./security/core-security.mjs";
 import { serveLegal } from "./legal.mjs";
 import { openLayoutModeration } from "./layout-exchange/moderation.mjs";
@@ -541,7 +541,7 @@ function extractClientGeo(request) {
   if (countryLabel && countryLabel !== "XX" && countryLabel !== "T1") parts.push(countryLabel);
   if (region && region.toLowerCase() !== countryLabel.toLowerCase()) parts.push(region);
   if (city && city.toLowerCase() !== region.toLowerCase()) parts.push(city);
-  return parts.length ? parts.join(" \xB7 ") : "\u672A\u77E5\u4F4D\u7F6E";
+  return parts.join(" / ");
 }
 __name(extractClientGeo, "extractClientGeo");
 __name2(extractClientGeo, "extractClientGeo");
@@ -724,22 +724,33 @@ __name(okJson, "okJson");
 __name2(okJson, "okJson");
 
 const publicRelayLists = new WeakMap();
-const publicRelayHeaders = {
+const publicDownloadLists = new WeakMap();
+const publicListHeaders = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Methods": "GET, HEAD, OPTIONS",
   "Access-Control-Allow-Headers": "Content-Type",
   "Cross-Origin-Resource-Policy": "cross-origin"
 };
 
-function publicRelayNodesResponse(request, relay) {
+function publicListResponse(request, body) {
   if (request.method === "OPTIONS") {
-    return new Response(null, { status: 204, headers: publicRelayHeaders });
+    return new Response(null, { status: 204, headers: publicListHeaders });
   }
   if (request.method !== "GET" && request.method !== "HEAD") {
-    return errJson(405, ERR.INVALID_INPUT, { ...publicRelayHeaders, Allow: publicRelayHeaders["Access-Control-Allow-Methods"] });
+    return errJson(405, ERR.INVALID_INPUT, { ...publicListHeaders, Allow: publicListHeaders["Access-Control-Allow-Methods"] });
   }
-  if (!relay) return errJson(503, ERR.INTERNAL_ERROR, publicRelayHeaders);
   try {
+    const json = body();
+    return new Response(request.method === "HEAD" ? null : json, {
+      headers: { ...API_SECURITY_HEADERS, ...publicListHeaders }
+    });
+  } catch {
+    return errJson(503, ERR.INTERNAL_ERROR, publicListHeaders);
+  }
+}
+
+function publicRelayNodesResponse(request, relay) {
+  return publicListResponse(request, () => {
     const now = relay.clock();
     const second = Math.floor(now / 1000);
     let cached = publicRelayLists.get(relay);
@@ -748,15 +759,27 @@ function publicRelayNodesResponse(request, relay) {
       cached = { second, body: JSON.stringify({ ok: true, code: ERR.OK, data }) };
       publicRelayLists.set(relay, cached);
     }
-    return new Response(request.method === "HEAD" ? null : cached.body, {
-      headers: { ...API_SECURITY_HEADERS, ...publicRelayHeaders }
-    });
-  } catch {
-    return errJson(503, ERR.INTERNAL_ERROR, publicRelayHeaders);
-  }
+    return cached.body;
+  });
 }
 
+function updateManifests(config, updates) {
+  return updates ? updates.manifests : config?.trim() ? JSON.parse(config) : null;
+}
 
+function publicDownloadsResponse(request, env) {
+  return publicListResponse(request, () => {
+    const updates = env.RELEASE_UPDATES;
+    const config = env.OSMIUM_UPDATE_MANIFEST_JSON;
+    const source = updates ? updates.manifests : config;
+    const cached = publicDownloadLists.get(env);
+    if (cached && cached.source === source) return cached.body;
+    const clients = publicClientDownloads(updateManifests(config, updates));
+    const body = JSON.stringify({ ok: true, code: ERR.OK, data: { clients } });
+    publicDownloadLists.set(env, { source, body });
+    return body;
+  });
+}
 
 function updateManifestResponse(request, url, config, updates) {
   const platform = url.searchParams.get("platform");
@@ -771,15 +794,9 @@ function updateManifestResponse(request, url, config, updates) {
     }
     const arch = requestedArch === "arm64" ? "arm64" : "x64";
     const routed = routeRelease(updates?.routes, platform, arch, request.headers.get("X-Client-Version"));
-    const release = routed ?? (updates ? updates.manifests[platform] : config?.trim() ? JSON.parse(config)?.[platform] : null);
-    const version = release?.version;
-    if (typeof version !== "string" || !/^(0|[1-9]\d{0,8})(\.(0|[1-9]\d{0,8})){2,3}$/.test(version)) {
-      return okJson(ERR.OK, null, 200, { Vary: "X-Client-Version" });
-    }
-
-    const versionCode = release.versionCode;
-    const usesVersionCode = releaseUsesVersionCode(platform, versionCode);
-    if (usesVersionCode && (!Number.isSafeInteger(versionCode) || versionCode < 1 || versionCode > 2147483647)) {
+    const release = routed ?? updateManifests(config, updates)?.[platform];
+    const info = publishedVersion(platform, release);
+    if (!info) {
       return okJson(ERR.OK, null, 200, { Vary: "X-Client-Version" });
     }
 
@@ -787,24 +804,13 @@ function updateManifestResponse(request, url, config, updates) {
     const otherLanguage = preferredLanguage === "zh-CN" ? "en-US" : "zh-CN";
     const notes = [release.notes?.[preferredLanguage], release.notes?.[otherLanguage]]
       .find((value) => typeof value === "string" && value.trim());
-    const downloads = {};
-    const downloadSource = releaseDownloadSource(release, platform, arch);
-    for (const kind of releaseDownloadKinds(platform)) {
-      const link = downloadSource?.[kind];
-      if (typeof link !== "string" || link.length > 4096 || !link.trim().startsWith("https://")) continue;
-      try {
-        const parsed = new URL(link.trim());
-        if (parsed.hostname && !parsed.username && !parsed.password) downloads[kind] = link.trim();
-      } catch {
-      }
-    }
+    const downloads = publishedDownloads(platform, releaseDownloadSource(release, platform, arch));
 
     if (platform !== "windows" && platform !== "android" && platform !== "macos" && !Object.keys(downloads).length) {
       return okJson(ERR.OK, null, 200, { Vary: "X-Client-Version" });
     }
     return okJson(ERR.OK, {
-      version,
-      ...(usesVersionCode ? { versionCode } : {}),
+      ...info,
       notes: notes?.trim().slice(0, 12000) ?? "",
       downloads
     }, 200, { Vary: "X-Client-Version" });
@@ -4293,6 +4299,7 @@ var OsmiumSignalingHub = class extends DurableObject {
         }
       });
     }
+    if (url.pathname === "/api/downloads") return publicDownloadsResponse(request, this.env);
     if (url.pathname === "/api/update") {
       if (request.method !== "GET") {
         return errJson(405, ERR.INVALID_INPUT, { Allow: "GET" });
@@ -7065,6 +7072,7 @@ var worker_default = {
       });
     }
     const url = new URL(request.url);
+    if (url.pathname === "/api/downloads") return publicDownloadsResponse(request, env);
     if (url.pathname === "/api/update") {
       if (request.method !== "GET") {
         return errJson(405, ERR.INVALID_INPUT, { Allow: "GET" });
@@ -7147,9 +7155,28 @@ var worker_default = {
     if (typeof cf.city === "string" && cf.city) {
       forwardedHeaders.set("X-Osmium-Geo-City", cf.city.slice(0, 64));
     }
-    return stub.fetch(new Request(request, {
-      headers: forwardedHeaders
-    }));
+    const forwarded = new Request(request, { headers: forwardedHeaders });
+    if (url.pathname === "/api/auth/qr/create" &&
+        (request.method === "OPTIONS" || request.headers.has("X-Osmium-QR-Challenge") ||
+          (request.headers.has("Origin") && request.headers.get("X-Osmium-Client-Scope") === "web"))) {
+      const origin = request.headers.get("Origin");
+      if (!origin || !readAllowedWebOrigins(env).has(origin)) return errJson(403, ERR.FORBIDDEN);
+      const cors = {
+        "Access-Control-Allow-Origin": origin,
+        "Access-Control-Allow-Methods": "POST",
+        "Access-Control-Allow-Headers": "Content-Type, X-Client-Version, X-Osmium-Client-Scope, X-Osmium-QR-Challenge, X-Osmium-Terms, X-Osmium-Privacy",
+        "Cache-Control": "no-store",
+        "Vary": "Origin"
+      };
+      if (request.method === "OPTIONS") return new Response(null, { status: 204, headers: cors });
+      if (request.method !== "POST" || request.headers.get("X-Osmium-Client-Scope") !== "web" ||
+          !request.headers.has("X-Osmium-QR-Challenge")) return errJson(400, ERR.INVALID_INPUT, cors);
+      const response = await stub.fetch(forwarded);
+      const headers = new Headers(response.headers);
+      for (const [name, value] of Object.entries(cors)) headers.set(name, value);
+      return new Response(response.body, { status: response.status, headers });
+    }
+    return stub.fetch(forwarded);
   }
 };
 

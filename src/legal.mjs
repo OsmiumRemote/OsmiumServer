@@ -42,16 +42,16 @@ function page({ info, content }) {
   const nav = legalManifest.documents.map(d =>
     `<a href="${d.path}"${info.id === d.id ? ' aria-current="page"' : ''}>${d.title.slice(6)}</a>`).join("");
   return `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>${info.title}</title><style>
-:root{color-scheme:light dark;--ink:#172b38;--bg:#fff;--shade:#eef4f6;--line:#cedade;--link:#136278}
-@media(prefers-color-scheme:dark){:root{--ink:#e1eaed;--bg:#131b20;--shade:#202e35;--line:#45545c;--link:#82d5e9}}
-body{background:var(--bg);color:var(--ink);font:16px/1.85 system-ui,sans-serif;margin:auto;padding:22px clamp(16px,4vw,44px) 5em;max-width:54rem;overflow-wrap:anywhere}
-nav{display:flex;flex-wrap:wrap;gap:6px 19px;border-bottom:1px solid var(--line);padding-bottom:14px;font-size:.9rem}
-a{color:var(--link);text-underline-offset:.22em}nav a[aria-current]{font-weight:bold;color:var(--ink);text-decoration:none}
+<meta name="color-scheme" content="only light"><title>${info.title}</title><style>
+:root{color-scheme:only light}
+html,body{background:#fff;color:#000}
+body{font:16px/1.85 system-ui,sans-serif;margin:auto;padding:22px clamp(16px,4vw,44px) 5em;max-width:54rem;overflow-wrap:anywhere}
+nav{display:flex;flex-wrap:wrap;gap:6px 19px;border-bottom:1px solid;padding-bottom:14px;font-size:.9rem}
+a{color:inherit;text-underline-offset:.22em}nav a[aria-current]{font-weight:bold;text-decoration:none}
 h1{font-size:clamp(1.4rem,5vw,2rem);line-height:1.45;margin:1em 0 .6em}h2{font-size:1.2rem;margin-top:1.8em}h3{font-size:1.05rem}
 h1+p,h1+p+p{font-size:.9rem;margin:.2em 0}table{border-collapse:collapse;width:100%;font-size:.93rem}
-td,th{border:1px solid var(--line);padding:.45em .7em;text-align:left;vertical-align:top}th{background:var(--shade)}td:first-child{font-weight:600;width:21%}
-@media(max-width:570px){table,tbody,tr,td{display:block}thead{display:none}tr{margin:.8em 0;border:1px solid var(--line);overflow:hidden}td{border:0}td:first-child{width:auto;background:var(--shade)}td+td{border-top:1px solid var(--line)}}
+td,th{border:1px solid;padding:.45em .7em;text-align:left;vertical-align:top}td:first-child{font-weight:600;width:21%}
+@media(max-width:570px){table,tbody,tr,td{display:block}thead{display:none}tr{margin:.8em 0;border:1px solid;overflow:hidden}td{border:0}td:first-child{width:auto}td+td{border-top:1px solid}}
 </style></head><body><nav>${nav}</nav><main>${content}</main></body></html>`;
 }
 

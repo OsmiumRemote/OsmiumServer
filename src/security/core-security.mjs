@@ -1,5 +1,6 @@
 import { readServiceText, verificationState } from "../hot/shared.mjs";
 import { acceptedAgreements, consentActions, consentPaths, legalManifest, legalRevision } from "../legal.mjs";
+import { qrLoginLocation } from "../login-alerts.mjs";
 import { readContributorOrigin, readPublicOrigin, readServicePolicy } from "../service-policy.mjs";
 import { REGISTRATION_LIMIT_MESSAGE } from "../registration-quota.mjs";
 import { passwordMatchesAccount } from "./password-policy.mjs";
@@ -811,6 +812,23 @@ ${valid ? `<script nonce="${nonce}">
     return toBase64Url(new Uint8Array(digest));
   }
 
+  async function webQrSecretHash(key, challenge) {
+    return "webqr:" + await hmacHex(key, challenge);
+  }
+
+  async function createPollCredential(key, webQrChallenge) {
+    if (webQrChallenge) return { hash: await webQrSecretHash(key, webQrChallenge) };
+    const secret = toBase64Url(randomBytes(24));
+    return { secret, hash: await hmacHex(key, secret) };
+  }
+
+  async function pollCredentialHash(key, secret) {
+    if (/^webqr\.[A-Za-z0-9_-]{43}$/.test(secret)) {
+      return webQrSecretHash(key, await computePkceChallenge(secret));
+    }
+    return hmacHex(key, secret);
+  }
+
   function renderOAuthResultPage({
     ok,
     provider = "",
@@ -1170,10 +1188,20 @@ ${isAndroidHint ? `<script nonce="${nonce}">
   }
 
   async function fetchOAuth(url, options = {}, parse = JSON.parse) {
+    let status;
     try {
       const response = await fetch(url, { ...options, redirect: "error", signal: AbortSignal.timeout(10000) });
+      status = response.status;
       return parse(await readServiceText(response));
-    } catch {
+    } catch (error) {
+      const endpoint = new URL(url);
+      const stage = endpoint.hostname === "oauth2.googleapis.com" ? "token" :
+        endpoint.hostname === "openidconnect.googleapis.com" ? "userinfo" : null;
+      if (stage) {
+        const code = error.cause?.code ?? error.name;
+        const reason = typeof code === "string" && /^[a-zA-Z0-9_]{1,40}$/.test(code) ? code : "upstream";
+        console.warn("[GoogleOAuth] Request failed", { stage, status, reason });
+      }
       throw new AppError(502, ERR.OAUTH_FAILED);
     }
   }
@@ -3156,8 +3184,8 @@ ${isAndroidHint ? `<script nonce="${nonce}">
       }
       const challengeId = toBase64Url(randomBytes(24));
       const csrfToken = toBase64Url(randomBytes(24));
-      const challengeSecret = toBase64Url(randomBytes(24));
-      const secretHash = await hmacHex(keys.authPepperKey, challengeSecret);
+      const { secret: challengeSecret, hash: secretHash } = await createPollCredential(
+        keys.authPepperKey, action === "qr_create" ? plainPayload.webQrChallenge : null);
       const payloadEnc = await encryptField(keys.dataAesKey, JSON.stringify(plainPayload), challengeId);
       const expiresAt = now + cfg.ttl.challengeMs;
       this.ctx.storage.sql.exec("DELETE FROM challenges WHERE expires_at <= ?", now);
@@ -4264,6 +4292,7 @@ ${isAndroidHint ? `<script nonce="${nonce}">
           osVersion: String(payload.osVersion || "Windows"),
           clientIp: String(payload.clientIp || "unknown"),
           pcGeo: String(payload.pcGeo || ""),
+          webQrChallenge: payload.webQrChallenge,
           deviceSecretHmac: String(payload.deviceSecretHmac || "")
         }, now);
         this._resetQrRefreshBurst(String(payload.clientIp || ""), String(payload.deviceId || ""), now);
@@ -4389,7 +4418,7 @@ ${isAndroidHint ? `<script nonce="${nonce}">
                 device_name: String(qr.pc_device_name || "Osmium PC"),
                 os_version: String(qr.pc_os_version || "Windows"),
                 ip_masked: maskIpForDisplay(String(qr.pc_ip || "")),
-                ip_location: String(qr.pc_geo || "\u672A\u77E5\u4F4D\u7F6E"),
+                ip_location: qrLoginLocation(this.env.COMMUNITY_RELAY, qr.pc_ip, qr.pc_geo),
                 login_time: createdAtMs,
                 login_time_iso: new Date(createdAtMs).toISOString()
               }
@@ -4821,11 +4850,11 @@ ${isAndroidHint ? `<script nonce="${nonce}">
       osVersion,
       clientIp,
       pcGeo,
+      webQrChallenge,
       deviceSecretHmac = ""
     }, now = Date.now()) {
       const qrId = currentFlowPrefix + toBase64Url(randomBytes(24));
-      const pollSecret = toBase64Url(randomBytes(24));
-      const pcSecretHash = await hmacHex(keys.authPepperKey, pollSecret);
+      const { secret: pollSecret, hash: pcSecretHash } = await createPollCredential(keys.authPepperKey, webQrChallenge);
       const nonce = toBase64Url(randomBytes(12));
       const tsSec = Math.floor(now / 1e3);
       const ttlMs = cfg.ttl.qrLoginMs;
@@ -4853,7 +4882,7 @@ ${isAndroidHint ? `<script nonce="${nonce}">
         deviceName,
         osVersion,
         clientIp,
-        pcGeo,
+        qrLoginLocation(this.env.COMMUNITY_RELAY, clientIp, pcGeo),
         String(deviceSecretHmac || ""),
         now,
         expiresAt,
@@ -5007,7 +5036,7 @@ ${isAndroidHint ? `<script nonce="${nonce}">
         const challengeId = validateOpaqueId(url.searchParams.get("challenge_id") || "");
         const secret = request.headers.get("X-Challenge-Secret") || "";
         if (!secret) return errJson(403, ERR.FORBIDDEN);
-        const secretHash = await hmacHex(keys.authPepperKey, secret);
+        const secretHash = await pollCredentialHash(keys.authPepperKey, secret);
         let pollRes = this._pollChallengeStatus(challengeId, secretHash, now);
         if (pollRes.ok && pollRes.state !== "completed" && url.searchParams.get("wait") === "1") {
           if (await this._waitForChallengeOutcome(challengeId, request.signal)) {
@@ -5156,7 +5185,7 @@ ${isAndroidHint ? `<script nonce="${nonce}">
           appSchemeUrl,
           androidIntentUrl,
           pcDeviceName: String(qr.pc_device_name || "Osmium PC"),
-          pcLocation: String(qr.pc_geo || ""),
+          pcLocation: qrLoginLocation(this.env.COMMUNITY_RELAY, qr.pc_ip, qr.pc_geo),
           expiresInSec: Math.max(1, Math.floor((Number(qr.expires_at) - now) / 1e3))
         });
       }
@@ -5170,39 +5199,21 @@ ${isAndroidHint ? `<script nonce="${nonce}">
         const rawQrDevName = requireOptionalString(parsed.device_name);
         const rawQrOsVer = requireOptionalString(parsed.os_version);
         const qrCreateScope = resolveRequestTokenScope(request, rawQrOsVer);
+        const webQrChallenge = request.headers.get("X-Osmium-QR-Challenge");
+        if (webQrChallenge !== null && (qrCreateScope !== "web" || !/^[A-Za-z0-9_-]{43}$/.test(webQrChallenge))) {
+          return errJson(400, ERR.INVALID_INPUT);
+        }
         const defaultQrDevName = qrCreateScope === "web" ? "Osmium Web" : "Osmium PC";
         const deviceName = rawQrDevName.trim().replace(/[\u0000-\u001F\u007F]/g, "").slice(0, 64) || defaultQrDevName;
         const osVersion = qrCreateScope === "web" ? "Web" : rawQrOsVer.trim().replace(/[\u0000-\u001F\u007F]/g, "").slice(0, 64) || "Windows";
         const qrRawDevSecret = qrCreateScope === "web" ? "" : requireOptionalDeviceSecret(parsed.device_secret);
         const qrDevSecretHmac = qrRawDevSecret ? await hmacHex(keys.authPepperKey, qrRawDevSecret) : "";
-        const pcGeo = extractClientGeo(request);
+        const login = { deviceId, deviceName, osVersion, clientIp, pcGeo: extractClientGeo(request),
+          webQrChallenge, deviceSecretHmac: qrDevSecretHmac };
         if (this._checkQrRefreshNeedsCaptcha(clientIp, deviceId, cfg, now)) {
-          return await this._challengeOrExecute(
-            url.origin,
-            cfg,
-            keys,
-            "qr_create",
-            {
-              origin: url.origin,
-              deviceId,
-              deviceName,
-              osVersion,
-              clientIp,
-              pcGeo,
-              deviceSecretHmac: qrDevSecretHmac
-            },
-            clientIp,
-            now
-          );
+          return await this._challengeOrExecute(url.origin, cfg, keys, "qr_create", { origin: url.origin, ...login }, clientIp, now);
         }
-        const qrData = await this._createQrLoginSessionData(url.origin, cfg, keys, {
-          deviceId,
-          deviceName,
-          osVersion,
-          clientIp,
-          pcGeo,
-          deviceSecretHmac: qrDevSecretHmac
-        }, now);
+        const qrData = await this._createQrLoginSessionData(url.origin, cfg, keys, login, now);
         return okJson(ERR.OK, qrData);
       }
       if (pathname === "/api/auth/qr/status" && method === "GET") {
@@ -5213,7 +5224,7 @@ ${isAndroidHint ? `<script nonce="${nonce}">
         const rows = this.ctx.storage.sql.exec("SELECT * FROM qr_login_sessions WHERE qr_id = ?", qrId).toArray();
         if (!rows.length) return errJson(404, ERR.QR_NOT_FOUND);
         const qr = rows[0];
-        const secretHash = await hmacHex(keys.authPepperKey, secret);
+        const secretHash = await pollCredentialHash(keys.authPepperKey, secret);
         if (!timingSafeEqualStr(String(qr.pc_secret_hash), secretHash)) {
           return errJson(403, ERR.FORBIDDEN);
         }
@@ -5299,7 +5310,7 @@ ${isAndroidHint ? `<script nonce="${nonce}">
             state: "cancelled"
           });
         }
-        const secretHash = await hmacHex(keys.authPepperKey, secret);
+        const secretHash = await pollCredentialHash(keys.authPepperKey, secret);
         if (!timingSafeEqualStr(String(rows[0].pc_secret_hash), secretHash)) {
           return errJson(403, ERR.FORBIDDEN);
         }
@@ -5937,8 +5948,6 @@ ${isAndroidHint ? `<script nonce="${nonce}">
               clearBindCookie: true
             });
           }
-          const fetchedAvatar = await fetchOAuthAvatarDataUri(oauthProfile.avatarUrl);
-          authorizeOAuth();
           let userRow = null;
           let registration = false;
           await this._execD1(tracker, async () => {
@@ -5997,6 +6006,7 @@ ${isAndroidHint ? `<script nonce="${nonce}">
               if (openLayoutModeration().rejectedUsername(cleanUsername)) cleanUsername = generateDefaultUsername();
               const usernameEncVal = await encryptField(keys.dataAesKey, cleanUsername, newUserId);
               const hasEmailInt = hasEmailBool ? 1 : 0;
+              const fetchedAvatar = await fetchOAuthAvatarDataUri(oauthProfile.avatarUrl);
               authorizeOAuth();
               tracker.recordBatch(
                 await this.env.DB.batch([
@@ -6031,6 +6041,7 @@ ${isAndroidHint ? `<script nonce="${nonce}">
             }
           });
           const oauthTokenScope = platform === "web" || isWebOsVersion(sessRow.os_version) ? "web" : "client";
+          const loginIp = String((oauthTokenScope === "web" ? clientIp : sessRow.ip) || clientIp || "unknown").slice(0, 64);
           const oauthDevSecretHmac = String(sessRow.device_secret_hmac || "");
           if (Boolean(userRow.totp_enabled) && userRow.totp_secret_enc) {
             const twoFaToken = toBase64Url(randomBytes(24));
@@ -6045,7 +6056,7 @@ ${isAndroidHint ? `<script nonce="${nonce}">
               String(sessRow.device_id || "000000"),
               sanitizeDeviceText(sessRow.device_name, "Osmium PC", 64),
               sanitizeDeviceText(sessRow.os_version, oauthOsNames[platform], 64),
-              String(sessRow.ip || clientIp || "unknown").slice(0, 64),
+              loginIp,
               oauthTokenScope,
               oauthDevSecretHmac,
               now,
@@ -6094,7 +6105,7 @@ ${isAndroidHint ? `<script nonce="${nonce}">
             deviceId: String(sessRow.device_id || "000000"),
             deviceName: String(sessRow.device_name || "Osmium PC"),
             osVersion: String(sessRow.os_version || oauthOsNames[platform]),
-            ip: String(sessRow.ip || clientIp),
+            ip: loginIp,
             eventType: `oauth_${cbProvider}`,
             registration,
             tokenScope: oauthTokenScope,

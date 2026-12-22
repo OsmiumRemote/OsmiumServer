@@ -37,7 +37,6 @@ function field(value, limit = 64) {
 function locationOf(relay, ip) {
   try {
     const city = relay?.city?.get(ip);
-    const asn = relay?.asn?.get(ip);
     const geo = relay?.geoIndex?.get(ip);
     const country = geo?.country || city?.country?.iso_code;
     const sameCountry = !geo?.country || geo.country === city?.country?.iso_code;
@@ -46,11 +45,12 @@ function locationOf(relay, ip) {
       const region = /^[A-Z]{2}$/.test(country) ? names.of(country) : local(city?.country);
       const divisions = sameCountry ? (city?.subdivisions ?? []).map(local) : [];
       const cached = !index || !divisions.length;
-      const province = cached && field(geo?.region) || divisions[0];
+      const province = cached && geo?.region !== country && field(geo?.region) || divisions[0];
       const town = cached && field(geo?.city) || sameCountry && local(city?.city);
       const parts = [region, province, ...(province === divisions[0] ? divisions.slice(1) : []), town];
       return [...new Set(parts.filter(Boolean))].join(" / ");
     });
+    const asn = relay?.asn?.get(ip);
     const provider = field(asn?.autonomous_system_organization || geo?.isp, 96);
     const number = asn?.autonomous_system_number ?? geo?.asn;
     const network = [provider, Number.isSafeInteger(number) && number > 0 && "AS" + number].filter(Boolean).join(" - ");
@@ -58,6 +58,12 @@ function locationOf(relay, ip) {
   } catch {
     return { places: [], network: "" };
   }
+}
+
+export function qrLoginLocation(relay, address, hint) {
+  const ip = canonicalIp(address);
+  const place = ip && locationOf(relay, ip).places[0];
+  return place || field(hint, 160) || "未知位置";
 }
 
 function render(data, english) {
