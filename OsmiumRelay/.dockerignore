@@ -1,0 +1,9 @@
+*
+!package.json
+!package-lock.json
+!src/
+!src/node.mjs
+!src/relay-updater.mjs
+!src/relay-release.mjs
+!http3/
+!http3/**
