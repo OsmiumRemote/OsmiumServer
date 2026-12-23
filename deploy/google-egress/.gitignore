@@ -1,0 +1,12 @@
+*
+!/.gitignore
+!/osmium-google-renew.py.in
+!/egress/
+!/main/
+!/*/haproxy.cfg.in
+!/*/osmium-google-egress.service
+!/main/osmium-google-renew.service
+!/main/osmium-google-renew.timer
+!/main/compose.host.yaml.in
+!/egress/osmium-google-renew@.service
+!/egress/osmium-google-renew.socket

@@ -1,0 +1,13 @@
+[Unit]
+Description=Osmium Google transport certificate enrollment socket
+
+[Socket]
+ListenStream=/run/osmium-google-renew.sock
+SocketMode=0660
+SocketGroup=osmium-google-control
+Accept=yes
+MaxConnections=3
+RemoveOnStop=yes
+
+[Install]
+WantedBy=sockets.target

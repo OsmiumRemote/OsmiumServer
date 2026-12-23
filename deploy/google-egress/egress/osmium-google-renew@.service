@@ -1,0 +1,31 @@
+[Unit]
+Description=Osmium Google transport certificate enrollment
+
+[Service]
+Group=osmium-google-control
+Type=exec
+ExecStart=/usr/bin/python3 -IB /usr/local/libexec/osmium-google-renew server
+StandardInput=socket
+RuntimeMaxSec=65
+RestrictAddressFamilies=AF_UNIX
+UMask=0077
+LimitCORE=0
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ReadWritePaths=/etc/osmium-google-egress
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+ProtectKernelLogs=yes
+ProtectClock=yes
+LockPersonality=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+CapabilityBoundingSet=CAP_DAC_OVERRIDE
+TasksMax=8
+MemoryMax=128M
+StandardOutput=journal
+StandardError=journal

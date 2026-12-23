@@ -1,0 +1,16 @@
+services:
+  main:
+    network_mode: host
+    extra_hosts:
+      - "oauth2.googleapis.com=${OSMIUM_GOOGLE_LOOPBACK}"
+      - "openidconnect.googleapis.com=${OSMIUM_GOOGLE_LOOPBACK}"
+      - "lh1.googleusercontent.com=${OSMIUM_GOOGLE_LOOPBACK}"
+      - "lh2.googleusercontent.com=${OSMIUM_GOOGLE_LOOPBACK}"
+      - "lh3.googleusercontent.com=${OSMIUM_GOOGLE_LOOPBACK}"
+      - "lh4.googleusercontent.com=${OSMIUM_GOOGLE_LOOPBACK}"
+      - "lh5.googleusercontent.com=${OSMIUM_GOOGLE_LOOPBACK}"
+      - "lh6.googleusercontent.com=${OSMIUM_GOOGLE_LOOPBACK}"
+      - "lh3.ggpht.com=${OSMIUM_GOOGLE_LOOPBACK}"
+      - "lh4.ggpht.com=${OSMIUM_GOOGLE_LOOPBACK}"
+      - "lh5.ggpht.com=${OSMIUM_GOOGLE_LOOPBACK}"
+      - "lh6.ggpht.com=${OSMIUM_GOOGLE_LOOPBACK}"

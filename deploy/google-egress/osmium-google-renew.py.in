@@ -1,0 +1,307 @@
+import fcntl
+import json
+import os
+import pwd
+import secrets
+import socket
+import ssl
+import struct
+import sys
+import time
+import subprocess
+from datetime import datetime, timedelta, timezone
+from ipaddress import ip_address
+from pathlib import Path
+
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
+
+BASE = Path("/etc/osmium-google-egress")
+IDENTITY = BASE / "identity.pem"
+TRUST = BASE / "authority.pem"
+NEXT_KEY = BASE / "enrolling.key"
+PENDING = BASE / "enrolling.json"
+ADMIN = "/run/osmium-google-egress/status.sock"
+ADDRESS = ("${OSMIUM_GOOGLE_EGRESS_IP}", ${OSMIUM_GOOGLE_EGRESS_PORT})
+HOST = "${OSMIUM_GOOGLE_EGRESS_NAME}"
+CLIENT = "${OSMIUM_GOOGLE_CLIENT_NAME}"
+ALPN = "osmium-renew-v1"
+PREFIX = "Osmium Google rotation "
+DAYS = timedelta(days=90)
+WINDOW = timedelta(days=30)
+PEM = serialization.Encoding.PEM
+MAX_SIZE = 12288
+
+
+def require(ok, reason):
+    if not ok:
+        raise ValueError(reason)
+
+
+def save(path, data):
+    stage = path.with_name(path.name + ".next")
+    with stage.open("wb") as f:
+        os.fchmod(f.fileno(), 0o640 if path in (IDENTITY, TRUST) else 0o600)
+        f.write(data)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(stage, path)
+    fd = os.open(BASE, os.O_DIRECTORY | os.O_RDONLY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def private(key):
+    return key.private_bytes(PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption())
+
+
+def public(key):
+    return key.public_bytes(serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo)
+
+
+def certificate(pem):
+    return x509.load_pem_x509_certificate(pem[pem.index(b"-----BEGIN CERTIFICATE-----"):])
+
+
+def active():
+    return certificate(IDENTITY.read_bytes())
+
+
+def name(value):
+    return x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, value)])
+
+
+def due(cert):
+    cn = cert.issuer.get_attributes_for_oid(NameOID.COMMON_NAME)[0].value
+    return not cn.startswith(PREFIX) or cert.not_valid_after <= datetime.now(timezone.utc).replace(tzinfo=None) + WINDOW
+
+
+def fingerprint(cert):
+    return cert.fingerprint(hashes.SHA256()).hex()
+
+
+def worker():
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
+        conn.settimeout(2)
+        conn.connect(ADMIN)
+        conn.sendall(b"show info\n")
+        conn.shutdown(socket.SHUT_WR)
+        status = conn.makefile("rb").read(65536).decode()
+    return int(next(line.partition(":")[2] for line in status.splitlines() if line.startswith("Pid:")))
+
+
+def reload_proxy():
+    previous = worker()
+    subprocess.run(["/usr/bin/systemctl", "reload", "osmium-google-egress.service"], check=True, timeout=12)
+    for _ in range(50):
+        try:
+            if worker() != previous:
+                return
+        except (OSError, StopIteration):
+            pass
+        time.sleep(0.1)
+    raise RuntimeError("Proxy did not load the replacement generation")
+
+
+def update(path, buf):
+    old = path.read_bytes()
+    if old == buf:
+        return
+    if path == IDENTITY:
+        require(public(serialization.load_pem_private_key(buf, None).public_key()) ==
+                public(certificate(buf).public_key()), "key mismatch")
+    save(path, buf)
+    try:
+        reload_proxy()
+    except Exception:
+        save(path, old)
+        reload_proxy()
+        raise
+
+
+def trust_both(new_ca):
+    previous = TRUST.read_bytes()
+    if new_ca not in previous:
+        require(previous.count(b"-----BEGIN CERTIFICATE-----") == 1, "another rotation is pending")
+        update(TRUST, new_ca + previous)
+
+
+def expect_chain(leaf, ca, purpose):
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
+    require(ca.issuer == ca.subject and ca.subject.get_attributes_for_oid(
+        NameOID.COMMON_NAME)[0].value.startswith(PREFIX), "wrong issuer")
+    require(isinstance(ca.public_key(), ec.EllipticCurvePublicKey) and
+            isinstance(ca.public_key().curve, ec.SECP256R1), "wrong CA type")
+    constraints = ca.extensions.get_extension_for_class(x509.BasicConstraints).value
+    require(constraints.ca and constraints.path_length == 0, "invalid signing scope")
+    require(leaf.issuer == ca.subject and not leaf.extensions.get_extension_for_class(
+        x509.BasicConstraints).value.ca, "invalid identity scope")
+    require(list(leaf.extensions.get_extension_for_class(x509.ExtendedKeyUsage).value) == [purpose],
+            "invalid purpose")
+    require(ca.not_valid_before <= leaf.not_valid_before <= now < leaf.not_valid_after <=
+            ca.not_valid_after <= now + DAYS + timedelta(days=2), "invalid validity period")
+    require(leaf.not_valid_after > now + WINDOW, "replacement too close to expiry")
+    for cert in (ca, leaf):
+        require(isinstance(cert.signature_hash_algorithm, hashes.SHA256), "invalid signature type")
+        ca.public_key().verify(cert.signature, cert.tbs_certificate_bytes, ec.ECDSA(hashes.SHA256()))
+
+
+def request_csr():
+    require(due(active()), "certificate not due")
+    if not NEXT_KEY.exists():
+        save(NEXT_KEY, private(ec.generate_private_key(ec.SECP256R1())))
+    key = serialization.load_pem_private_key(NEXT_KEY.read_bytes(), None)
+    req = x509.CertificateSigningRequestBuilder().subject_name(name(HOST)).sign(key, hashes.SHA256())
+    return {"csr": req.public_bytes(PEM).decode()}
+
+
+def install_server(data):
+    ca = certificate(data["ca"].encode())
+    server = certificate(data["server"].encode())
+    expect_chain(server, ca, ExtendedKeyUsageOID.SERVER_AUTH)
+    require(server.subject == name(HOST) and list(server.extensions.get_extension_for_class(
+        x509.SubjectAlternativeName).value) == [x509.DNSName(HOST), x509.IPAddress(ip_address(ADDRESS[0]))],
+        "wrong server name")
+    if fingerprint(active()) != fingerprint(server):
+        require(due(active()), "unexpected change")
+        key = serialization.load_pem_private_key(NEXT_KEY.read_bytes(), None)
+        require(public(key.public_key()) == public(server.public_key()), "wrong enrollment key")
+        trust_both(ca.public_bytes(PEM))
+        update(IDENTITY, server.public_bytes(PEM) + private(key))
+    NEXT_KEY.unlink(missing_ok=True)
+    return {"server": fingerprint(active())}
+
+
+def dispatch(data):
+    op = data["op"]
+    if op == "csr":
+        return request_csr()
+    if op == "install":
+        return install_server(data)
+    if op == "finish":
+        ca = certificate(TRUST.read_bytes())
+        require(fingerprint(ca) == data["ca"] and active().issuer == ca.subject and not due(active()),
+                "different enrollment")
+        update(TRUST, ca.public_bytes(PEM))
+        return {"finished": fingerprint(ca)}
+    if op == "status":
+        return {"server": fingerprint(active()), "due": due(active())}
+    raise ValueError("unsupported operation")
+
+
+def send(conn, data):
+    message = json.dumps(data, separators=(",", ":")).encode() + b"\n"
+    require(len(message) <= MAX_SIZE, "oversize request")
+    conn.sendall(message)
+
+
+def receive(conn):
+    line = conn.makefile("rb").readline(MAX_SIZE + 1)
+    require(len(line) <= MAX_SIZE and line.endswith(b"\n"), "incomplete exchange")
+    value = json.loads(line)
+    require(isinstance(value, dict), "invalid exchange")
+    return value
+
+
+def serve():
+    with socket.socket(fileno=0) as conn:
+        conn.settimeout(25)
+        _, uid, _ = struct.unpack("3i", conn.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
+        require(uid == pwd.getpwnam("osmium-google-egress").pw_uid, "invalid local sender")
+        send(conn, dispatch(receive(conn)))
+
+
+def remote(op, server_id=None, **data):
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    ctx.minimum_version = ssl.TLSVersion.TLSv1_3
+    ctx.load_verify_locations(cafile=str(TRUST))
+    ctx.load_cert_chain(str(IDENTITY))
+    ctx.set_alpn_protocols([ALPN])
+    with socket.create_connection(ADDRESS, timeout=25) as raw:
+        with ctx.wrap_socket(raw, server_hostname=HOST) as conn:
+            require(conn.selected_alpn_protocol() == ALPN, "enrollment protocol unavailable")
+            peer = x509.load_der_x509_certificate(conn.getpeercert(binary_form=True))
+            if server_id:
+                require(fingerprint(peer) == server_id, "replacement not yet active")
+            send(conn, {"op": op, **data})
+            result = receive(conn)
+            if op == "status":
+                require(result.get("server") == fingerprint(peer), "proxy and stored identity differ")
+            return result
+
+
+def provision():
+    req = x509.load_pem_x509_csr(remote("csr")["csr"].encode())
+    require(req.is_signature_valid and req.subject == name(HOST) and
+            isinstance(req.public_key(), ec.EllipticCurvePublicKey) and
+            isinstance(req.public_key().curve, ec.SECP256R1), "invalid server CSR")
+    authority = ec.generate_private_key(ec.SECP256R1())
+    issuer = name(PREFIX + secrets.token_hex(12))
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
+
+    def builder(subject, key, is_ca):
+        return (x509.CertificateBuilder().subject_name(subject).issuer_name(issuer).public_key(key)
+                .serial_number(x509.random_serial_number()).not_valid_before(now - timedelta(minutes=5))
+                .not_valid_after(now + DAYS + timedelta(days=int(is_ca)))
+                .add_extension(x509.SubjectKeyIdentifier.from_public_key(key), False)
+                .add_extension(x509.AuthorityKeyIdentifier.from_issuer_public_key(authority.public_key()), False)
+                .add_extension(x509.BasicConstraints(ca=is_ca, path_length=0 if is_ca else None), True)
+                .add_extension(x509.KeyUsage(not is_ca, False, False, False, False, is_ca, is_ca, False, False), True))
+
+    def issue(subject, key, usage):
+        b = builder(subject, key, False).add_extension(x509.ExtendedKeyUsage([usage]), True)
+        if usage == ExtendedKeyUsageOID.SERVER_AUTH:
+            b = b.add_extension(x509.SubjectAlternativeName(
+                [x509.DNSName(HOST), x509.IPAddress(ip_address(ADDRESS[0]))]), False)
+        return b.sign(authority, hashes.SHA256())
+
+    ca = builder(issuer, authority.public_key(), True).sign(authority, hashes.SHA256())
+    key = ec.generate_private_key(ec.SECP256R1())
+    client = issue(name(CLIENT), key.public_key(), ExtendedKeyUsageOID.CLIENT_AUTH)
+    server = issue(name(HOST), req.public_key(), ExtendedKeyUsageOID.SERVER_AUTH)
+    expect_chain(client, ca, ExtendedKeyUsageOID.CLIENT_AUTH)
+    expect_chain(server, ca, ExtendedKeyUsageOID.SERVER_AUTH)
+    save(PENDING, json.dumps({"ca": ca.public_bytes(PEM).decode(), "server": server.public_bytes(PEM).decode(),
+                             "client": (client.public_bytes(PEM) + private(key)).decode()}).encode())
+
+
+def renew():
+    if not PENDING.exists():
+        status = remote("status")
+        if not due(active()) and not status["due"]:
+            print("Both certificates current. Expiry UTC", active().not_valid_after.isoformat())
+            return
+        provision()
+    data = json.loads(PENDING.read_bytes())
+    ca = certificate(data["ca"].encode())
+    server_id = fingerprint(certificate(data["server"].encode()))
+    expect_chain(certificate(data["client"].encode()), ca, ExtendedKeyUsageOID.CLIENT_AUTH)
+    trust_both(ca.public_bytes(PEM))
+    state = remote("status")
+    if state["server"] != server_id:
+        reply = remote("install", ca=data["ca"], server=data["server"])
+        require(reply["server"] == server_id, "installation not confirmed")
+    remote("status", server_id)
+    update(IDENTITY, data["client"].encode())
+    remote("status", server_id)
+    reply = remote("finish", server_id, ca=fingerprint(ca))
+    require(reply["finished"] == fingerprint(ca), "trust change not confirmed")
+    update(TRUST, ca.public_bytes(PEM))
+    PENDING.unlink()
+    print("Both proxy identities rotated. Expiry UTC", active().not_valid_after.isoformat())
+
+
+if __name__ == "__main__":
+    os.umask(0o077)
+    with (BASE / "rotation.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        if sys.argv[1:] == ["client"]:
+            renew()
+        elif sys.argv[1:] == ["server"]:
+            serve()
+        else:
+            sys.exit(2)

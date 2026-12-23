@@ -1,0 +1,111 @@
+global
+    nbthread 2
+    maxconn 384
+    log stdout format raw local0 notice
+    stats socket /run/osmium-google-egress/status.sock level user mode 600
+    ssl-default-bind-options ssl-min-ver TLSv1.3 no-tls-tickets
+    ssl-default-server-options ssl-min-ver TLSv1.3 no-tls-tickets
+
+defaults
+    log global
+    mode tcp
+    timeout connect 4s
+    timeout client 60s
+    timeout server 60s
+    timeout client-fin 4s
+    timeout server-fin 4s
+    timeout queue 3s
+    retries 1
+
+resolvers encrypted_dns
+    nameserver primary tcp@8.8.8.8:853 ssl verify required ca-file /etc/pki/tls/certs/ca-bundle.crt verifyhost dns.google sni str(dns.google) source ${OSMIUM_GOOGLE_EGRESS_IP}
+    nameserver secondary tcp@8.8.4.4:853 ssl verify required ca-file /etc/pki/tls/certs/ca-bundle.crt verifyhost dns.google sni str(dns.google) source ${OSMIUM_GOOGLE_EGRESS_IP}
+    resolve_retries 3
+    timeout resolve 3s
+    timeout retry 1s
+    hold valid 45s
+    hold nx 5s
+    hold timeout 5s
+    hold refused 5s
+    hold other 5s
+    accepted_payload_size 4096
+
+frontend authenticated
+    bind ${OSMIUM_GOOGLE_EGRESS_IP}:${OSMIUM_GOOGLE_EGRESS_PORT} ssl crt /etc/osmium-google-egress/identity.pem ca-file /etc/osmium-google-egress/authority.pem verify required strict-sni alpn osmium-renew-v1
+    maxconn 144
+    tcp-request content reject unless { ssl_c_verify 0 } { ssl_c_used } { ssl_c_s_dn(cn) -m str ${OSMIUM_GOOGLE_CLIENT_NAME} }
+    use_backend certificate_renewal if { ssl_fc_alpn -m str osmium-renew-v1 }
+    default_backend inner_tls
+
+backend inner_tls
+    server forward /run/osmium-google-egress/inner.sock
+
+frontend destinations
+    bind /run/osmium-google-egress/inner.sock mode 600
+    tcp-request inspect-delay 4s
+    acl permitted req.ssl_sni -i oauth2.googleapis.com openidconnect.googleapis.com lh1.googleusercontent.com lh2.googleusercontent.com lh3.googleusercontent.com lh4.googleusercontent.com lh5.googleusercontent.com lh6.googleusercontent.com lh3.ggpht.com lh4.ggpht.com lh5.ggpht.com lh6.ggpht.com
+    tcp-request content accept if { req.ssl_hello_type 1 } permitted
+    tcp-request content reject
+    use_backend google_0 if { req.ssl_sni -i oauth2.googleapis.com }
+    use_backend google_1 if { req.ssl_sni -i openidconnect.googleapis.com }
+    use_backend google_2 if { req.ssl_sni -i lh1.googleusercontent.com }
+    use_backend google_3 if { req.ssl_sni -i lh2.googleusercontent.com }
+    use_backend google_4 if { req.ssl_sni -i lh3.googleusercontent.com }
+    use_backend google_5 if { req.ssl_sni -i lh4.googleusercontent.com }
+    use_backend google_6 if { req.ssl_sni -i lh5.googleusercontent.com }
+    use_backend google_7 if { req.ssl_sni -i lh6.googleusercontent.com }
+    use_backend google_8 if { req.ssl_sni -i lh3.ggpht.com }
+    use_backend google_9 if { req.ssl_sni -i lh4.ggpht.com }
+    use_backend google_10 if { req.ssl_sni -i lh5.ggpht.com }
+    use_backend google_11 if { req.ssl_sni -i lh6.ggpht.com }
+
+backend google_0
+    source ${OSMIUM_GOOGLE_EGRESS_IP}
+    server endpoint oauth2.googleapis.com:443 resolvers encrypted_dns resolve-prefer ipv4 init-addr none
+
+backend google_1
+    source ${OSMIUM_GOOGLE_EGRESS_IP}
+    server endpoint openidconnect.googleapis.com:443 resolvers encrypted_dns resolve-prefer ipv4 init-addr none
+
+backend google_2
+    source ${OSMIUM_GOOGLE_EGRESS_IP}
+    server endpoint lh1.googleusercontent.com:443 resolvers encrypted_dns resolve-prefer ipv4 init-addr none
+
+backend google_3
+    source ${OSMIUM_GOOGLE_EGRESS_IP}
+    server endpoint lh2.googleusercontent.com:443 resolvers encrypted_dns resolve-prefer ipv4 init-addr none
+
+backend google_4
+    source ${OSMIUM_GOOGLE_EGRESS_IP}
+    server endpoint lh3.googleusercontent.com:443 resolvers encrypted_dns resolve-prefer ipv4 init-addr none
+
+backend google_5
+    source ${OSMIUM_GOOGLE_EGRESS_IP}
+    server endpoint lh4.googleusercontent.com:443 resolvers encrypted_dns resolve-prefer ipv4 init-addr none
+
+backend google_6
+    source ${OSMIUM_GOOGLE_EGRESS_IP}
+    server endpoint lh5.googleusercontent.com:443 resolvers encrypted_dns resolve-prefer ipv4 init-addr none
+
+backend google_7
+    source ${OSMIUM_GOOGLE_EGRESS_IP}
+    server endpoint lh6.googleusercontent.com:443 resolvers encrypted_dns resolve-prefer ipv4 init-addr none
+
+backend google_8
+    source ${OSMIUM_GOOGLE_EGRESS_IP}
+    server endpoint lh3.ggpht.com:443 resolvers encrypted_dns resolve-prefer ipv4 init-addr none
+
+backend google_9
+    source ${OSMIUM_GOOGLE_EGRESS_IP}
+    server endpoint lh4.ggpht.com:443 resolvers encrypted_dns resolve-prefer ipv4 init-addr none
+
+backend google_10
+    source ${OSMIUM_GOOGLE_EGRESS_IP}
+    server endpoint lh5.ggpht.com:443 resolvers encrypted_dns resolve-prefer ipv4 init-addr none
+
+backend google_11
+    source ${OSMIUM_GOOGLE_EGRESS_IP}
+    server endpoint lh6.ggpht.com:443 resolvers encrypted_dns resolve-prefer ipv4 init-addr none
+
+backend certificate_renewal
+    server local_agent /run/osmium-google-renew.sock maxconn 2

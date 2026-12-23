@@ -1,0 +1,29 @@
+global
+    nbthread 2
+    maxconn 384
+    log stdout format raw local0 notice
+    stats socket /run/osmium-google-egress/status.sock level user mode 600
+    ssl-default-bind-options ssl-min-ver TLSv1.3 no-tls-tickets
+    ssl-default-server-options ssl-min-ver TLSv1.3 no-tls-tickets
+
+defaults
+    log global
+    mode tcp
+    timeout connect 4s
+    timeout client 60s
+    timeout server 60s
+    timeout client-fin 4s
+    timeout server-fin 4s
+    timeout queue 3s
+    retries 1
+
+frontend osmium_oauth
+    bind ${OSMIUM_GOOGLE_LOOPBACK}:443
+    tcp-request inspect-delay 4s
+    acl permitted req.ssl_sni -i oauth2.googleapis.com openidconnect.googleapis.com lh1.googleusercontent.com lh2.googleusercontent.com lh3.googleusercontent.com lh4.googleusercontent.com lh5.googleusercontent.com lh6.googleusercontent.com lh3.ggpht.com lh4.ggpht.com lh5.ggpht.com lh6.ggpht.com
+    tcp-request content accept if { req.ssl_hello_type 1 } permitted
+    tcp-request content reject
+    default_backend tunnel
+
+backend tunnel
+    server egress ${OSMIUM_GOOGLE_EGRESS_IP}:${OSMIUM_GOOGLE_EGRESS_PORT} ssl verify required ca-file /etc/osmium-google-egress/authority.pem crt /etc/osmium-google-egress/identity.pem sni str(${OSMIUM_GOOGLE_EGRESS_NAME}) verifyhost ${OSMIUM_GOOGLE_EGRESS_NAME}

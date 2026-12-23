@@ -1,0 +1,12 @@
+[Unit]
+Description=Check Osmium Google transport identities twice daily
+
+[Timer]
+OnBootSec=6min
+OnCalendar=*-*-* 00,12:15:00 UTC
+RandomizedDelaySec=10min
+Persistent=true
+Unit=osmium-google-renew.service
+
+[Install]
+WantedBy=timers.target

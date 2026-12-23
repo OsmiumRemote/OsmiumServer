@@ -1,0 +1,32 @@
+[Unit]
+Description=Renew Osmium Google transport identities
+Wants=network-online.target
+After=network-online.target osmium-google-egress.service
+
+[Service]
+Group=osmium-google-control
+Type=oneshot
+ExecStart=/usr/bin/python3 -IB /usr/local/libexec/osmium-google-renew client
+TimeoutStartSec=160s
+RestrictAddressFamilies=AF_UNIX AF_INET
+UMask=0077
+LimitCORE=0
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ReadWritePaths=/etc/osmium-google-egress
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+ProtectKernelLogs=yes
+ProtectClock=yes
+LockPersonality=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+CapabilityBoundingSet=CAP_DAC_OVERRIDE
+TasksMax=8
+MemoryMax=128M
+StandardOutput=journal
+StandardError=journal
