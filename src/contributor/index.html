@@ -25,7 +25,8 @@
         <label><span id="password-label">密码</span><input name="password" type="password" minlength="12" maxlength="128" autocomplete="current-password" required></label>
         <div id="verification" class="form-stack" hidden>
           <button id="send-code" type="button">发送邮箱验证码</button>
-          <label id="code-field">邮箱验证码<input name="code" type="text" inputmode="numeric" maxlength="6" pattern="[0-9]{6}" autocomplete="one-time-code" disabled></label>
+          <label id="code-field">邮箱验证码<input name="code" type="text" inputmode="numeric" maxlength="6" pattern="[0-9]{6}" autocomplete="one-time-code" aria-describedby="email-code-hint" disabled></label>
+          <small id="email-code-hint" class="muted">若未收到验证码邮件，请检查垃圾箱。</small>
         </div>
         <p id="auth-message" class="message" role="status"></p>
         <button id="submit" class="primary" type="submit" disabled>登录</button>

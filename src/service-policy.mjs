@@ -16,6 +16,7 @@ export function readAllowedWebOrigins(env) {
   const configured = env.ALLOWED_WEB_ORIGINS || "https://web.osmium.org.cn,https://web.osmium.fufu.skin";
   const origins = new Set(configured.split(",").map(value => value.trim()).filter(Boolean));
   origins.add(new URL(readPublicOrigin(env)).origin);
+  if (env.OSMIUM_LEGACY_API_ORIGIN) origins.add(env.OSMIUM_LEGACY_API_ORIGIN);
   return origins;
 }
 

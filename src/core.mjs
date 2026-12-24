@@ -219,7 +219,10 @@ function evaluateVersionCompatibility(cfg, clientVersionRaw, hostVersionRaw) {
   }
   const cStr = clientVer.normalized;
   const hStr = hostVer.normalized;
-  if (compareSemver(clientVer, REMOTE_PROTOCOL_VERSION) < 0 || compareSemver(hostVer, REMOTE_PROTOCOL_VERSION) < 0) {
+  const incompatible = cfg.legacySignal
+    ? (compareSemver(clientVer, LEGACY_PROTOCOL_SPLIT) < 0) !== (compareSemver(hostVer, LEGACY_PROTOCOL_SPLIT) < 0)
+    : compareSemver(clientVer, REMOTE_PROTOCOL_VERSION) < 0 || compareSemver(hostVer, REMOTE_PROTOCOL_VERSION) < 0;
+  if (incompatible) {
     return { compatible: false, code: "VERSION_INCOMPATIBLE", clientVersion: cStr, hostVersion: hStr,
       reason: VERSION_COMPATIBILITY_MESSAGE };
   }
@@ -503,9 +506,20 @@ var MIN_SUPPORTED_CLIENT_SEMVER = parseSemver(MIN_SUPPORTED_CLIENT_VERSION);
 var REMOTE_PROTOCOL_VERSION = MIN_SUPPORTED_CLIENT_SEMVER;
 var BLOCKED_CLIENT_VERSION_RANGE = `<${MIN_SUPPORTED_CLIENT_VERSION}`;
 var SUPPORTED_CLIENT_VERSION_RANGE = `>=${MIN_SUPPORTED_CLIENT_VERSION}`;
-function isSupportedClientVersion(raw, limits) {
+const LEGACY_MINIMUM = parseSemver("1.3.0.0");
+const LEGACY_PROTOCOL_SPLIT = parseSemver("1.3.1.0");
+const AGREEMENT_CLIENT_VERSION = parseSemver("1.4.0.0");
+
+function isLegacyClientVersion(raw) {
+  const version = parseSemver(raw);
+  return version !== null && compareSemver(version, AGREEMENT_CLIENT_VERSION) < 0;
+}
+
+function isSupportedClientVersion(raw, limits, legacy = false) {
   const v = parseSemver(raw);
   if (!v) return false;
+  if (legacy && compareSemver(v, MIN_SUPPORTED_CLIENT_SEMVER) < 0)
+    return compareSemver(v, LEGACY_MINIMUM) >= 0 && !matchesAnyExpr(v, limits?.blocked);
   const configured = limits ? parseSemver(limits.minimum) : MIN_SUPPORTED_CLIENT_SEMVER;
   return compareSemver(v, MIN_SUPPORTED_CLIENT_SEMVER) >= 0 && compareSemver(v, configured) >= 0 &&
     !matchesAnyExpr(v, limits?.blocked);
@@ -1628,10 +1642,13 @@ var OsmiumSignalingHub = class extends DurableObject {
     const hostVersion = host?.clientVersion;
     const policy = limits ? { ...this.versionConfig, globalMinVersion: parseSemver(limits.minimum),
       blockedVersions: limits.blocked, rules: this.releaseVersionRules } : this.versionConfig;
-    if (!isSupportedClientVersion(clientVersion, limits) || !isSupportedClientVersion(hostVersion, limits)) {
+    const legacy = client?.legacySignal === true;
+    if (legacy !== (host?.legacySignal === true) || !isSupportedClientVersion(clientVersion, limits, legacy) ||
+        !isSupportedClientVersion(hostVersion, limits, legacy)) {
       return { compatible: false, code: "VERSION_UNSUPPORTED", reason: "VERSION_UNSUPPORTED" };
     }
-    return evaluateVersionCompatibility(policy, clientVersion, hostVersion);
+    return evaluateVersionCompatibility(legacy ? { ...policy, legacySignal: true, globalMinVersion: LEGACY_MINIMUM,
+      blockedVersions: limits?.blocked ?? [], rules: this.releaseVersionRules } : policy, clientVersion, hostVersion);
   }
   _initDoSqliteSchema() {
 
@@ -1643,7 +1660,7 @@ var OsmiumSignalingHub = class extends DurableObject {
       try {
         const meta = ws.deserializeAttachment();
         if (meta && meta.deviceId) {
-          if (!isSupportedClientVersion(typeof meta.clientVersion === "string" ? meta.clientVersion : "", this.env.RELEASE_UPDATES?.limits)) {
+          if (!isSupportedClientVersion(typeof meta.clientVersion === "string" ? meta.clientVersion : "", this.env.RELEASE_UPDATES?.limits, meta.legacySignal === true)) {
             try {
               this._sendError(ws, ERR.VERSION_UNSUPPORTED);
               ws.close(4023, "Client version unsupported");
@@ -4328,10 +4345,12 @@ var OsmiumSignalingHub = class extends DurableObject {
     }
     return errJson(404, ERR.NOT_FOUND);
   }
-  openSignal(request) {
-    if (!isSupportedClientVersion(request.headers.get("X-Client-Version"), this.env.RELEASE_UPDATES?.limits))
-      return errJson(426, ERR.VERSION_UNSUPPORTED);
+  openSignal(request, upgraded = false) {
     const url = new URL(request.url);
+    const legacySignal = upgraded && url.origin === this.env.OSMIUM_LEGACY_API_ORIGIN;
+    const version = request.headers.get("X-Client-Version");
+    if ((!legacySignal || version) && !isSupportedClientVersion(version, this.env.RELEASE_UPDATES?.limits, legacySignal))
+      return errJson(426, ERR.VERSION_UNSUPPORTED);
     const now = Date.now();
     this._pruneTimedOutDevices(now);
     const wsOriginHeader = (request.headers.get("Origin") || "").trim();
@@ -4360,6 +4379,7 @@ var OsmiumSignalingHub = class extends DurableObject {
       accountLocked: false,
       observedIp: wsClientIp,
       wsOrigin: url.origin,
+      legacySignal,
       wsClientOrigin: wsOriginHeader,
       tokenScope: null,
       connectedAt: now,
@@ -4427,7 +4447,7 @@ var OsmiumSignalingHub = class extends DurableObject {
       if (!currentEntry || currentEntry.ws !== ws) {
         return;
       }
-      if (!isSupportedClientVersion(typeof currentEntry.info?.clientVersion === "string" ? currentEntry.info.clientVersion : "", this.env.RELEASE_UPDATES?.limits)) {
+      if (!isSupportedClientVersion(typeof currentEntry.info?.clientVersion === "string" ? currentEntry.info.clientVersion : "", this.env.RELEASE_UPDATES?.limits, currentEntry.info.legacySignal === true)) {
         this._sendError(ws, ERR.VERSION_UNSUPPORTED, typeof msg.sessionId === "string" ? msg.sessionId : null);
         this._handleSocketClosed(ws);
         try {
@@ -4527,7 +4547,7 @@ var OsmiumSignalingHub = class extends DurableObject {
             return;
           }
           const clientVerStr = typeof msg.clientVersion === "string" ? msg.clientVersion.trim() : "";
-          if (!isSupportedClientVersion(clientVerStr, this.env.RELEASE_UPDATES?.limits)) {
+          if (!isSupportedClientVersion(clientVerStr, this.env.RELEASE_UPDATES?.limits, meta.legacySignal === true)) {
             this._sendError(ws, ERR.VERSION_UNSUPPORTED);
             try {
               ws.close(4023, "Client version unsupported");
@@ -4792,6 +4812,7 @@ var OsmiumSignalingHub = class extends DurableObject {
             capabilities: sanitizeCapabilities(msg.capabilities),
             observedIp: meta.observedIp || "unknown",
             wsOrigin: meta.wsOrigin || readPublicOrigin(this.env),
+            legacySignal: meta.legacySignal === true,
             wsClientOrigin: meta.wsClientOrigin || "",
             tokenScope: authUser?.tokenScope || (isWebToken ? "web" : null),
             secretHmac: effectiveSecretHmac,
@@ -5797,6 +5818,7 @@ var OsmiumSignalingHub = class extends DurableObject {
           const controller = community.routingEndpoint(clientPeer, active.webController === true);
           const host = community.routingEndpoint(hostPeer);
           community.request({ sid, channel, clientIp: controller.ip, hostIp: host.ip,
+            legacyMedia: clientPeer?.info.legacySignal === true && hostPeer?.info.legacySignal === true,
             clientPathKey: controller.pathKey, hostPathKey: host.pathKey,
             user: active.clientUserId, hostUser: active.hostUserId, webController: active.webController === true,
             measureQuality: active.clientTransportCaps?.includes("community-relay-quality-v1"),
@@ -5814,7 +5836,7 @@ var OsmiumSignalingHub = class extends DurableObject {
               !this._limitSignaling("ws_relay_status", deviceId, now).ok) break;
           const { ip, pathKey } = community.routingEndpoint(peer, isWebWsSession);
           if (msg.type === "relay_path_request") {
-            const probe = community.startPathProbe(deviceId, ip, isWebWsSession, pathKey, peer.info.observedIp);
+            const probe = community.startPathProbe(deviceId, ip, isWebWsSession, pathKey, peer.info.observedIp, peer.info.legacySignal === true);
             if (probe) sendJson(ws, probe);
           } else {
             community.reportPathProbe(deviceId, msg.probeId, msg.results, ip, peer.info.userId || deviceId, pathKey);
@@ -7087,7 +7109,7 @@ var worker_default = {
         return errJson(405, ERR.INVALID_INPUT, { Allow: "GET" });
       }
       const reqClientVer = (request.headers.get("X-Client-Version") || "").trim();
-      if (!isSupportedClientVersion(reqClientVer, env.RELEASE_UPDATES?.limits)) {
+      if (!isSupportedClientVersion(reqClientVer, env.RELEASE_UPDATES?.limits, url.origin === env.OSMIUM_LEGACY_API_ORIGIN)) {
         return errJson(426, ERR.VERSION_UNSUPPORTED);
       }
       if (!env.MESSAGE_CENTER) return errJson(503, ERR.INTERNAL_ERROR);
@@ -7207,6 +7229,7 @@ const { helpers, methods } = createCoreSecurity({
   getUtcDateKey,
   isPlainObject,
   isSupportedClientVersion,
+  isLegacyClientVersion,
   isWebOsVersion,
   isWebClientOrigin,
   normalizeId,

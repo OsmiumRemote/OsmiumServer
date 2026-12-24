@@ -49,6 +49,10 @@
         <section id="overview" class="panels" aria-label="网络概览">
           <dl id="totals" class="metrics" aria-label="实时与今日全局统计"></dl>
           <div class="panel">
+            <div class="section-heading"><h2>今日中转会话</h2><span class="muted" id="session-window"></span></div>
+            <dl id="session-totals" class="metrics" aria-label="中转会话接入结果"></dl>
+          </div>
+          <div class="panel">
             <div class="section-heading"><h2>全球节点</h2><a class="button" href="/workspace/map">查看节点地图</a></div>
             <div id="public-nodes" class="scroll"><p class="empty">加载中…</p></div>
           </div>
@@ -62,6 +66,7 @@
               <button class="primary" id="open-create" type="button">创建节点</button>
             </div>
           <p id="node-action-status" class="message" role="status" hidden></p>
+          <p class="muted"><span id="node-window"></span>。通道按音频、视频及每次重试分别计数。</p>
           <div id="own-nodes" class="node-list"></div>
         </section>
         <!-- /page -->
@@ -108,8 +113,13 @@
         <!-- /page -->
         <!-- page:connections -->
         <section id="connections" class="breakdown" aria-label="连接统计">
-          <div class="panel"><h2>今日各地区连接</h2><div id="regions" class="scroll"></div></div>
-          <div class="panel"><h2>今日各运营商连接</h2><div id="networks" class="scroll"></div></div>
+          <div class="panel attempt-summary">
+            <div class="section-heading"><h2>今日通道明细</h2><span class="muted" id="attempt-window"></span></div>
+            <p class="muted">音频和视频分别计数，重试和切换节点会单独记录。下方按地区和运营商汇总的异常次数包含接通前失败和接通后中断。按会话去重的结果见网络概览。</p>
+            <dl id="attempt-totals" class="metrics" aria-label="通道事件次数"></dl>
+          </div>
+          <div class="panel"><h2>按主控端地区统计</h2><div id="regions" class="scroll"></div></div>
+          <div class="panel"><h2>按主控端运营商统计</h2><div id="networks" class="scroll"></div></div>
         </section>
         <!-- /page -->
         <!-- page:activity -->
@@ -138,9 +148,10 @@
         <label>最高下行带宽（Mbit/s）<input name="downloadLimitMbps" type="number" min="1" max="100000" step="1" required></label>
       </div>
       <div class="code-row">
-        <label>邮箱验证码<input name="code" type="text" inputmode="numeric" maxlength="6" pattern="[0-9]{6}" autocomplete="one-time-code" required></label>
+        <label>邮箱验证码<input name="code" type="text" inputmode="numeric" maxlength="6" pattern="[0-9]{6}" autocomplete="one-time-code" aria-describedby="email-code-hint" required></label>
         <button id="send-node-code" type="button">发送验证码</button>
       </div>
+      <small id="email-code-hint" class="muted">若未收到验证码邮件，请检查垃圾箱。</small>
       <div id="create-captcha"></div>
       <button class="primary" type="submit">创建节点</button>
       <p class="message" role="status"></p>
