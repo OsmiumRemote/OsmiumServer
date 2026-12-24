@@ -101,7 +101,7 @@ const refreshNodeMap = (() => {
   }
 
   function placeName(location) {
-    return [...new Set([location?.region, location?.city].filter(Boolean))].join(" · ");
+    return [...new Set([location?.region, location?.city].filter(Boolean))].join(" - ") || location?.countryName || "";
   }
 
   function describe(node) {

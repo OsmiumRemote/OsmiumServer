@@ -9,7 +9,7 @@ const allowed = new Set([
   "release/objects.mjs", "release/remote-objects.mjs", "release/processor-protocol.mjs",
   "release/windows-updates.mjs", "release/windows-format.mjs"
 ]);
-const external = new Set(["ws", "markdown-it", "maxmind", "node:crypto", "node:http", "node:https", "node:zlib",
+const external = new Set(["ws", "markdown-it", "node:crypto", "node:http", "node:https", "node:zlib",
   "node:stream/promises", "node:net", "node:dns/promises", "node:url", "node:fs", "node:path", "node:util"]);
 
 function relative(path, base) {

@@ -605,6 +605,7 @@ export function createRelaySecurity(dependencies) {
             state.node = confirmed;
             clearTimeout(deadline);
             state.verified = true;
+            this.geoIndex.warm(confirmed.ip);
             state.last = verifiedAt;
             state.heartbeatAckAt = verifiedAt;
             state.nextControlPingAt = verifiedAt + CONTROL_PING_INTERVAL;

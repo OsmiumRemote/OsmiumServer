@@ -30,8 +30,6 @@ services:
       CONTRIBUTOR_TLS_CERT: /app/certs/fullchain.pem
       CONTRIBUTOR_TLS_KEY: /app/certs/privkey.pem
       RELAY_CONTROL_ORIGIN_FILE: /app/data/control-origin.json
-      RELAY_GEO_CITY_DB: /app/data/geo/dbip-city-lite.mmdb
-      RELAY_GEO_ASN_DB: /app/data/geo/dbip-asn-lite.mmdb
     ports:
       - "${SERVER_PORT:-443}:443"   # 主服务端 HTTPS(宿主机端口取自 .env;容器内固定 443)
       - "${SERVER_PORT:-443}:443/udp"

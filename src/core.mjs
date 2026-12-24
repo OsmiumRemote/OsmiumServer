@@ -11,6 +11,7 @@ import { StorageReadUnavailable } from "./account-storage.mjs";
 import { deviceAnnotationsBodyLimit, deviceAnnotationsPath, parseDeviceNote, validDeviceTagColor } from "./device-annotations.mjs";
 import { accountMessagePath, messageCenterPath, messageReadBodyLimit, messageReadPath, parseMessageId } from "./message-center.mjs";
 import { isIP } from "node:net";
+import { locationName } from "./relay-geo.mjs";
 var __defProp = Object.defineProperty;
 var __name = (target, value) => __defProp(target, "name", { value, configurable: true });
 
@@ -528,34 +529,12 @@ function isSupportedClientVersion(raw, limits, legacy = false) {
 
 var QR_ANDROID_PACKAGE = "com.osmium.osmium_mobile";
 var QR_APP_SCHEME = "osmium";
-var QR_COUNTRY_NAMES = Object.freeze({
-  CN: "\u4E2D\u56FD",
-  HK: "\u4E2D\u56FD\u9999\u6E2F",
-  MO: "\u4E2D\u56FD\u6FB3\u95E8",
-  TW: "\u4E2D\u56FD\u53F0\u6E7E",
-  US: "\u7F8E\u56FD",
-  JP: "\u65E5\u672C",
-  KR: "\u97E9\u56FD",
-  SG: "\u65B0\u52A0\u5761",
-  GB: "\u82F1\u56FD",
-  DE: "\u5FB7\u56FD",
-  FR: "\u6CD5\u56FD",
-  CA: "\u52A0\u62FF\u5927",
-  AU: "\u6FB3\u5927\u5229\u4E9A",
-  RU: "\u4FC4\u7F57\u65AF",
-  NL: "\u8377\u5170"
-});
 function extractClientGeo(request) {
   const cf = request.cf || {};
   const country = (request.headers.get("X-Osmium-Geo-Country") || cf.country || "").trim().toUpperCase().slice(0, 16);
   const region = (request.headers.get("X-Osmium-Geo-Region") || cf.region || "").trim().slice(0, 64);
   const city = (request.headers.get("X-Osmium-Geo-City") || cf.city || "").trim().slice(0, 64);
-  const countryLabel = QR_COUNTRY_NAMES[country] || country;
-  const parts = [];
-  if (countryLabel && countryLabel !== "XX" && countryLabel !== "T1") parts.push(countryLabel);
-  if (region && region.toLowerCase() !== countryLabel.toLowerCase()) parts.push(region);
-  if (city && city.toLowerCase() !== region.toLowerCase()) parts.push(city);
-  return parts.join(" / ");
+  return locationName({ country, region, city }, true);
 }
 __name(extractClientGeo, "extractClientGeo");
 __name2(extractClientGeo, "extractClientGeo");
@@ -4205,8 +4184,8 @@ var OsmiumSignalingHub = class extends DurableObject {
     const mainlandHints = session.fastP2pRecovery && session.clientUserId && this.policy.relay && this.policy.direct &&
       !session.relayOnly && !session.fileWorkspace && !session.webController && !session.webrtcRequested &&
       session.encryptedKeyExchange && negotiatedCaps.includes("community-relay-v2")
-      ? community?.mainlandHints?.(client, hostEntry) ?? null : null;
-    const mainlandP2p = mainlandHints !== null;
+      ? community?.mainlandHints?.(client, hostEntry) : null;
+    const mainlandP2p = mainlandHints === undefined ? undefined : mainlandHints !== null;
     const { clientDelayMs, hostDelayMs } = this._computePunchDelays(client, hostEntry);
     const chatSupported = Boolean(
       !session.extendedDisplay &&
@@ -4510,7 +4489,7 @@ var OsmiumSignalingHub = class extends DurableObject {
     const tracker = new D1UsageTracker();
     try {
       if (deviceId && !isWebWsSession && msg.routeIpv4 !== undefined && ROUTING_IPV4_MESSAGES.has(msg.type)) {
-        this.env.COMMUNITY_RELAY?.setRoutingIpv4(ws, msg.routeIpv4, meta.observedIp);
+        this.env.COMMUNITY_RELAY?.setRoutingIpv4(ws, msg.routeIpv4);
       }
       switch (msg.type) {
         case "ping": {
@@ -4851,7 +4830,7 @@ var OsmiumSignalingHub = class extends DurableObject {
             ws,
             info
           });
-          if (!isWebToken) this.env.COMMUNITY_RELAY?.setRoutingIpv4(ws, msg.routeIpv4, info.observedIp);
+          if (!isWebToken) this.env.COMMUNITY_RELAY?.setRoutingIpv4(ws, msg.routeIpv4);
           if ((existing || existingOffline) && !allowsRemoteInput(info)) {
             this._restrictPendingInput(newDeviceId, !info.allowRemote);
           }
@@ -5249,10 +5228,9 @@ var OsmiumSignalingHub = class extends DurableObject {
               hostDeviceId: targetId, code: "FILE_TRANSFER_NOT_ALLOWED" });
             return;
           }
-          if (!fileWorkspace && !webController && this.policy.relay && authUser.id) {
-            const geoIndex = this.env.COMMUNITY_RELAY?.geoIndex;
-            geoIndex?.warm(controller.info.observedIp, true);
-            geoIndex?.warm(target.info.observedIp, true);
+          if (!fileWorkspace && this.policy.relay && authUser.id) {
+            this.env.COMMUNITY_RELAY?.warmRoutingEndpoint(controller);
+            this.env.COMMUNITY_RELAY?.warmRoutingEndpoint(target);
           }
           this._savePendingSession({
             sessionId: msg.sessionId,
@@ -5569,7 +5547,7 @@ var OsmiumSignalingHub = class extends DurableObject {
                 transportCaps: negotiatedCaps,
                 kcpEnabled: negotiatedCaps.includes("kcp-v1"),
                 samePublicNetwork,
-                mainlandP2p: active.mainlandP2p === true,
+                mainlandP2p: active.mainlandP2p,
                 mainlandHint: active.mainlandHints?.[isClientSender ? "client" : "host"],
                 chatSupported: this.policy.direct && active.chatSupported === true,
                 punchDelayMs: 0

@@ -4858,6 +4858,7 @@ ${isAndroidHint ? `<script nonce="${nonce}">
       webQrChallenge,
       deviceSecretHmac = ""
     }, now = Date.now()) {
+      this.env.COMMUNITY_RELAY?.geoIndex?.warm(clientIp);
       const qrId = (legacyClient ? legacyFlowPrefix : currentFlowPrefix) + toBase64Url(randomBytes(24));
       const { secret: pollSecret, hash: pcSecretHash } = await createPollCredential(keys.authPepperKey, webQrChallenge);
       const nonce = toBase64Url(randomBytes(12));

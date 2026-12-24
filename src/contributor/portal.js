@@ -233,7 +233,6 @@ async function update() {
       if (page === "connections") drawConnections(stats);
       if (page === "nodes") drawNodes(stats.nodes, stats.totals.sessions);
       if (page === "map") {
-        get("db-ip-credit").hidden = stats.geoAttribution !== "db-ip";
         refreshNodeMap(stats.nodes, stats.mapGroups);
       }
     }
