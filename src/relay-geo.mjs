@@ -1,11 +1,22 @@
 import https from "node:https";
 
-const provinces = new Map(Object.entries({
-  北京: "BJ", 天津: "TJ", 河北: "HE", 山西: "SX", 内蒙古: "NM", 辽宁: "LN", 吉林: "JL", 黑龙江: "HL",
-  上海: "SH", 江苏: "JS", 浙江: "ZJ", 安徽: "AH", 福建: "FJ", 江西: "JX", 山东: "SD", 河南: "HA",
-  湖北: "HB", 湖南: "HN", 广东: "GD", 广西: "GX", 海南: "HI", 重庆: "CQ", 四川: "SC", 贵州: "GZ",
-  云南: "YN", 西藏: "XZ", 陕西: "SN", 甘肃: "GS", 青海: "QH", 宁夏: "NX", 新疆: "XJ"
-}));
+const provinces = new Map();
+for (const [name, code, prefix, ...aliases] of [
+  ["北京", "BJ", "11", "Beijing"], ["天津", "TJ", "12", "Tianjin"], ["河北", "HE", "13", "Hebei"],
+  ["山西", "SX", "14", "Shanxi"], ["内蒙古", "NM", "15", "Inner Mongolia", "Nei Mongol"],
+  ["辽宁", "LN", "21", "Liaoning"], ["吉林", "JL", "22", "Jilin"], ["黑龙江", "HL", "23", "Heilongjiang"],
+  ["上海", "SH", "31", "Shanghai"], ["江苏", "JS", "32", "Jiangsu"], ["浙江", "ZJ", "33", "Zhejiang"],
+  ["安徽", "AH", "34", "Anhui"], ["福建", "FJ", "35", "Fujian"], ["江西", "JX", "36", "Jiangxi"],
+  ["山东", "SD", "37", "Shandong"], ["河南", "HA", "41", "Henan"], ["湖北", "HB", "42", "Hubei"],
+  ["湖南", "HN", "43", "Hunan"], ["广东", "GD", "44", "Guangdong"], ["广西", "GX", "45", "Guangxi"],
+  ["海南", "HI", "46", "Hainan"], ["重庆", "CQ", "50", "Chongqing"], ["四川", "SC", "51", "Sichuan"],
+  ["贵州", "GZ", "52", "Guizhou"], ["云南", "YN", "53", "Yunnan"], ["西藏", "XZ", "54", "Tibet", "Xizang"],
+  ["陕西", "SN", "61", "Shaanxi"], ["甘肃", "GS", "62", "Gansu"], ["青海", "QH", "63", "Qinghai"],
+  ["宁夏", "NX", "64", "Ningxia"], ["新疆", "XJ", "65", "Xinjiang"]
+]) {
+  const province = { name, code, prefix };
+  for (const key of [name, code, prefix, ...aliases]) provinces.set(key.toLowerCase(), province);
+}
 const nonMainland = new Map([["香港", "HK"], ["澳门", "MO"], ["澳門", "MO"], ["台湾", "TW"], ["臺灣", "TW"]]);
 const municipalities = new Set(["北京", "上海", "天津", "重庆"]);
 const providers = [
@@ -21,16 +32,24 @@ function place(value) {
   return /^(?:未知|内网|局域网|其他|unknown|none|null|中国|CN|-)$/i.test(trimmed) ? "" : trimmed;
 }
 
+function provinceOf(region, code) {
+  return provinces.get(region.toLowerCase().replace(/ province$/, "")) ??
+    provinces.get(String(code ?? "").toLowerCase().replace(/^cn-/, ""));
+}
+
+export function mainlandRegionCode(region, code) {
+  return provinceOf(place(region).replace(/(?:省|市|(?:壮族|回族|维吾尔)?自治区)$/, ""), code)?.code ?? "";
+}
+
 function normalize(row) {
   let region = place(row.region).replace(/(?:省|市|特别行政区|(?:壮族|回族|维吾尔)?自治区)$/, "");
   let city = place(row.city).replace(/市$/, "");
   const special = nonMainland.get(region) ?? nonMainland.get(city);
-  const country = special || row.country || (provinces.has(region) ? "CN" : "");
+  const province = provinceOf(region, row.regionCode);
+  const country = special || row.country || (province ? "CN" : "");
   if (!/^[A-Z]{2}$/.test(country) || ["ZZ", "XX"].includes(country)) return null;
   if (country === "CN") {
-    if (!provinces.has(region)) {
-      region = [...provinces].find(([, code]) => code === row.regionCode)?.[0] || "";
-    }
+    region = province?.name ?? "";
     if (municipalities.has(region)) city = region;
     if (!region) city = "";
   }
@@ -52,6 +71,12 @@ function parseLocation(provider, ip, body) {
     lon: Number.parseFloat(data.lng ?? data.longitude)
   });
   if (!row) return null;
+  if (provider.name === "pconline" && row.country === "CN" && row.city) {
+    const prefix = provinces.get(row.region)?.prefix;
+    const cityCode = String(data.cityCode ?? "");
+    row.codedCity = Boolean(prefix && String(data.proCode) === prefix + "0000" &&
+      /^\d{6}$/.test(cityCode) && cityCode.startsWith(prefix) && cityCode !== String(data.proCode));
+  }
   if (!Number.isFinite(row.lat) || !Number.isFinite(row.lon) || Math.abs(row.lat) > 90 ||
       Math.abs(row.lon) > 180 || row.country === "CN" && (row.lat < 17 || row.lat > 54 || row.lon < 73 || row.lon > 136)) {
     row.lat = row.lon = undefined;
@@ -80,13 +105,19 @@ function combine(local, replies) {
   if (!country) return local;
   const sameCountry = country === base?.country;
   const national = rows.filter(row => row.country === country);
-  const region = winner(national, "region", sameCountry ? base.region : "");
+  const consensus = winner(national, "region", "");
+  const region = consensus || (sameCountry ? base.region : "");
   const sameRegion = sameCountry && region === base.region;
   const regional = national.filter(row => row.region === region);
-  const city = winner(regional, "city", sameRegion ? base.city : "");
-  if (sameRegion && city === base.city) return local;
+  const agreedCity = winner(regional, "city", "");
+  const codedCity = consensus && regional.find(row => row.codedCity)?.city;
+  const city = agreedCity || codedCity || (sameRegion ? base.city : "");
+  const confirmed = consensus && replies.filter(row => row.country === country && row.region === consensus).length >= 2;
+  const evidence = country === "CN" ? { regionCode: provinces.get(region)?.code,
+    provinceVerified: Boolean(confirmed), citySource: agreedCity ? "consensus" : codedCity ? "district-code" : city ? "local" : "unknown" } : {};
+  if (sameRegion && city === base.city) return { ...local, ...evidence };
   const point = regional.find(row => row.city === city && Number.isFinite(row.lat) && Number.isFinite(row.lon));
-  return { country, region: region || country, regionCode: country === "CN" ? provinces.get(region) : undefined,
+  return { country, region: region || country, ...evidence,
     city, isp: local.isp, asn: local.asn, lat: point?.lat, lon: point?.lon };
 }
 
@@ -142,6 +173,7 @@ export class RelayGeoIndex {
   configure(weights) {
     this.sources = providers.map(source => ({ ...source, weight: weights[source.name] ?? source.weight }))
       .filter(source => source.weight > 0);
+    this.activeQueue ??= new Set();
     this.epoch = (this.epoch ?? 0) + 1;
     this.cache.clear();
   }
@@ -156,32 +188,48 @@ export class RelayGeoIndex {
     return entry.value;
   }
 
-  warm(ip) {
-    if (this.stopped || !this.isPublic(ip) || this.get(ip) || this.pending.has(ip) ||
-        this.queue.has(ip) || this.queue.size >= 256) return;
-    this.queue.add(ip);
+  warm(ip, active = false) {
+    if (this.stopped || !this.isPublic(ip) || this.pending.has(ip) || this.activeQueue.has(ip)) return;
+    const cached = this.get(ip);
+    if (cached && (!active || cached.country !== "CN" || cached.provinceVerified ||
+        this.clock() < this.cache.get(ip).retryAt)) return;
+    if (active) {
+      if (this.activeQueue.size >= 64) return;
+      this.queue.delete(ip);
+      this.activeQueue.add(ip);
+      clearTimeout(this.timer);
+      this.timer = undefined;
+    } else {
+      if (this.queue.has(ip) || this.queue.size >= 256) return;
+      this.queue.add(ip);
+    }
     this.drain();
   }
 
   drain() {
-    if (this.stopped || this.timer || !this.queue.size) return;
+    if (this.stopped || this.timer) return;
     const now = this.clock();
     while (this.lastStart.length && this.lastStart[0] <= now - 60_000) this.lastStart.shift();
-    while (this.queue.size && this.pending.size < 6 && this.lastStart.length < 54) {
-      const ip = this.queue.values().next().value;
-      this.queue.delete(ip);
+    while (this.activeQueue.size || this.queue.size) {
+      const active = this.activeQueue.size > 0;
+      const queue = active ? this.activeQueue : this.queue;
+      if (this.pending.size >= (active ? 6 : 4)) return;
+      const limit = active ? 54 : 42;
+      if (this.lastStart.length >= limit) {
+        this.timer = setTimeout(() => {
+          this.timer = undefined;
+          this.drain();
+        }, Math.max(1, this.lastStart[this.lastStart.length - limit] + 60_000 - now)).unref();
+        return;
+      }
+      const ip = queue.values().next().value;
+      queue.delete(ip);
       this.pending.add(ip);
       this.lastStart.push(now);
       void this.resolveLocation(ip).catch(() => {}).finally(() => {
         this.pending.delete(ip);
         this.drain();
       });
-    }
-    if (this.queue.size && this.lastStart.length >= 54) {
-      this.timer = setTimeout(() => {
-        this.timer = undefined;
-        this.drain();
-      }, Math.max(1, this.lastStart[0] + 60_000 - now)).unref();
     }
   }
 
@@ -197,30 +245,37 @@ export class RelayGeoIndex {
       this.nextSlowProvider = start + 1100;
       return true;
     });
-    const responses = await Promise.all(sources.map(async source => {
+    const responses = [];
+    const publish = final => {
+      if (this.stopped || this.epoch !== epoch) return;
+      const replies = responses.filter(Boolean);
+      const value = combine(local, replies);
+      if (!final && !value.provinceVerified) return;
+      const stable = replies.length >= 2 && (value.country !== "CN" || value.provinceVerified);
+      const expires = this.clock() + (stable ? 12 * 3600_000 : value.country === "CN" ? 60_000 : 5 * 60_000);
+      this.cache.set(ip, { value, expires, retryAt: start + 15_000 });
+      if (this.cache.size > 8192) this.cache.delete(this.cache.keys().next().value);
+    };
+    await Promise.all(sources.map(async (source, index) => {
       try {
         const row = parseLocation(source, ip, await (this.request ?? requestLocation)(source, ip, signal));
         if (!row) throw new Error("invalid geo result");
         this.failures.delete(source.name);
-        return row;
+        responses[index] = row;
       } catch (error) {
         const failures = (this.failures.get(source.name) ?? 0) + 1;
         this.failures.set(source.name, failures);
         if (error?.status === 429 || failures >= 3) this.blockedUntil.set(source.name, this.clock() + 60_000);
-        return null;
       }
+      if (responses[index]) publish(false);
     }));
-    if (this.stopped || this.epoch !== epoch) return;
-    const replies = responses.filter(Boolean);
-    const value = combine(local, replies);
-    const expires = this.clock() + (replies.length >= 2 ? 12 * 3600_000 : 5 * 60_000);
-    this.cache.set(ip, { value, expires });
-    if (this.cache.size > 8192) this.cache.delete(this.cache.keys().next().value);
+    publish(true);
   }
 
   close() {
     this.stopped = true;
     clearTimeout(this.timer);
+    this.activeQueue.clear();
     this.queue.clear();
     this.cache.clear();
     this.controller.abort();

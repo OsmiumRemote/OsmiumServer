@@ -5249,6 +5249,11 @@ var OsmiumSignalingHub = class extends DurableObject {
               hostDeviceId: targetId, code: "FILE_TRANSFER_NOT_ALLOWED" });
             return;
           }
+          if (!fileWorkspace && !webController && this.policy.relay && authUser.id) {
+            const geoIndex = this.env.COMMUNITY_RELAY?.geoIndex;
+            geoIndex?.warm(controller.info.observedIp, true);
+            geoIndex?.warm(target.info.observedIp, true);
+          }
           this._savePendingSession({
             sessionId: msg.sessionId,
             fileWorkspace,
