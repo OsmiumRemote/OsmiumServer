@@ -419,7 +419,7 @@ async function bootstrap() {
     server.maxHeadersCount = 64;
     config.register(server, "MAIN");
     config.register(contributor, "CONTRIBUTOR");
-    config.register(admin.server, "ADMIN");
+    if (admin.server) config.register(admin.server, "ADMIN", admin.trust);
 
     const legacySockets = legacyUrl && new WebSocketServer({
         noServer: true, maxPayload: 256 * 1024, perMessageDeflate: false, clientTracking: false
@@ -475,7 +475,7 @@ async function bootstrap() {
     contributor.listen(contributorPort, process.env.CONTRIBUTOR_HOST || "127.0.0.1", () => {
         console.log("[OsmiumServer] Contributor portal listening on port", contributorPort);
     });
-    admin.server.listen(admin.port, admin.host);
+    admin.server?.listen(admin.port, admin.host);
     reviewServer?.listen(reviewPort, "127.0.0.1", () => console.log(`[OsmiumServer] Layout review listening on port ${reviewPort}`));
     releaseServer?.listen(releasePort, "127.0.0.1", () => console.log(`[OsmiumServer] Release platform listening on port ${releasePort}`));
     console.info("[HotUpdate] Ready", runtime.status().current.slice(0, 12));
@@ -490,7 +490,7 @@ async function bootstrap() {
         events.close();
         const relayShutdown = communityRelay.shutdown();
         contributor.close();
-        admin.server.close();
+        admin.server?.close();
         reviewServer?.close();
         releaseServer?.close();
         await env.IMAGE_REVIEWS.close();

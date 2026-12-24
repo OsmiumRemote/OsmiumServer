@@ -1,12 +1,11 @@
 export function mount({ root, state, request, exit }) {
   const item = id => root.querySelector(`#${id}`);
   const status = item("admin-status");
-  const token = item("generated");
   const accounts = item("accounts");
   const access = item("access");
   const bandwidth = item("bandwidth");
   const accountLink = item("accounts-link");
-  const tokenLink = item("token-link");
+  const certificateLink = item("certificate-link");
   const bandwidthLink = item("bandwidth-link");
   const runtimeLink = item("runtime-link");
   let refreshTimer;
@@ -19,7 +18,7 @@ export function mount({ root, state, request, exit }) {
   const trigger = item("node-trigger");
   const options = item("node-options");
   let nodes = [];
-  let needsRotation = state.needsRotation;
+  item("fingerprint").textContent = state.fingerprint;
 
   function notify(text, error = false) {
     status.textContent = text;
@@ -27,30 +26,20 @@ export function mount({ root, state, request, exit }) {
     status.toggleAttribute("data-error", error);
   }
 
-  function clearToken() {
-    token.value = "";
-    item("new-token").hidden = true;
-  }
-
-  function choose(section) {
+  function choose(selected) {
     clearTimeout(refreshTimer);
-    const selected = needsRotation ? "access" : section;
     if (selected !== "runtime") item("runtime-key").value = "";
-    if (selected !== "access") clearToken();
+    if (selected !== "config") item("config-key").value = "";
     if (selected !== "bandwidth") closeOptions();
-    for (const [panel, link] of [[accounts, accountLink], [access, tokenLink], [bandwidth, bandwidthLink],
+    for (const [panel, link] of [[accounts, accountLink], [access, certificateLink], [bandwidth, bandwidthLink],
       [item("config"), configLink], [item("runtime"), runtimeLink]]) {
       panel.hidden = panel.id !== selected;
+      link.hidden = false;
       if (panel.hidden) link.removeAttribute("aria-current");
       else link.setAttribute("aria-current", "location");
     }
     item("workspace-title").textContent =
-      { accounts: "贡献者账户", bandwidth: "节点带宽", config: "主服务设置", runtime: "主服务热更新", access: "管理员令牌" }[selected];
-    item("rotation-required").hidden = !needsRotation;
-    accountLink.hidden = needsRotation;
-    bandwidthLink.hidden = needsRotation;
-    configLink.hidden = needsRotation;
-    runtimeLink.hidden = needsRotation;
+      { accounts: "贡献者账户", bandwidth: "节点带宽", config: "主服务设置", runtime: "主服务热更新", access: "管理证书" }[selected];
   }
 
   function showBandwidth() {
@@ -197,7 +186,7 @@ export function mount({ root, state, request, exit }) {
   }
 
   accountLink.onclick = event => { event.preventDefault(); choose("accounts"); };
-  tokenLink.onclick = event => { event.preventDefault(); choose("access"); };
+  certificateLink.onclick = event => { event.preventDefault(); choose("access"); };
   bandwidthLink.onclick = event => {
     event.preventDefault();
     choose("bandwidth");
@@ -304,19 +293,6 @@ export function mount({ root, state, request, exit }) {
       notify("配置已保存并生效");
     });
   };
-  item("rotate").onclick = event => void perform(event.currentTarget, async () => {
-    clearToken();
-    const data = await post("rotate");
-    needsRotation = false;
-    choose("access");
-    token.value = data.token;
-    item("new-token").hidden = false;
-  });
-  item("copy").onclick = event => void perform(event.currentTarget, async () => {
-    await navigator.clipboard.writeText(token.value);
-    notify("令牌已复制");
-  });
-  item("dismiss").onclick = clearToken;
   item("create-form").onsubmit = event => {
     event.preventDefault();
     const form = event.currentTarget;
@@ -328,10 +304,9 @@ export function mount({ root, state, request, exit }) {
       notify(`已创建 ${email}`);
     });
   };
-  item("logout").onclick = event => void perform(event.currentTarget, async () => {
-    await post("logout");
-    clearToken();
+  item("leave").onclick = () => {
+    clearTimeout(refreshTimer);
     exit();
-  });
-  choose(needsRotation ? "access" : "accounts");
+  };
+  choose("accounts");
 }
