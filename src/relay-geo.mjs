@@ -29,19 +29,24 @@ const translations = new Map(Object.entries({
   Nanjing: "南京", Ningbo: "宁波", Suzhou: "苏州", Qingdao: "青岛", Jinan: "济南", Zhengzhou: "郑州",
   Shenyang: "沈阳", Xiamen: "厦门", Fuzhou: "福州", "Xi'an": "西安", Xian: "西安",
   "Hong Kong": "香港", Macau: "澳门", Macao: "澳门", Taiwan: "台湾", Taipei: "台北", Kaohsiung: "高雄",
-  "Central and Western": "中西区", "Eastern District": "东区", "North District": "北区",
+  "Central and Western": "中西区", "Central and Western District": "中西区",
+  "Eastern District": "东区", "North District": "北区", "Islands District": "离岛区",
+  "New Territories": "新界", "Hong Kong Island": "香港岛", "Kowloon City District": "九龙城区",
+  "Sha Tin District": "沙田区", "Tai Po District": "大埔区", "Tsuen Wan District": "荃湾区",
+  "Tuen Mun District": "屯门区", "Wan Chai District": "湾仔区", "Yuen Long District": "元朗区",
   Kowloon: "九龙", "Kowloon City": "九龙城", "Kwai Tsing District": "葵青区",
   "Kwun Tong District": "观塘区", "Sha Tin": "沙田", "Sai Kung District": "西贡区",
   "Sham Shui Po": "深水埗", "Sham Shui Po District": "深水埗区", "Southern District": "南区",
   "Tsuen Wan": "荃湾", "Tuen Mun": "屯门", "Wan Chai": "湾仔", "Wong Tai Sin District": "黄大仙区",
   "Yau Tsim Mong District": "油尖旺区", "Our Lady of Carmo": "嘉模堂区",
-  "United States": "美国", California: "加利福尼亚州", "Los Angeles": "洛杉矶", "Mountain View": "山景城",
+  "United States": "美国", California: "加利福尼亚州", 加州: "加利福尼亚州", 加利福尼亚: "加利福尼亚州",
+  "Los Angeles": "洛杉矶", "Mountain View": "山景城",
   "San Jose": "圣何塞", "San Francisco": "旧金山", Seattle: "西雅图", "New York": "纽约",
   Arizona: "亚利桑那州", Illinois: "伊利诺伊州", Louisiana: "路易斯安那州", Ohio: "俄亥俄州",
   "New Hampshire": "新罕布什尔州", "New Jersey": "新泽西州", "North Carolina": "北卡罗来纳州",
   Oregon: "俄勒冈州", Texas: "得克萨斯州", Utah: "犹他州", Virginia: "弗吉尼亚州",
   Ontario: "安大略省", Quebec: "魁北克省", "New South Wales": "新南威尔士州", Queensland: "昆士兰州",
-  Northland: "北地大区", Tokyo: "东京", Osaka: "大阪", Aichi: "爱知县", Kanagawa: "神奈川县",
+  Northland: "北地大区", Tokyo: "东京", 东京都: "东京", Osaka: "大阪", Aichi: "爱知县", Kanagawa: "神奈川县",
   Chiba: "千叶县", Ehime: "爱媛县", Saitama: "埼玉县", Seoul: "首尔", Incheon: "仁川",
   Busan: "釜山", "Gangwon-do": "江原道", Singapore: "新加坡", "Kuala Lumpur": "吉隆坡",
   "Negeri Sembilan": "森美兰州", Penang: "槟城", Sarawak: "砂拉越州", Selangor: "雪兰莪州",
@@ -262,7 +267,13 @@ export class RelayGeoIndex {
   configure(weights) {
     const next = providers.map(source => ({ ...source, weight: weights[source.name] ?? source.weight }))
       .filter(source => source.weight > 0);
-    if (JSON.stringify(next) === JSON.stringify(this.sources)) return;
+    if (JSON.stringify(next) === JSON.stringify(this.sources)) {
+      for (const entry of this.cache.values()) {
+        if (!entry.value) continue;
+        entry.value = { ...entry.value, region: placeName(entry.value.region), city: placeName(entry.value.city) };
+      }
+      return;
+    }
     this.sources = next;
     this.epoch = (this.epoch ?? 0) + 1;
     this.cache.clear();
