@@ -1126,7 +1126,7 @@ function normalizeTransportCaps(raw) {
   if (!Array.isArray(raw)) return [];
   const allowed =   new Set(["kcp-v1", "audio-sep-v2", "community-relay-v2", "community-relay-queue",
     "community-relay-recovery", "community-relay-quality-v1", "community-relay-path-v1",
-    "community-relay-overlap-v1", "chat-v1"]);
+    "community-relay-overlap-v1", "community-relay-wss-v1", "chat-v1"]);
   const out = [];
   const seen =   new Set();
   for (const item of raw) {
@@ -4201,6 +4201,12 @@ var OsmiumSignalingHub = class extends DurableObject {
     );
     const clientIp = this._punchIpv4(session, client, hostEntry, samePublicNetwork);
     const hostIp = this._punchIpv4(session, hostEntry, client, samePublicNetwork);
+    const community = this.env.COMMUNITY_RELAY;
+    const mainlandHints = session.fastP2pRecovery && session.clientUserId && this.policy.relay && this.policy.direct &&
+      !session.relayOnly && !session.fileWorkspace && !session.webController && !session.webrtcRequested &&
+      session.encryptedKeyExchange && negotiatedCaps.includes("community-relay-v2")
+      ? community?.mainlandHints?.(client, hostEntry) ?? null : null;
+    const mainlandP2p = mainlandHints !== null;
     const { clientDelayMs, hostDelayMs } = this._computePunchDelays(client, hostEntry);
     const chatSupported = Boolean(
       !session.extendedDisplay &&
@@ -4235,6 +4241,8 @@ var OsmiumSignalingHub = class extends DurableObject {
       hostTransportCaps,
       fileWorkspace: session.fileWorkspace,
       encryptedKeyExchange: session.encryptedKeyExchange === true,
+      mainlandP2p,
+      mainlandHints,
       relayOnly: session.relayOnly === true,
       webController: session.webController === true,
       chatSupported,
@@ -4258,6 +4266,8 @@ var OsmiumSignalingHub = class extends DurableObject {
       kcpEnabled,
       samePublicNetwork,
       chatSupported,
+      mainlandP2p,
+      mainlandHint: mainlandHints?.client,
       punchDelayMs: clientDelayMs
     });
     sendJson(hostEntry.ws, {
@@ -4273,6 +4283,8 @@ var OsmiumSignalingHub = class extends DurableObject {
       kcpEnabled,
       samePublicNetwork,
       chatSupported,
+      mainlandP2p,
+      mainlandHint: mainlandHints?.host,
       punchDelayMs: hostDelayMs
     });
     return true;
@@ -5258,6 +5270,7 @@ var OsmiumSignalingHub = class extends DurableObject {
             relayOnly,
             webController,
             forceEncryption,
+            fastP2pRecovery: msg.fastP2pRecovery === true,
             clientSupportsBoundAuth: msg.boundAuth === true,
             boundAuth: false,
             authVerified: false,
@@ -5551,6 +5564,8 @@ var OsmiumSignalingHub = class extends DurableObject {
                 transportCaps: negotiatedCaps,
                 kcpEnabled: negotiatedCaps.includes("kcp-v1"),
                 samePublicNetwork,
+                mainlandP2p: active.mainlandP2p === true,
+                mainlandHint: active.mainlandHints?.[isClientSender ? "client" : "host"],
                 chatSupported: this.policy.direct && active.chatSupported === true,
                 punchDelayMs: 0
               });
@@ -5772,6 +5787,8 @@ var OsmiumSignalingHub = class extends DurableObject {
                 routeId: route?.routeId ?? "", unavailable: !route,
                 replacement: Boolean(route?.parent),
                 browserProof: Boolean(route?.node.browserProof),
+                legacyBrowserAuth: Boolean(active.webController && route?.allowWss && route.node.legacyMedia &&
+                  route.node.browserRelay && !route.node.browserProof),
                 code: reason === "account_limit" ? ERR.RATE_LIMITED : undefined,
                 bitrateKbps: route ? community.videoKbps(route.grant) : undefined,
                 relayNode,
@@ -5818,7 +5835,10 @@ var OsmiumSignalingHub = class extends DurableObject {
           const controller = community.routingEndpoint(clientPeer, active.webController === true);
           const host = community.routingEndpoint(hostPeer);
           community.request({ sid, channel, clientIp: controller.ip, hostIp: host.ip,
+            qualityFallback: active.mainlandP2p === true && channel === "video" &&
+              deviceId === active.clientId && msg.qualityFallback === true,
             legacyMedia: clientPeer?.info.legacySignal === true && hostPeer?.info.legacySignal === true,
+            allowWss: capabilities.includes("community-relay-wss-v1"),
             clientPathKey: controller.pathKey, hostPathKey: host.pathKey,
             user: active.clientUserId, hostUser: active.hostUserId, webController: active.webController === true,
             measureQuality: active.clientTransportCaps?.includes("community-relay-quality-v1"),
@@ -5836,7 +5856,8 @@ var OsmiumSignalingHub = class extends DurableObject {
               !this._limitSignaling("ws_relay_status", deviceId, now).ok) break;
           const { ip, pathKey } = community.routingEndpoint(peer, isWebWsSession);
           if (msg.type === "relay_path_request") {
-            const probe = community.startPathProbe(deviceId, ip, isWebWsSession, pathKey, peer.info.observedIp, peer.info.legacySignal === true);
+            const probe = community.startPathProbe(deviceId, ip, isWebWsSession, pathKey, peer.info.observedIp,
+              peer.info.legacySignal === true, normalizeTransportCaps(msg.transportCaps).includes("community-relay-wss-v1"));
             if (probe) sendJson(ws, probe);
           } else {
             community.reportPathProbe(deviceId, msg.probeId, msg.results, ip, peer.info.userId || deviceId, pathKey);

@@ -659,10 +659,13 @@ export function createRelaySecurity(dependencies) {
         if (Number.isSafeInteger(msg.relayRevision) && msg.relayRevision > 0) metrics.relayRevision = msg.relayRevision;
         const httpsRelay = msg.relayTransport === "https" ||
           (msg.relayTransport === undefined && metrics.relayRevision === HTTPS_REVISION_WITHOUT_TRANSPORT_FIELD);
-        if (state.httpsRelay !== httpsRelay || state.metrics.relayRevision !== metrics.relayRevision) {
+        const legacyMedia = msg.relayTransport === "wss" ||
+          (msg.relayTransport === undefined && state.upgraded === true &&
+            (metrics.relayRevision ?? 0) < HTTPS_REVISION_WITHOUT_TRANSPORT_FIELD);
+        if (state.httpsRelay !== httpsRelay || state.legacyMedia !== legacyMedia ||
+            state.metrics.relayRevision !== metrics.relayRevision) {
           state.httpsRelay = httpsRelay;
-          state.legacyMedia = Boolean(this.legacyApiOrigin && state.upgraded && !httpsRelay &&
-            (msg.relayTransport === undefined || msg.relayTransport === "wss"));
+          state.legacyMedia = legacyMedia;
           console.info("[community-relay] Node transport", JSON.stringify({
             node: this.displayNodeId(state.node.id), revision: metrics.relayRevision ?? null,
             origin: state.controlOrigin, browserProbe: state.browserProbe, control: state.upgraded ? "wss" : "https", media: httpsRelay ? "https" : state.legacyMedia ? "wss" : "unsupported"
