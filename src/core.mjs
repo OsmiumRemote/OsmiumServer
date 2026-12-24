@@ -1393,6 +1393,8 @@ var WEB_ALLOWED_WS_TYPES =   new Set([
   "auth_update",
   "connect_request",
   "connect_auth",
+  "webrtc_offer",
+  "webrtc_ice",
   "relay_fallback",
   "relay_auth_verify",
   "relay_route_status",
@@ -5005,7 +5007,7 @@ var OsmiumSignalingHub = class extends DurableObject {
           }
           const webController = isWebWsSession || authUser?.tokenScope === "web";
           const webrtcRequested = msg.webrtc === true;
-          const relayOnly = webController || !this.policy.direct || msg.relayOnly === true;
+          const relayOnly = (webController && !webrtcRequested) || !this.policy.direct || msg.relayOnly === true;
           if (relayOnly && (webrtcRequested || !this.policy.relay)) {
             sendJson(ws, { type: "connect_reject", sessionId: msg.sessionId, code: ERR.FORBIDDEN });
             return;
