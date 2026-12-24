@@ -213,7 +213,10 @@ function requestLocation(provider, ip, signal) {
     }, response => {
       if (response.statusCode !== 200 || Number(response.headers["content-length"]) > 8192) {
         response.destroy();
-        reject(Object.assign(new Error("geo response rejected"), { status: response.statusCode }));
+        const delay = Number(response.headers["retry-after"]);
+        reject(Object.assign(new Error("geo response rejected"), {
+          status: response.statusCode, retryMs: Number.isFinite(delay) && delay > 0 ? delay * 1000 : 60_000
+        }));
         return;
       }
       const chunks = [];
@@ -246,24 +249,23 @@ export class RelayGeoIndex {
   queue = new Set();
   activeQueue = new Set();
   blockedUntil = new Map();
-  failures = new Map();
   stopped = false;
   controller = new AbortController();
 
-  constructor(isPublic, clock = Date.now, request = requestLocation) {
+  constructor(isPublic, clock = Date.now, request) {
     this.isPublic = isPublic;
     this.clock = clock;
-    this.request = request;
+    this.lookupProvider = request;
     this.configure({});
   }
 
   configure(weights) {
-    this.sources = providers.map(source => ({ ...source, weight: weights[source.name] ?? source.weight }))
+    const next = providers.map(source => ({ ...source, weight: weights[source.name] ?? source.weight }))
       .filter(source => source.weight > 0);
+    if (JSON.stringify(next) === JSON.stringify(this.sources)) return;
+    this.sources = next;
     this.epoch = (this.epoch ?? 0) + 1;
     this.cache.clear();
-    this.blockedUntil.clear();
-    this.failures.clear();
   }
 
   get(address) {
@@ -328,10 +330,17 @@ export class RelayGeoIndex {
       const active = this.activeQueue.size > 0;
       const running = this.pending.size - this.activeQueue.size - this.queue.size;
       if (running >= (active ? parallelAddresses : backgroundAddresses)) return;
+      if (!active && this.backgroundTimer) return;
       const queue = active ? this.activeQueue : this.queue;
       const ip = queue.values().next().value;
       queue.delete(ip);
       const job = this.pending.get(ip);
+      if (!active) {
+        this.backgroundTimer = setTimeout(() => {
+          this.backgroundTimer = undefined;
+          this.drain();
+        }, 350).unref();
+      }
       void this.resolveLocation(ip, job).catch(() => {
         if (!this.stopped) console.warn("[community-relay] Online location lookup failed");
       }).finally(() => {
@@ -345,7 +354,7 @@ export class RelayGeoIndex {
   async resolveLocation(ip, job) {
     const start = this.clock();
     const epoch = this.epoch;
-    const signal = AbortSignal.any([this.controller.signal, AbortSignal.timeout(1800)]);
+    const signal = AbortSignal.any([this.controller.signal, AbortSignal.timeout(2500)]);
     const sources = this.sources.filter(source => (this.blockedUntil.get(source.name) ?? 0) <= start);
     const responses = [];
     const previous = this.get(ip);
@@ -370,19 +379,13 @@ export class RelayGeoIndex {
     };
     await Promise.all(sources.map(async (source, index) => {
       try {
-        const row = parseLocation(source, ip, await this.request(source, ip, signal));
+        const row = parseLocation(source, ip, await (this.lookupProvider ?? requestLocation)(source, ip, signal));
         if (!row) throw new Error("Invalid location response");
         if (this.stopped || epoch !== this.epoch) return;
-        this.failures.delete(source.name);
         responses[index] = row;
       } catch (error) {
         if (this.stopped || epoch !== this.epoch) return;
-        const failures = (this.failures.get(source.name) ?? 0) + 1;
-        this.failures.set(source.name, failures);
-        if (error?.status === 429 || failures >= 3) {
-          const cooldown = error?.status === 429 ? 60_000 : 1000 * 2 ** Math.min(5, failures - 3);
-          this.blockedUntil.set(source.name, this.clock() + cooldown);
-        }
+        if (error?.status === 429) this.blockedUntil.set(source.name, this.clock() + (error.retryMs ?? 60_000));
         return;
       }
       publish(false);
@@ -392,6 +395,7 @@ export class RelayGeoIndex {
 
   close() {
     this.stopped = true;
+    clearTimeout(this.backgroundTimer);
     this.controller.abort();
     for (const job of this.pending.values()) job.ready.resolve();
     this.pending.clear();
