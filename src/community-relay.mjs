@@ -237,6 +237,7 @@ function sameMainlandCity(a, b) {
 function localRoutingPeers(client, host) {
   const peers = [client, host];
   if (peers.some(geo => geo.country && geo.country !== mainlandChina)) return [];
+  if (sameMainlandProvince(client, host) && peers.every(geo => geo.provinceVotes > 0)) return peers;
   const verified = peers.filter(geo => geo.country === mainlandChina && geo.provinceVerified);
   return verified.length < 2 || sameMainlandProvince(client, host) ? verified : [];
 }
@@ -699,7 +700,8 @@ export class CommunityRelay {
       }
       return { state: cities[0].state, reason: "local-city" };
     }
-    if (peers.length === 1 && outside.length && province.every(path => path.measured)) {
+    const tentative = peers.length === 1 || peers.some(geo => !geo.provinceVerified);
+    if (tentative && outside.length && province.every(path => path.measured)) {
       const localTotal = Math.min(...province.map(path => path.total));
       const localTail = Math.min(...province.map(path => path.tail));
       const better = outside.find(path => path.measured &&
@@ -708,7 +710,8 @@ export class CommunityRelay {
     }
     const failedCity = profiles.find(path => path.city);
     return { state: local.state, local: failedCity?.state,
-      reason: failedCity ? "city-path-failures" : peers.length === 1 ? "verified-province" : "local-province" };
+      reason: failedCity ? "city-path-failures" : peers.length === 1 ? "verified-province" :
+        tentative ? "matching-province-votes" : "local-province" };
   }
 
   regionalSelection(route, selection, available, budgets, saturatedConnections, now) {
@@ -1230,10 +1233,8 @@ export class CommunityRelay {
     const saturatedConnections = new Set();
     let deferredNode = null;
     try {
-      if (!route.tried.size && !route.parent) {
-        const waitMs = route.qualityFallback ? 260 : 750;
-        await Promise.all([this.geoIndex.lookup(route.clientIp, waitMs), this.geoIndex.lookup(route.hostIp, waitMs)]);
-      }
+      const waitMs = route.tried.size || route.parent ? 0 : route.qualityFallback ? 260 : 750;
+      await Promise.all([this.geoIndex.lookup(route.clientIp, waitMs), this.geoIndex.lookup(route.hostIp, waitMs)]);
       while (this.routes.get(route.id) === route && performance.now() < deadline) {
         route.clientGeo = this.geo(route.clientIp);
         route.hostGeo = this.geo(route.hostIp);
@@ -1263,7 +1264,7 @@ export class CommunityRelay {
             other !== state && other.geo.country === mainlandChina);
         route.qualityFallback = false;
         const localAttempt = selection.reason === "local-province" || selection.reason === "local-city" ||
-          selection.reason === "verified-province";
+          selection.reason === "verified-province" || selection.reason === "matching-province-votes";
         const prepareMs = quickAttempt
           ? Math.min(600, Math.max(localAttempt ? 550 : 320, 2 * (controlLatency(state.controlSamples)?.p95Ms ?? 180) + 80))
           : relayPrepareTimeoutMs;
