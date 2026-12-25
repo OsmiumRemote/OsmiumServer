@@ -1,11 +1,11 @@
 import { WebSocketServer } from "ws";
 import { RelayAttemptFeedback } from "./relay-attempt-feedback.mjs";
-import { observeRelayNode } from "./relay-observation.mjs";
+import { controlLatency, observeRelayNode, RelaySessionStats } from "./relay-observation.mjs";
 import { createRelaySecurity } from "./security/relay-security.mjs";
 import { RelayAccountLimits, relayLeaseMs } from "./relay-account-limits.mjs";
 import { RelayRoutingHealth, relayNetwork } from "./relay-routing-health.mjs";
 import { RelayPathHistory, compareRelayPaths, relayLatencyToleranceMs } from "./relay-path-history.mjs";
-import { RelayGeoIndex } from "./relay-geo.mjs";
+import { RelayGeoIndex, countryName, locationName, mainlandRegionCode, placeName } from "./relay-geo.mjs";
 import { RelayNodeLifecycle, chinaDate } from "./relay-node-lifecycle.mjs";
 import { relayHostname, relayResolver } from "./relay-dns.mjs";
 import { readPublicOrigin } from "./service-policy.mjs";
@@ -15,7 +15,6 @@ import { Resolver } from "node:dns/promises";
 import { openSync, closeSync, readSync, fstatSync } from "node:fs";
 import https from "node:https";
 import { isIP } from "node:net";
-import maxmind from "maxmind";
 
 const roles = ["client", "host"];
 const mainlandChina = "CN";
@@ -26,8 +25,8 @@ const telemetryIntervalMs = 5_000;
 const requestedBandwidth = { video: 9_000_000, audio: 250_000 };
 const maxRelayUpdateMessageBytes = 90 * 1024;
 const maxControlBufferBytes = 128 * 1024;
-const relayEndpoint = (node, channel) =>
-  `https://${node.hostname ?? node.ip}:${node.user_port}/${channel === "audio" ? "relay-audio" : "relay"}`;
+const relayEndpoint = (node, channel, legacy = false) =>
+  `${legacy ? "wss" : "https"}://${node.hostname ?? node.ip}:${node.user_port}/${channel === "audio" ? "relay-audio" : "relay"}`;
 const validBandwidth = value => Number.isSafeInteger(value) && value >= 1 && value <= 100_000;
 
 function loadRelayUpdate(path) {
@@ -201,7 +200,8 @@ function distance(a, b) {
   }
   if (!a.country || !b.country) return null;
   if (a.country !== b.country) return 15_000;
-  return a.region && a.region === b.region ? 0 : 2_000;
+  const sameRegion = a.country === mainlandChina ? sameMainlandProvince(a, b) : a.region && a.region === b.region;
+  return sameRegion ? 0 : 2_000;
 }
 
 function carrier(name) {
@@ -213,25 +213,62 @@ function carrier(name) {
 
 const comparableRegion = name => name?.replace(/(?:省|市|(?:壮族|回族|维吾尔)?自治区)$/, "");
 
+function supportsMedia(state, legacyOnly, allowWss, web) {
+  if (web && (!state.browserRelay || (!state.legacyMedia && !state.browserProof))) return false;
+  if (legacyOnly) return state.legacyMedia === true;
+  return state.httpsRelay === true || (allowWss === true && state.legacyMedia === true);
+}
+
 function sameMainlandProvince(a, b) {
   if (a.country !== mainlandChina || b.country !== mainlandChina) return false;
-  if (a.regionCode && b.regionCode) return a.regionCode === b.regionCode;
+  const left = a.regionCode || mainlandRegionCode(a.region);
+  const right = b.regionCode || mainlandRegionCode(b.region);
+  if (left && right) return left === right;
   const region = comparableRegion(a.region);
   return Boolean(region && region !== mainlandChina && region === comparableRegion(b.region));
 }
 
 function sameMainlandCity(a, b) {
   if (a.country !== mainlandChina || b.country !== mainlandChina) return false;
-  if (a.cityId && b.cityId) return a.cityId === b.cityId;
   const city = comparableRegion(a.city);
   return Boolean(city && city === comparableRegion(b.city) && sameMainlandProvince(a, b));
 }
 
-function englishPlaceName(names) {
-  const name = names?.en;
-  if (typeof name !== "string") return null;
-  const text = name.trim().normalize("NFC");
-  return /\p{Script=Latin}/u.test(text) && /^[\p{Script=Latin}\p{M}\p{P}0-9 &]+$/u.test(text) ? text : null;
+function localRoutingPeers(client, host) {
+  const peers = [client, host];
+  if (peers.some(geo => geo.country && geo.country !== mainlandChina)) return [];
+  if (sameMainlandProvince(client, host) && peers.every(geo => geo.provinceVotes > 0)) return peers;
+  const verified = peers.filter(geo => geo.country === mainlandChina && geo.provinceVerified);
+  return verified.length < 2 || sameMainlandProvince(client, host) ? verified : [];
+}
+
+function hasDeviceSamples(leg) {
+  return Boolean(leg && !leg.failed && !leg.fromNetwork && leg.received >= 2 && leg.received === leg.attempts);
+}
+
+const mainlandCarriers = new Map([
+  ["中国电信", 1], ["中国联通", 2], ["中国移动", 3]
+]);
+const backboneCarriers = new Map([
+  [4134, 1], [4809, 1], [4837, 2], [9929, 2], [9808, 3]
+]);
+
+function mainlandCarrier(geo) {
+  return mainlandCarriers.get(carrier(geo.isp ?? "")) ?? backboneCarriers.get(geo.asn) ?? 0;
+}
+
+function hasProvince(geo) {
+  return Boolean(geo.regionCode || (geo.region && geo.region !== mainlandChina));
+}
+
+export function mainlandNetworkHints(client, host) {
+  if (client?.country !== mainlandChina || host?.country !== mainlandChina) return null;
+  const a = mainlandCarrier(client);
+  const b = mainlandCarrier(host);
+  const area = sameMainlandCity(client, host) ? 1 : sameMainlandProvince(client, host) ? 2
+    : hasProvince(client) && hasProvince(host) ? 3 : 0;
+  const common = (area << 2) | (a && b && a !== b ? 16 : 0);
+  return { client: common | a, host: common | b };
 }
 
 function networkMapGroups(data, owner) {
@@ -242,7 +279,7 @@ function networkMapGroups(data, owner) {
     const key = JSON.stringify([country, region, city]);
     let group = groups.get(key);
     if (!group) {
-      group = { location: { country, region, city, latitude: null, longitude: null }, total: 0, available: 0 };
+      group = { location: { country, countryName: countryName(country), region, city, latitude: null, longitude: null }, total: 0, available: 0 };
       groups.set(key, group);
     }
     if (group.location.latitude === null && Number.isFinite(geo.lat) && Number.isFinite(geo.lon)) {
@@ -279,13 +316,12 @@ function isSafeProbeHost(rawHostname) {
 }
 
 export class CommunityRelay {
-  constructor(db, { city, asn, probe, probes = [], controlOriginFile, cdnControlOrigin, maskKey = secret(), clock = Date.now,
+  constructor(db, { probe, probes = [], controlOriginFile, cdnControlOrigin, maskKey = secret(), clock = Date.now,
     routingPilot = 0,
     resolveHostname = relayResolver(isPublicIPv4), resolveControlEdges } = {}) {
     this.db = db;
     this.wss = new WebSocketServer({ noServer: true, maxPayload: 32 * 1024, perMessageDeflate: false });
-    this.city = city;
-    this.asn = asn;
+    this.geoIndex = new RelayGeoIndex(isPublicIPv4, clock);
     this.clock = clock;
     this.probe = probe ?? checkReachability;
     this.resolveHostname = resolveHostname;
@@ -320,14 +356,11 @@ export class CommunityRelay {
       ON CONFLICT DO UPDATE SET succeeded=succeeded+excluded.succeeded, failed=failed+excluded.failed,
       upstream=upstream+excluded.upstream, downstream=downstream+excluded.downstream`);
     this.attemptFeedback = new RelayAttemptFeedback(db);
+    this.sessionStats = new RelaySessionStats(db, maskKey, clock);
     this.lifecycle = new RelayNodeLifecycle(db, clock);
   }
 
   static async open(db, env) {
-    const [city, asn] = await Promise.all([
-      env.RELAY_GEO_CITY_DB && maxmind.open(env.RELAY_GEO_CITY_DB),
-      env.RELAY_GEO_ASN_DB && maxmind.open(env.RELAY_GEO_ASN_DB)
-    ]);
     const probes = JSON.parse(env.RELAY_SPEED_PROBES || "[]");
     if (!Array.isArray(probes) || probes.length > 16 || probes.some(item => {
       const url = new URL(item.url);
@@ -336,7 +369,6 @@ export class CommunityRelay {
         url.hostname === new URL(readPublicOrigin(env)).hostname ||
         typeof item.region !== "string" || !item.region || typeof item.isp !== "string" || !item.isp;
     })) throw new Error("Invalid RELAY_SPEED_PROBES configuration");
-    if (probes.length && (!city || !asn)) throw new Error("Community relay requires both City and ASN GeoIP databases");
     const cdnOriginValue = env.RELAY_CDN_CONTROL_ORIGIN?.trim();
     const cdnControlOrigin = cdnOriginValue ? new URL(cdnOriginValue) : undefined;
     if (cdnControlOrigin && (cdnControlOrigin.protocol !== "https:" || cdnControlOrigin.username ||
@@ -344,12 +376,17 @@ export class CommunityRelay {
         cdnControlOrigin.hash || relayHostname(cdnControlOrigin.hostname) !== cdnControlOrigin.hostname)) {
       throw new Error("Invalid CDN relay ingress configuration");
     }
-    const relay = new CommunityRelay(db, { city, asn, probes, cdnControlOrigin, controlOriginFile: env.RELAY_CONTROL_ORIGIN_FILE?.trim(),
+    const relay = new CommunityRelay(db, { probes, cdnControlOrigin, controlOriginFile: env.RELAY_CONTROL_ORIGIN_FILE?.trim(),
       maskKey: env.APP_SECRET?.length >= 32 ? env.APP_SECRET : secret(),
       routingPilot: Math.max(0, Math.min(100, Number.parseInt(env.RELAY_ROUTING_PILOT_PERCENT, 10) || 0)) });
+    if (env.OSMIUM_LEGACY_API_ORIGIN) {
+      relay.legacyApiOrigin = new URL(env.OSMIUM_LEGACY_API_ORIGIN);
+      if (!cdnControlOrigin || cdnControlOrigin.origin === relay.legacyApiOrigin.origin)
+        throw new Error("A separate relay CDN endpoint is required for legacy API compatibility");
+    }
     relay.updateRelease = loadRelayUpdate(env.RELAY_UPDATE_FILE?.trim());
-    relay.geoIndex = new RelayGeoIndex(ip => relay.localGeo(ip), isPublicIPv4, relay.clock);
     relay.nextGeoRefresh = 0;
+    relay.nextNodeLookup = 0;
     relay.nextUpdateOfferAt = 0;
     relay.quotaFenceUntil = relay.clock() + relayLeaseMs;
     relay.timer = setInterval(() => relay.maintain(), 500).unref();
@@ -363,10 +400,17 @@ export class CommunityRelay {
       const now = relay.clock();
       if (now >= relay.nextGeoRefresh) {
         relay.nextGeoRefresh = now + 5000;
+        relay.geoIndex.prune();
+        if (now >= relay.nextNodeLookup) {
+          relay.nextNodeLookup = now + 60_000;
+          for (const row of relay.db.prepare("SELECT DISTINCT ip FROM community_nodes WHERE endpoint_verified=1").iterate()) {
+            relay.geoIndex.warm(row.ip);
+          }
+        }
         for (const state of relay.nodes.values()) {
           if (!state.verified) continue;
           relay.geoIndex.warm(state.node.ip);
-          state.geo = relay.geoIndex.get(state.node.ip) ?? state.geo;
+          state.geo = relay.geo(state.node.ip);
         }
       }
       if (now >= relay.nextRoutingLog) {
@@ -379,24 +423,27 @@ export class CommunityRelay {
     } catch { console.error("[community-relay] Maintenance failed"); }
   }
 
-  setRoutingIpv4(ws, value, observed) {
+  setRoutingIpv4(ws, value) {
     const now = this.clock();
     const ip = typeof value === "string" && value.length <= 15 && isPublicIPv4(value) ? value : null;
     const previous = this.routingIpv4.get(ws);
-    let nextLookup = previous?.nextLookup ?? 0;
-    if (this.geoIndex && isPublicIPv4(observed)) {
-      this.geoIndex.warm(observed);
-      if (ip && ip !== observed && now >= nextLookup) {
-        this.geoIndex.warm(ip);
-        nextLookup = now + 60_000;
-      }
-    }
-    this.routingIpv4.set(ws, { ip, expires: now + 25 * 60_000, nextLookup });
+    this.routingIpv4.set(ws, { ip, expires: now + 25 * 60_000, nextLookup: previous?.nextLookup ?? 0 });
+  }
+
+  warmRoutingEndpoint(peer) {
+    const observed = peer.info.observedIp;
+    this.geoIndex.warm(observed, true);
+    const hint = this.routingIpv4.get(peer.ws);
+    const now = this.clock();
+    if (!hint?.ip || hint.ip === observed || !isPublicIPv4(observed) || hint.expires <= now ||
+        now < hint.nextLookup || this.countryOf(observed) === mainlandChina) return;
+    hint.nextLookup = now + 60_000;
+    this.geoIndex.warm(hint.ip, true);
   }
 
   routingEndpoint(peer, web = false) {
     const observed = peer.info.observedIp;
-    const original = { ip: observed, pathKey: observed };
+    const original = { ip: observed, pathKey: `device:${peer.info.deviceId}:${observed}` };
     const hint = this.routingIpv4.get(peer.ws);
     if (web || peer.info.tokenScope === "web" || !hint?.ip || hint.expires <= this.clock() ||
         !isPublicIPv4(observed)) return original;
@@ -408,31 +455,20 @@ export class CommunityRelay {
     return { ip: hint.ip, reported: hint.ip, pathKey: `hint:${peer.info.deviceId}:${observed}:${hint.ip}` };
   }
 
+  mainlandHints(client, host) {
+    const a = this.routingEndpoint(client);
+    const b = this.routingEndpoint(host);
+    const left = this.geo(a.ip), right = this.geo(b.ip);
+    if (!left.country || !right.country) return undefined;
+    return mainlandNetworkHints(left, right);
+  }
+
   countryOf(ip) {
-    return this.geoIndex?.get(ip)?.country ?? this.city?.get(ip)?.country?.iso_code;
+    return this.geoIndex.get(ip)?.country;
   }
 
   geo(ip) {
-    return this.geoIndex?.get(ip) ?? this.localGeo(ip);
-  }
-
-  localGeo(ip) {
-    if (!isIP(ipv4(ip))) return {};
-    const city = this.city?.get(ipv4(ip));
-    const asn = this.asn?.get(ipv4(ip));
-    const division = city?.subdivisions?.[0];
-    const names = division?.names;
-    return {
-      country: city?.country?.iso_code ?? "",
-      region: names?.["zh-CN"] ?? names?.en ?? city?.country?.iso_code ?? "",
-      regionCode: division?.iso_code ?? "",
-      city: city?.city?.names?.["zh-CN"] ?? city?.city?.names?.en ?? "",
-      cityId: city?.city?.geoname_id,
-      accuracyKm: city?.location?.accuracy_radius,
-      asn: asn?.autonomous_system_number,
-      isp: carrier(asn?.autonomous_system_organization ?? ""),
-      lat: city?.location?.latitude, lon: city?.location?.longitude
-    };
+    return this.geoIndex.get(ip) ?? {};
   }
 
   audit(owner, kind, node = null) {
@@ -481,6 +517,7 @@ export class CommunityRelay {
   }
 
   offerUpdate(state, floor, now) {
+    if (state.legacyMedia || (this.legacyApiOrigin && state.controlOrigin === this.legacyApiOrigin.origin)) return;
     const release = this.updateRelease;
     if (!release || !Number.isSafeInteger(floor) || floor < 1 || floor >= release.revision ||
         state.updateOffered || now < this.nextUpdateOfferAt || !state.bandwidthApplied ||
@@ -491,10 +528,8 @@ export class CommunityRelay {
     }
   }
 
-  record(node, geo, succeeded, failed, input = 0, output = 0) {
-    if (!(succeeded || failed || input || output)) return;
-    this.recordDaily.run(node, chinaDate(this.clock()), geo.traffic ? "" : geo.region || "未知",
-      geo.traffic ? "" : geo.isp || "未知", succeeded, failed, input, output);
+  record(node, geo, succeeded, failed, day = chinaDate(this.clock())) {
+    this.recordDaily.run(node, day, geo.region || geo.city || countryName(geo.country) || "未知", geo.isp || "未知", succeeded, failed, 0, 0);
   }
 
   recordTraffic(node, now, ingress, egress) {
@@ -526,9 +561,20 @@ export class CommunityRelay {
     this.pendingTraffic.clear();
   }
 
+  recordReady(route) {
+    sqliteTransaction(this.db, () => {
+      this.record(route.node.node.id, route.clientGeo, 1, 0);
+      this.sessionStats.record(route.sessionStats, "connected");
+    });
+  }
+
   recordAttemptFailure(state, route, stage) {
-    this.record(state.node.id, route.clientGeo, 0, 1);
-    this.attemptFeedback.record(chinaDate(this.clock()), state.node.id, stage);
+    const day = chinaDate(this.clock());
+    sqliteTransaction(this.db, () => {
+      this.attemptFeedback.record(day, state.node.id, stage);
+      this.record(state.node.id, route.clientGeo, 0, 1, day);
+      if (stage === "interrupted") this.sessionStats.record(route.sessionStats, "interrupted");
+    });
   }
 
   score(state, clientGeo, hostGeo) {
@@ -561,12 +607,12 @@ export class CommunityRelay {
     const scores = candidates.map(state => {
       const legs = observations?.get(state) ?? this.relayPathLegs(state, route, now);
       const estimated = roles.map((role, index) => {
-        if (legs[index]) return legs[index];
+        if (legs[index] && !legs[index].fromNetwork) return legs[index];
         const kilometers = distance(route[`${role}Geo`], state.geo);
         const median = Number.isFinite(kilometers) ? Math.min(1000, 30 + kilometers * .02) : 180;
         return { median, tail: median * 1.6 };
       });
-      return { state, sampled: legs.filter(Boolean).length, failed: Number(legs.some(leg => leg?.failed)),
+      return { state, sampled: legs.filter(leg => leg && !leg.fromNetwork).length, failed: Number(legs.some(leg => leg?.failed)),
         total: estimated.reduce((sum, leg) => sum + Math.max(1, leg.median), 0),
         tail: Math.max(...estimated.map(leg => leg.tail)), remaining: this.nodeHeadroom(state) };
     });
@@ -575,7 +621,8 @@ export class CommunityRelay {
     const ranked = scores.sort((a, b) => compareRelayPaths(a, b, fastest)).map(entry => entry.state);
     this.routingDecisions.compared++;
     if (ranked[0] !== candidates[0]) this.routingDecisions.different++;
-    if (!route.webController && !this.inRoutingPilot(route)) return candidates;
+    if (route.clientGeo.provinceVerified && route.hostGeo.provinceVerified &&
+        !route.webController && !this.inRoutingPilot(route)) return candidates;
     if (ranked[0] !== candidates[0]) this.routingDecisions.applied++;
     return ranked;
   }
@@ -595,23 +642,38 @@ export class CommunityRelay {
       const [state] = this.orderByObservedPaths(overseas, route, now);
       return { state, reason: mainland.length ? "mainland-prepare-deadline" : "mainland-ineligible" };
     }
-    if (!sameMainlandProvince(clientGeo, hostGeo) && !sameMainlandCity(clientGeo, hostGeo)) {
-      const [state] = this.orderByObservedPaths(mainland, route, now);
-      return { state, reason: "no-shared-province" };
+    const peers = localRoutingPeers(clientGeo, hostGeo);
+    if (peers.length) {
+      return this.selectLocalRelay(mainland, route, deadline, Number(overseas.length > 0), now, peers);
     }
-    return this.selectLocalRelay(mainland, route, deadline, Number(overseas.length > 0), now);
+    if (route.qualityFallback && mainland.length > 1 && !route.preferredNode) {
+      const measured = mainland.flatMap(state => {
+        const legs = this.relayPathLegs(state, route, now);
+        if (!legs.every(hasDeviceSamples) ||
+            this.attemptFeedback.penalty(state, route, now) > 0) return [];
+        return [{ state, total: legs[0].median + legs[1].median,
+          tail: Math.max(legs[0].tail, legs[1].tail), remaining: this.nodeHeadroom(state), failed: 0 }];
+      });
+      if (measured.length >= 2) {
+        const fastest = Math.min(...measured.map(path => path.total));
+        const [best] = measured.sort((a, b) => compareRelayPaths(a, b, fastest));
+        return { state: best.state, reason: "measured-p2p-fallback" };
+      }
+    }
+    const [state] = this.orderByObservedPaths(mainland, route, now);
+    return { state, reason: "no-shared-province" };
   }
 
-  selectLocalRelay(mainland, route, deadline, fallbackSlots, now) {
-    const peers = [route.clientGeo, route.hostGeo];
+  selectLocalRelay(mainland, route, deadline, fallbackSlots, now, peers) {
     const observations = new Map(mainland.map(state => [state, this.relayPathLegs(state, route, now)]));
     const ranked = this.orderByObservedPaths(mainland, route, now, observations);
     const profiles = ranked.map(state => {
-      const city = peers.some(geo => sameMainlandCity(geo, state.geo));
+      const city = peers.some(geo => geo.cityVerified && sameMainlandCity(geo, state.geo));
       const province = city || peers.some(geo => sameMainlandProvince(geo, state.geo));
       const legs = observations.get(state);
-      const failed = legs.some(leg => leg?.failed) || this.attemptFeedback.penalty(state, route, now) > 0;
-      const measured = legs.every(leg => leg?.received >= 2 && leg.received === leg.attempts);
+      const measured = legs.every(hasDeviceSamples);
+      const failed = legs.some(leg => leg?.failed) ||
+        (!measured && this.attemptFeedback.penalty(state, route, now) > 0);
       const total = measured ? legs.reduce((sum, leg) => sum + leg.median, 0) : Infinity;
       const tail = measured ? Math.max(...legs.map(leg => leg.tail)) : Infinity;
       return { state, city, province, failed, measured, total, tail };
@@ -638,7 +700,8 @@ export class CommunityRelay {
       }
       return { state: cities[0].state, reason: "local-city" };
     }
-    if (outside.length && province.every(path => path.measured)) {
+    const tentative = peers.length === 1 || peers.some(geo => !geo.provinceVerified);
+    if (tentative && outside.length && province.every(path => path.measured)) {
       const localTotal = Math.min(...province.map(path => path.total));
       const localTail = Math.min(...province.map(path => path.tail));
       const better = outside.find(path => path.measured &&
@@ -646,7 +709,9 @@ export class CommunityRelay {
       if (better) return { state: better.state, local: local.state, reason: "faster-measured-path" };
     }
     const failedCity = profiles.find(path => path.city);
-    return { state: local.state, local: failedCity?.state, reason: failedCity ? "city-path-failures" : "local-province" };
+    return { state: local.state, local: failedCity?.state,
+      reason: failedCity ? "city-path-failures" : peers.length === 1 ? "verified-province" :
+        tentative ? "matching-province-votes" : "local-province" };
   }
 
   regionalSelection(route, selection, available, budgets, saturatedConnections, now) {
@@ -656,10 +721,11 @@ export class CommunityRelay {
     const localProvince = node => localCity(node) || peers.some(geo => sameMainlandProvince(geo, node.geo));
     const crossProvince = peers.some(geo => geo.country === mainlandChina &&
       !sameMainlandProvince(geo, state.geo) && !sameMainlandCity(geo, state.geo));
-    const crossCity = peers.some(geo => geo.country === mainlandChina && (geo.city || geo.cityId)) && !localCity(state);
-    if (!crossProvince && !crossCity) return null;
+    const crossCity = peers.some(geo => geo.country === mainlandChina && geo.city) && !localCity(state);
+    if (!crossProvince && !crossCity && peers.every(geo => geo.provinceVerified)) return null;
 
-    const location = geo => ({ country: geo.country || null,
+    const location = geo => ({ country: geo.country || null, provinceVerified: Boolean(geo.provinceVerified),
+      votes: geo.votes ?? 0, provinceVotes: geo.provinceVotes ?? 0, cityVotes: geo.cityVotes ?? 0,
       province: (geo.region !== geo.country && geo.region) || geo.regionCode || null, city: geo.city || null });
     const describe = node => {
       const [client, host] = this.relayPathLegs(node, route, now);
@@ -681,14 +747,14 @@ export class CommunityRelay {
       local: selection.local ? describe(selection.local) : null };
   }
 
-  startPathProbe(deviceId, ip, web = false, pathKey = ip, sourceIp = ip) {
+  startPathProbe(deviceId, ip, web = false, pathKey = ip, sourceIp = ip, legacyMedia = false, allowWss = false) {
     const now = this.clock();
     const prior = this.pathProbes.get(deviceId);
     if (!ip || prior?.sourceIp === sourceIp && now - prior.at < 30_000) return null;
     const geo = this.geo(ip);
     const preferMainland = geo.country === mainlandChina;
     const nodes = [...this.nodes.values()].filter(state => this.available(state, now) &&
-      (!web || state.browserRelay && state.browserProbe));
+      supportsMedia(state, legacyMedia, allowWss, web) && (!web || state.browserProbe));
     if (!nodes.length) return null;
     const ranked = nodes.map(state => ({ state, estimate: this.pathHistory.estimate(state, pathKey, geo, now),
       city: Number(sameMainlandCity(geo, state.geo)), province: Number(sameMainlandProvince(geo, state.geo)),
@@ -706,12 +772,12 @@ export class CommunityRelay {
     }
     const entries = candidates.map(state => ({
       state, endpoint: this.pathHistory.endpoint(state),
-      url: relayEndpoint(state.node, "video"),
+      url: relayEndpoint(state.node, "video", state.legacyMedia && web),
       address: state.node.ip
     }));
     const id = randomUUID();
     this.pathProbes.delete(deviceId);
-    this.pathProbes.set(deviceId, { id, ip, sourceIp, pathKey, geo, at: now, entries, received: false });
+    this.pathProbes.set(deviceId, { id, ip, sourceIp, pathKey, at: now, entries, received: false });
     if (this.pathProbes.size > 4096) this.pathProbes.delete(this.pathProbes.keys().next().value);
     return { type: "relay_path_probe", probeId: id, candidates: entries.map(({ url, address }) => ({ url, address })) };
   }
@@ -722,10 +788,11 @@ export class CommunityRelay {
     if (!probe || probe.id !== id || probe.received || now - probe.at >= 10_000 ||
         ip !== probe.ip || pathKey !== probe.pathKey || !Array.isArray(results) || results.length !== probe.entries.length) return;
     probe.received = true;
+    const geo = probe.sourceIp === ip ? this.geo(ip) : null;
     for (const [index, entry] of probe.entries.entries()) {
       const state = this.nodes.get(entry.state.node.id);
       if (state === entry.state && this.pathHistory.endpoint(state) === entry.endpoint) {
-        this.pathHistory.observe(state, pathKey, pathKey === ip ? probe.geo : null, identity, results[index], now);
+        this.pathHistory.observe(state, pathKey, geo, identity, results[index], now);
       }
     }
   }
@@ -760,7 +827,8 @@ export class CommunityRelay {
   }
 
   acceptsRoute(state, route, now = this.clock()) {
-    if (!this.available(state, now) || (route.webController && !state.browserRelay)) return false;
+    if (!this.available(state, now) ||
+        !supportsMedia(state, route.legacyMedia, route.allowWss, route.webController)) return false;
     const health = this.routeHealth(state, route);
     if (!health.probeSlots) return true;
     if (now < health.holdUntil || !route.measureQuality) return false;
@@ -893,7 +961,8 @@ export class CommunityRelay {
   canWait(route) {
     const now = this.clock();
     return [...this.nodes.values()].some(state => this.available(state, now) &&
-      (!route.webController || state.browserRelay) && route.tried.get(state.node.id) !== state.ws);
+      supportsMedia(state, route.legacyMedia, route.allowWss, route.webController) &&
+      route.tried.get(state.node.id) !== state.ws);
   }
 
   bandwidthSettings() {
@@ -906,6 +975,10 @@ export class CommunityRelay {
           const state = this.nodes.get(node.id);
           const online = !!state && this.connected(state, this.clock());
           return { ...node, online, applied: online && state.bandwidthApplied,
+            controlOrigin: online ? state.controlOrigin : null,
+            controlProtocol: online ? (state.upgraded ? "wss" : "https") : null,
+            relayRevision: online ? state.metrics.relayRevision ?? null : null,
+            controlRtt: online ? controlLatency(state.controlSamples) : null,
             outBps: online ? state.metrics.outBps ?? 0 : 0 };
         })
     };
@@ -1050,6 +1123,7 @@ export class CommunityRelay {
   }
 
   request({ sid, channel, clientIp, hostIp, user, hostUser, webController = false, measureQuality = false,
+    legacyMedia = false, allowWss = false, qualityFallback = false,
     clientPathKey = clientIp, hostPathKey = hostIp,
     deliver, notifyQueue, notifyQuota, notifyDiagnosis, notifyCommit, canStage = false }) {
     const id = `${sid}:${channel}`;
@@ -1079,7 +1153,9 @@ export class CommunityRelay {
     }
     const accounts = [...new Set([user, hostUser].filter(Boolean))];
     if (!user || !this.accountLimits.canOpen(accounts, sid)) return deliver(null, "account_limit");
-    const route = { id, sid, channel, user, accounts, webController, measureQuality, canStage,
+    const route = { id, sid, channel, user, accounts, webController, measureQuality, legacyMedia, allowWss, canStage,
+      qualityFallback,
+      sessionStats: channel === "video" ? this.sessionStats.start(sid) : null,
       clientIp, hostIp, clientPathKey, hostPathKey, clientGeo: this.geo(clientIp), hostGeo: this.geo(hostIp),
       deliver, notifyQueue, notifyQuota, notifyDiagnosis, notifyCommit, tried: new Map() };
     this.accountLimits.hold(accounts, sid, 1);
@@ -1135,6 +1211,7 @@ export class CommunityRelay {
       return;
     }
     this.waiting.delete(route.id);
+    this.sessionStats.record(route.sessionStats, "unavailable");
     if (!route.tried.size) this.record("", route.clientGeo, 0, 1);
     this.drop(route);
     this.releaseRoute(route);
@@ -1154,15 +1231,26 @@ export class CommunityRelay {
     route.status = "assigning";
     const deadline = performance.now() + 9000;
     const saturatedConnections = new Set();
+    let deferredNode = null;
     try {
+      const waitMs = route.tried.size || route.parent ? 0 : route.qualityFallback ? 260 : 750;
+      await Promise.all([this.geoIndex.lookup(route.clientIp, waitMs), this.geoIndex.lookup(route.hostIp, waitMs)]);
       while (this.routes.get(route.id) === route && performance.now() < deadline) {
+        route.clientGeo = this.geo(route.clientIp);
+        route.hostGeo = this.geo(route.hostIp);
+        for (const node of this.nodes.values()) node.geo = this.geo(node.node.ip);
         const available = this.candidates(route).filter(state => !saturatedConnections.has(state.ws));
         const budgets = new Map();
         for (const state of available) {
           const hardBps = this.budget(route, state);
           if (hardBps > 0) budgets.set(state, hardBps);
         }
-        if (!budgets.size) break;
+        if (!budgets.size) {
+          if (!deferredNode) break;
+          route.tried.delete(deferredNode);
+          deferredNode = null;
+          continue;
+        }
 
         const now = this.clock();
         const selection = this.selectRelay(route, available, budgets, deadline, now);
@@ -1171,11 +1259,20 @@ export class CommunityRelay {
         const hardBps = budgets.get(state);
         const connection = state.ws;
         route.tried.set(state.node.id, connection);
+        const quickAttempt = route.qualityFallback && !route.parent && route.tried.size === 1 &&
+          state.geo.country === mainlandChina && [...budgets.keys()].some(other =>
+            other !== state && other.geo.country === mainlandChina);
+        route.qualityFallback = false;
+        const localAttempt = selection.reason === "local-province" || selection.reason === "local-city" ||
+          selection.reason === "verified-province" || selection.reason === "matching-province-votes";
+        const prepareMs = quickAttempt
+          ? Math.min(600, Math.max(localAttempt ? 550 : 320, 2 * (controlLatency(state.controlSamples)?.p95Ms ?? 180) + 80))
+          : relayPrepareTimeoutMs;
         const { routeId, expires, tokens, relayCredentials } = this.reserveCredentials(state, route);
         state.reservations.add(routeId);
         route.pendingId = routeId;
         const grant = this.accountLimits.reserve(route, state, routeId, hardBps, this.clock());
-        let proofs;
+        let proofs, timedOut = false;
         try {
           proofs = await new Promise(resolve => {
             const finish = success => {
@@ -1183,7 +1280,11 @@ export class CommunityRelay {
               this.inFlight.delete(routeId);
               resolve(success);
             };
-            const timer = setTimeout(() => finish(false), relayPrepareTimeoutMs);
+            const timer = setTimeout(() => {
+              timedOut = true;
+              if (quickAttempt) deferredNode = state.node.id;
+              finish(false);
+            }, prepareMs);
             this.inFlight.set(routeId, { ws: connection, finish });
             if (this.send(state, { type: "prepare", routeId, key: `${route.sid}:${route.channel}`, sid: route.sid, channel: route.channel,
               expires, hardBps, quotaSeq: state.lastSeq, webController: route.webController, ...relayCredentials })) {
@@ -1198,16 +1299,24 @@ export class CommunityRelay {
         const saturated = proofs && currentConnection &&
           (!this.acceptsRoute(state, route) || !this.canReserveRoute(state) || !this.admission(state, route.channel, grant.bps, grant));
         if (!proofs || saturated || !currentConnection || this.routes.get(route.id) !== route) {
-          this.accountLimits.retire(grant);
+          this.accountLimits.release(grant);
           if (state.ws === connection) this.send(state, { type: "revoke", routeId });
-          if (!proofs && currentConnection && this.routes.get(route.id) === route) this.recordAttemptFailure(state, route, "prepare");
+          if (localAttempt && this.routes.get(route.id) === route) {
+            console.info("[community-relay] Local candidate skipped", JSON.stringify({
+              at: new Date(this.clock()).toISOString(), node: this.displayNodeId(state.node.id),
+              channel: route.channel, prepareMs, reason: !currentConnection ? "offline" :
+                saturated ? "saturated" : timedOut ? "prepare-timeout" : "prepare-rejected"
+            }));
+          }
+          if (!proofs && deferredNode !== state.node.id && currentConnection && this.routes.get(route.id) === route)
+            this.recordAttemptFailure(state, route, "prepare");
           if (saturated) {
             route.tried.delete(state.node.id);
             saturatedConnections.add(connection);
           }
           continue;
         }
-        const path = relayEndpoint(state.node, route.channel);
+        const path = relayEndpoint(state.node, route.channel, state.legacyMedia);
         const health = this.routeHealth(state, route);
         Object.assign(route, { routeId, path, expires, tokens, proofs, node: state, grant,
           probeHealth: health, probeIncident: health.probeSlots && route.channel === "video" ? health.incident : null,
@@ -1285,6 +1394,7 @@ export class CommunityRelay {
       const staged = this.routes.get(`${id}:standby`);
       if (staged) this.cancelStaged(staged);
       if (!route) continue;
+      this.sessionStats.record(route.sessionStats, "ended");
       this.releaseRoute(route);
       this.waiting.delete(id);
       this.inFlight.get(route.pendingId)?.finish(false);
@@ -1302,14 +1412,9 @@ export class CommunityRelay {
   }
 
   publicNodeLocation(ip) {
-    const address = ipv4(ip);
-    const record = isIP(address) ? this.city?.get(address) : null;
-    const code = record?.country?.iso_code ?? this.geoIndex?.get(address)?.country;
-    return {
-      country: typeof code === "string" && /^[A-Z]{2}$/.test(code) ? code : null,
-      region: englishPlaceName(record?.subdivisions?.[0]?.names),
-      city: englishPlaceName(record?.city?.names)
-    };
+    const geo = this.geo(ip);
+    return { country: geo.country || null, countryName: countryName(geo.country) || null,
+      region: geo.region || null, city: geo.city || null };
   }
 
   publicNodeTraffic(now = this.clock()) {
@@ -1348,7 +1453,7 @@ export class CommunityRelay {
       upload_limit_mbps,download_limit_mbps,created_at,first_online_at FROM community_nodes`).all();
     const data = rows.map(row => {
       const state = this.nodes.get(row.id);
-      return { row, state, geo: state?.geo ?? this.geo(row.ip), ...summarize(row, state) };
+      return { row, state, geo: this.geo(row.ip), ...summarize(row, state) };
     });
     const totals = data.reduce((acc, node) => {
       acc[node.available ? "available" : "unavailable"]++;
@@ -1370,8 +1475,15 @@ export class CommunityRelay {
     }
     const by = field => this.db.prepare(`SELECT ${field} AS name, ${channelTotals}
       FROM community_daily WHERE day=? AND ${field}<>'' GROUP BY ${field} ORDER BY name`).all(day);
+    const regions = new Map();
+    for (const row of by("region")) {
+      const name = placeName(row.name);
+      const total = regions.get(name) ?? { name, succeeded: 0, failed: 0, unassigned: 0 };
+      for (const key of ["succeeded", "failed", "unassigned"]) total[key] += row[key];
+      regions.set(name, total);
+    }
     const publicNodes = data.map(({ row, geo, available, health, connection, forwarding, relayRevision, tier, activeUsers, inBps, outBps }) =>
-      ({ name: row.name, label: row.name, region: geo.region || "未知",
+      ({ name: row.name, label: row.name, region: locationName(geo) || "未知",
         isp: geo.isp || "未知", available, health, connection, forwarding, relayRevision, tier, activeUsers, inBps, outBps }));
     let nodes, mapGroups;
     if (owner) {
@@ -1379,6 +1491,9 @@ export class CommunityRelay {
         sum(d.upstream) AS ingress, sum(d.downstream) AS egress FROM community_daily d
         INNER JOIN community_nodes n ON n.id=d.node WHERE d.day=? AND n.owner=? GROUP BY d.node`)
         .all(day, owner).map(row => [row.node, row]));
+      const interruptions = new Map(this.db.prepare(`SELECT f.node,f.count FROM community_attempt_failures f
+        INNER JOIN community_nodes n ON n.id=f.node WHERE f.day=? AND f.stage='interrupted' AND n.owner=?`)
+        .all(day, owner).map(row => [row.node, row.count]));
       const ownNodes = data.filter(entry => entry.row.owner === owner);
       for (const { row } of ownNodes) {
         const traffic = pending?.get(row.id);
@@ -1400,25 +1515,30 @@ export class CommunityRelay {
         firstOnlineAt: row.first_online_at || null,
         unconnectedExpiresAt: row.created_at > 0 && !row.first_online_at ? row.created_at + UNCONNECTED_NODE_TTL : null,
         location: this.nodeLocation(geo),
-        speed: state?.speed ?? [], ...metrics, today: daily.get(row.id) ?? { succeeded: 0, failed: 0, ingress: 0, egress: 0 }
+        speed: (state?.speed ?? []).map(result => ({ ...result, region: placeName(result.region) })), ...metrics, today: {
+          succeeded: 0, failed: 0, ingress: 0, egress: 0, ...daily.get(row.id), interrupted: interruptions.get(row.id) ?? 0
+        }
       }));
       mapGroups = networkMapGroups(data, owner);
     }
-    const geoAttribution = [this.city, this.asn].some(db => /^db-?ip\b/i.test(db?.metadata?.databaseType ?? "")) ? "db-ip" : null;
-    return { at: now, totals: { ...totals, ...dayTotals, attemptFailures: this.attemptFeedback.totals(day) }, regions: by("region"), networks: by("isp"), publicNodes, nodes, mapGroups, geoAttribution };
+    const sessions = this.sessionStats.totals(day);
+    return { at: now, totals: { ...totals, ...dayTotals, sessions, attemptFailures: this.attemptFeedback.totals(day) },
+      regions: [...regions.values()], networks: by("isp"), publicNodes, nodes, mapGroups };
   }
 
   nodeLocation(geo) {
-    return { country: geo.country || "", region: geo.region || "", city: geo.city || "",
+    return { country: geo.country || "", countryName: countryName(geo.country), region: geo.region || "", city: geo.city || "",
       latitude: Number.isFinite(geo.lat) ? geo.lat : null, longitude: Number.isFinite(geo.lon) ? geo.lon : null,
       accuracyKm: Number.isFinite(geo.accuracyKm) ? geo.accuracyKm : null };
   }
 
   clientNodeInfo(state) {
-    const { country, isp } = state.geo;
-    let { region, city } = state.geo;
+    const geo = this.geo(state.node.ip);
+    const { country, isp } = geo;
+    let { region, city } = geo;
+    if (!region && !city) region = countryName(country) || "未知";
     const samePlace = region && city && region.toLowerCase() === city.toLowerCase();
-    const base = samePlace ? region : [region, city].filter(Boolean).join(" · ");
+    const base = samePlace ? region : [region, city].filter(Boolean).join(" - ");
     const ordinal = this.lifecycle.regionNumber(state.node.id, base || country || "未知");
     if (ordinal > 1) {
       if (city && !samePlace) city = `${city} ${ordinal}`;

@@ -11,6 +11,7 @@ import { StorageReadUnavailable } from "./account-storage.mjs";
 import { deviceAnnotationsBodyLimit, deviceAnnotationsPath, parseDeviceNote, validDeviceTagColor } from "./device-annotations.mjs";
 import { accountMessagePath, messageCenterPath, messageReadBodyLimit, messageReadPath, parseMessageId } from "./message-center.mjs";
 import { isIP } from "node:net";
+import { locationName } from "./relay-geo.mjs";
 var __defProp = Object.defineProperty;
 var __name = (target, value) => __defProp(target, "name", { value, configurable: true });
 
@@ -219,7 +220,10 @@ function evaluateVersionCompatibility(cfg, clientVersionRaw, hostVersionRaw) {
   }
   const cStr = clientVer.normalized;
   const hStr = hostVer.normalized;
-  if (compareSemver(clientVer, REMOTE_PROTOCOL_VERSION) < 0 || compareSemver(hostVer, REMOTE_PROTOCOL_VERSION) < 0) {
+  const incompatible = cfg.legacySignal
+    ? (compareSemver(clientVer, LEGACY_PROTOCOL_SPLIT) < 0) !== (compareSemver(hostVer, LEGACY_PROTOCOL_SPLIT) < 0)
+    : compareSemver(clientVer, REMOTE_PROTOCOL_VERSION) < 0 || compareSemver(hostVer, REMOTE_PROTOCOL_VERSION) < 0;
+  if (incompatible) {
     return { compatible: false, code: "VERSION_INCOMPATIBLE", clientVersion: cStr, hostVersion: hStr,
       reason: VERSION_COMPATIBILITY_MESSAGE };
   }
@@ -503,9 +507,20 @@ var MIN_SUPPORTED_CLIENT_SEMVER = parseSemver(MIN_SUPPORTED_CLIENT_VERSION);
 var REMOTE_PROTOCOL_VERSION = MIN_SUPPORTED_CLIENT_SEMVER;
 var BLOCKED_CLIENT_VERSION_RANGE = `<${MIN_SUPPORTED_CLIENT_VERSION}`;
 var SUPPORTED_CLIENT_VERSION_RANGE = `>=${MIN_SUPPORTED_CLIENT_VERSION}`;
-function isSupportedClientVersion(raw, limits) {
+const LEGACY_MINIMUM = parseSemver("1.3.0.0");
+const LEGACY_PROTOCOL_SPLIT = parseSemver("1.3.1.0");
+const AGREEMENT_CLIENT_VERSION = parseSemver("1.4.0.0");
+
+function isLegacyClientVersion(raw) {
+  const version = parseSemver(raw);
+  return version !== null && compareSemver(version, AGREEMENT_CLIENT_VERSION) < 0;
+}
+
+function isSupportedClientVersion(raw, limits, legacy = false) {
   const v = parseSemver(raw);
   if (!v) return false;
+  if (legacy && compareSemver(v, MIN_SUPPORTED_CLIENT_SEMVER) < 0)
+    return compareSemver(v, LEGACY_MINIMUM) >= 0 && !matchesAnyExpr(v, limits?.blocked);
   const configured = limits ? parseSemver(limits.minimum) : MIN_SUPPORTED_CLIENT_SEMVER;
   return compareSemver(v, MIN_SUPPORTED_CLIENT_SEMVER) >= 0 && compareSemver(v, configured) >= 0 &&
     !matchesAnyExpr(v, limits?.blocked);
@@ -514,34 +529,12 @@ function isSupportedClientVersion(raw, limits) {
 
 var QR_ANDROID_PACKAGE = "com.osmium.osmium_mobile";
 var QR_APP_SCHEME = "osmium";
-var QR_COUNTRY_NAMES = Object.freeze({
-  CN: "\u4E2D\u56FD",
-  HK: "\u4E2D\u56FD\u9999\u6E2F",
-  MO: "\u4E2D\u56FD\u6FB3\u95E8",
-  TW: "\u4E2D\u56FD\u53F0\u6E7E",
-  US: "\u7F8E\u56FD",
-  JP: "\u65E5\u672C",
-  KR: "\u97E9\u56FD",
-  SG: "\u65B0\u52A0\u5761",
-  GB: "\u82F1\u56FD",
-  DE: "\u5FB7\u56FD",
-  FR: "\u6CD5\u56FD",
-  CA: "\u52A0\u62FF\u5927",
-  AU: "\u6FB3\u5927\u5229\u4E9A",
-  RU: "\u4FC4\u7F57\u65AF",
-  NL: "\u8377\u5170"
-});
 function extractClientGeo(request) {
   const cf = request.cf || {};
   const country = (request.headers.get("X-Osmium-Geo-Country") || cf.country || "").trim().toUpperCase().slice(0, 16);
   const region = (request.headers.get("X-Osmium-Geo-Region") || cf.region || "").trim().slice(0, 64);
   const city = (request.headers.get("X-Osmium-Geo-City") || cf.city || "").trim().slice(0, 64);
-  const countryLabel = QR_COUNTRY_NAMES[country] || country;
-  const parts = [];
-  if (countryLabel && countryLabel !== "XX" && countryLabel !== "T1") parts.push(countryLabel);
-  if (region && region.toLowerCase() !== countryLabel.toLowerCase()) parts.push(region);
-  if (city && city.toLowerCase() !== region.toLowerCase()) parts.push(city);
-  return parts.join(" / ");
+  return locationName({ country, region, city }, true);
 }
 __name(extractClientGeo, "extractClientGeo");
 __name2(extractClientGeo, "extractClientGeo");
@@ -1112,7 +1105,7 @@ function normalizeTransportCaps(raw) {
   if (!Array.isArray(raw)) return [];
   const allowed =   new Set(["kcp-v1", "audio-sep-v2", "community-relay-v2", "community-relay-queue",
     "community-relay-recovery", "community-relay-quality-v1", "community-relay-path-v1",
-    "community-relay-overlap-v1", "chat-v1"]);
+    "community-relay-overlap-v1", "community-relay-wss-v1", "chat-v1"]);
   const out = [];
   const seen =   new Set();
   for (const item of raw) {
@@ -1630,10 +1623,13 @@ var OsmiumSignalingHub = class extends DurableObject {
     const hostVersion = host?.clientVersion;
     const policy = limits ? { ...this.versionConfig, globalMinVersion: parseSemver(limits.minimum),
       blockedVersions: limits.blocked, rules: this.releaseVersionRules } : this.versionConfig;
-    if (!isSupportedClientVersion(clientVersion, limits) || !isSupportedClientVersion(hostVersion, limits)) {
+    const legacy = client?.legacySignal === true;
+    if (legacy !== (host?.legacySignal === true) || !isSupportedClientVersion(clientVersion, limits, legacy) ||
+        !isSupportedClientVersion(hostVersion, limits, legacy)) {
       return { compatible: false, code: "VERSION_UNSUPPORTED", reason: "VERSION_UNSUPPORTED" };
     }
-    return evaluateVersionCompatibility(policy, clientVersion, hostVersion);
+    return evaluateVersionCompatibility(legacy ? { ...policy, legacySignal: true, globalMinVersion: LEGACY_MINIMUM,
+      blockedVersions: limits?.blocked ?? [], rules: this.releaseVersionRules } : policy, clientVersion, hostVersion);
   }
   _initDoSqliteSchema() {
 
@@ -1645,7 +1641,7 @@ var OsmiumSignalingHub = class extends DurableObject {
       try {
         const meta = ws.deserializeAttachment();
         if (meta && meta.deviceId) {
-          if (!isSupportedClientVersion(typeof meta.clientVersion === "string" ? meta.clientVersion : "", this.env.RELEASE_UPDATES?.limits)) {
+          if (!isSupportedClientVersion(typeof meta.clientVersion === "string" ? meta.clientVersion : "", this.env.RELEASE_UPDATES?.limits, meta.legacySignal === true)) {
             try {
               this._sendError(ws, ERR.VERSION_UNSUPPORTED);
               ws.close(4023, "Client version unsupported");
@@ -4211,6 +4207,12 @@ var OsmiumSignalingHub = class extends DurableObject {
     );
     const clientIp = this._punchIpv4(session, client, hostEntry, samePublicNetwork);
     const hostIp = this._punchIpv4(session, hostEntry, client, samePublicNetwork);
+    const community = this.env.COMMUNITY_RELAY;
+    const mainlandHints = session.fastP2pRecovery && session.clientUserId && this.policy.relay && this.policy.direct &&
+      !session.relayOnly && !session.fileWorkspace && !session.webController && !session.webrtcRequested &&
+      session.encryptedKeyExchange && negotiatedCaps.includes("community-relay-v2")
+      ? community?.mainlandHints?.(client, hostEntry) : null;
+    const mainlandP2p = mainlandHints === undefined ? undefined : mainlandHints !== null;
     const { clientDelayMs, hostDelayMs } = this._computePunchDelays(client, hostEntry);
     const chatSupported = Boolean(
       !session.extendedDisplay &&
@@ -4245,6 +4247,8 @@ var OsmiumSignalingHub = class extends DurableObject {
       hostTransportCaps,
       fileWorkspace: session.fileWorkspace,
       encryptedKeyExchange: session.encryptedKeyExchange === true,
+      mainlandP2p,
+      mainlandHints,
       relayOnly: session.relayOnly === true,
       webController: session.webController === true,
       chatSupported,
@@ -4268,6 +4272,8 @@ var OsmiumSignalingHub = class extends DurableObject {
       kcpEnabled,
       samePublicNetwork,
       chatSupported,
+      mainlandP2p,
+      mainlandHint: mainlandHints?.client,
       punchDelayMs: clientDelayMs
     });
     sendJson(hostEntry.ws, {
@@ -4283,6 +4289,8 @@ var OsmiumSignalingHub = class extends DurableObject {
       kcpEnabled,
       samePublicNetwork,
       chatSupported,
+      mainlandP2p,
+      mainlandHint: mainlandHints?.host,
       punchDelayMs: hostDelayMs
     });
     return true;
@@ -4355,10 +4363,12 @@ var OsmiumSignalingHub = class extends DurableObject {
     }
     return errJson(404, ERR.NOT_FOUND);
   }
-  openSignal(request) {
-    if (!isSupportedClientVersion(request.headers.get("X-Client-Version"), this.env.RELEASE_UPDATES?.limits))
-      return errJson(426, ERR.VERSION_UNSUPPORTED);
+  openSignal(request, upgraded = false) {
     const url = new URL(request.url);
+    const legacySignal = upgraded && url.origin === this.env.OSMIUM_LEGACY_API_ORIGIN;
+    const version = request.headers.get("X-Client-Version");
+    if ((!legacySignal || version) && !isSupportedClientVersion(version, this.env.RELEASE_UPDATES?.limits, legacySignal))
+      return errJson(426, ERR.VERSION_UNSUPPORTED);
     const now = Date.now();
     this._pruneTimedOutDevices(now);
     const wsOriginHeader = (request.headers.get("Origin") || "").trim();
@@ -4387,6 +4397,7 @@ var OsmiumSignalingHub = class extends DurableObject {
       accountLocked: false,
       observedIp: wsClientIp,
       wsOrigin: url.origin,
+      legacySignal,
       wsClientOrigin: wsOriginHeader,
       tokenScope: null,
       connectedAt: now,
@@ -4454,7 +4465,7 @@ var OsmiumSignalingHub = class extends DurableObject {
       if (!currentEntry || currentEntry.ws !== ws) {
         return;
       }
-      if (!isSupportedClientVersion(typeof currentEntry.info?.clientVersion === "string" ? currentEntry.info.clientVersion : "", this.env.RELEASE_UPDATES?.limits)) {
+      if (!isSupportedClientVersion(typeof currentEntry.info?.clientVersion === "string" ? currentEntry.info.clientVersion : "", this.env.RELEASE_UPDATES?.limits, currentEntry.info.legacySignal === true)) {
         this._sendError(ws, ERR.VERSION_UNSUPPORTED, typeof msg.sessionId === "string" ? msg.sessionId : null);
         this._handleSocketClosed(ws);
         try {
@@ -4505,7 +4516,7 @@ var OsmiumSignalingHub = class extends DurableObject {
     const tracker = new D1UsageTracker();
     try {
       if (deviceId && !isWebWsSession && msg.routeIpv4 !== undefined && ROUTING_IPV4_MESSAGES.has(msg.type)) {
-        this.env.COMMUNITY_RELAY?.setRoutingIpv4(ws, msg.routeIpv4, meta.observedIp);
+        this.env.COMMUNITY_RELAY?.setRoutingIpv4(ws, msg.routeIpv4);
       }
       switch (msg.type) {
         case "ping": {
@@ -4554,7 +4565,7 @@ var OsmiumSignalingHub = class extends DurableObject {
             return;
           }
           const clientVerStr = typeof msg.clientVersion === "string" ? msg.clientVersion.trim() : "";
-          if (!isSupportedClientVersion(clientVerStr, this.env.RELEASE_UPDATES?.limits)) {
+          if (!isSupportedClientVersion(clientVerStr, this.env.RELEASE_UPDATES?.limits, meta.legacySignal === true)) {
             this._sendError(ws, ERR.VERSION_UNSUPPORTED);
             try {
               ws.close(4023, "Client version unsupported");
@@ -4819,6 +4830,7 @@ var OsmiumSignalingHub = class extends DurableObject {
             capabilities: sanitizeCapabilities(msg.capabilities),
             observedIp: meta.observedIp || "unknown",
             wsOrigin: meta.wsOrigin || readPublicOrigin(this.env),
+            legacySignal: meta.legacySignal === true,
             wsClientOrigin: meta.wsClientOrigin || "",
             tokenScope: authUser?.tokenScope || (isWebToken ? "web" : null),
             secretHmac: effectiveSecretHmac,
@@ -4845,7 +4857,7 @@ var OsmiumSignalingHub = class extends DurableObject {
             ws,
             info
           });
-          if (!isWebToken) this.env.COMMUNITY_RELAY?.setRoutingIpv4(ws, msg.routeIpv4, info.observedIp);
+          if (!isWebToken) this.env.COMMUNITY_RELAY?.setRoutingIpv4(ws, msg.routeIpv4);
           if ((existing || existingOffline) && !allowsRemoteInput(info)) {
             this._restrictPendingInput(newDeviceId, !info.allowRemote);
           }
@@ -5243,6 +5255,10 @@ var OsmiumSignalingHub = class extends DurableObject {
               hostDeviceId: targetId, code: "FILE_TRANSFER_NOT_ALLOWED" });
             return;
           }
+          if (!fileWorkspace && this.policy.relay && authUser.id) {
+            this.env.COMMUNITY_RELAY?.warmRoutingEndpoint(controller);
+            this.env.COMMUNITY_RELAY?.warmRoutingEndpoint(target);
+          }
           this._savePendingSession({
             sessionId: msg.sessionId,
             fileWorkspace,
@@ -5264,6 +5280,7 @@ var OsmiumSignalingHub = class extends DurableObject {
             relayOnly,
             webController,
             forceEncryption,
+            fastP2pRecovery: msg.fastP2pRecovery === true,
             clientSupportsBoundAuth: msg.boundAuth === true,
             boundAuth: false,
             authVerified: false,
@@ -5557,6 +5574,8 @@ var OsmiumSignalingHub = class extends DurableObject {
                 transportCaps: negotiatedCaps,
                 kcpEnabled: negotiatedCaps.includes("kcp-v1"),
                 samePublicNetwork,
+                mainlandP2p: active.mainlandP2p,
+                mainlandHint: active.mainlandHints?.[isClientSender ? "client" : "host"],
                 chatSupported: this.policy.direct && active.chatSupported === true,
                 punchDelayMs: 0
               });
@@ -5778,6 +5797,8 @@ var OsmiumSignalingHub = class extends DurableObject {
                 routeId: route?.routeId ?? "", unavailable: !route,
                 replacement: Boolean(route?.parent),
                 browserProof: Boolean(route?.node.browserProof),
+                legacyBrowserAuth: Boolean(active.webController && route?.allowWss && route.node.legacyMedia &&
+                  route.node.browserRelay && !route.node.browserProof),
                 code: reason === "account_limit" ? ERR.RATE_LIMITED : undefined,
                 bitrateKbps: route ? community.videoKbps(route.grant) : undefined,
                 relayNode,
@@ -5824,6 +5845,10 @@ var OsmiumSignalingHub = class extends DurableObject {
           const controller = community.routingEndpoint(clientPeer, active.webController === true);
           const host = community.routingEndpoint(hostPeer);
           community.request({ sid, channel, clientIp: controller.ip, hostIp: host.ip,
+            qualityFallback: active.mainlandP2p === true && channel === "video" &&
+              deviceId === active.clientId && msg.qualityFallback === true,
+            legacyMedia: clientPeer?.info.legacySignal === true && hostPeer?.info.legacySignal === true,
+            allowWss: capabilities.includes("community-relay-wss-v1"),
             clientPathKey: controller.pathKey, hostPathKey: host.pathKey,
             user: active.clientUserId, hostUser: active.hostUserId, webController: active.webController === true,
             measureQuality: active.clientTransportCaps?.includes("community-relay-quality-v1"),
@@ -5841,7 +5866,8 @@ var OsmiumSignalingHub = class extends DurableObject {
               !this._limitSignaling("ws_relay_status", deviceId, now).ok) break;
           const { ip, pathKey } = community.routingEndpoint(peer, isWebWsSession);
           if (msg.type === "relay_path_request") {
-            const probe = community.startPathProbe(deviceId, ip, isWebWsSession, pathKey, peer.info.observedIp);
+            const probe = community.startPathProbe(deviceId, ip, isWebWsSession, pathKey, peer.info.observedIp,
+              peer.info.legacySignal === true, normalizeTransportCaps(msg.transportCaps).includes("community-relay-wss-v1"));
             if (probe) sendJson(ws, probe);
           } else {
             community.reportPathProbe(deviceId, msg.probeId, msg.results, ip, peer.info.userId || deviceId, pathKey);
@@ -7114,7 +7140,7 @@ var worker_default = {
         return errJson(405, ERR.INVALID_INPUT, { Allow: "GET" });
       }
       const reqClientVer = (request.headers.get("X-Client-Version") || "").trim();
-      if (!isSupportedClientVersion(reqClientVer, env.RELEASE_UPDATES?.limits)) {
+      if (!isSupportedClientVersion(reqClientVer, env.RELEASE_UPDATES?.limits, url.origin === env.OSMIUM_LEGACY_API_ORIGIN)) {
         return errJson(426, ERR.VERSION_UNSUPPORTED);
       }
       if (!env.MESSAGE_CENTER) return errJson(503, ERR.INTERNAL_ERROR);
@@ -7234,6 +7260,7 @@ const { helpers, methods } = createCoreSecurity({
   getUtcDateKey,
   isPlainObject,
   isSupportedClientVersion,
+  isLegacyClientVersion,
   isWebOsVersion,
   isWebClientOrigin,
   normalizeId,

@@ -1,7 +1,7 @@
 <div id="admin-workspace">
   <header class="titlebar">
-    <div class="brand"><img src="/logo.png" alt="">Osmium 管理平台</div>
-    <button id="logout" type="button">退出登录</button>
+    <div class="brand"><img src="/logo.png" alt="">Osmium管理平台</div>
+    <button id="leave" type="button">离开工作台</button>
   </header>
   <div class="shell">
     <nav class="sidebar" aria-label="管理工作台">
@@ -9,11 +9,11 @@
       <a id="bandwidth-link" href="#bandwidth" hidden><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><path d="M3 15a7 7 0 1 1 14 0H3zm7-2 3-4m-8 3h1m3-4v1m4 3h2"/></svg>节点带宽</a>
       <a id="config-link" href="#config" hidden><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><path d="M4 5h12M4 10h12M4 15h12M7 3v4m6 1v4m-6 1v4"/></svg>主服务设置</a>
       <a id="runtime-link" href="#runtime" hidden><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><path d="M17 9a7 7 0 1 0-2 6M17 4v5h-5M10 14V6m-3 3 3-3 3 3"/></svg>主服务热更新</a>
-      <a id="token-link" href="#access"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><circle cx="7" cy="8" r="4"/><path d="M11 8h6v3m-3-3v3"/></svg>管理员令牌</a>
+      <a id="certificate-link" href="#access"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><circle cx="7" cy="8" r="4"/><path d="M11 8h6v3m-3-3v3"/></svg>管理证书</a>
     </nav>
     <main class="workspace">
       <div class="content">
-        <header class="page-heading"><h1 id="workspace-title">管理员令牌</h1></header>
+        <header class="page-heading"><h1 id="workspace-title">贡献者账户</h1></header>
         <p id="admin-status" class="notice" role="status" hidden></p>
         <section class="panel" id="accounts" aria-labelledby="accounts-title" hidden>
           <h2 id="accounts-title">创建贡献者账户</h2>
@@ -73,13 +73,11 @@
           </form>
           <h2>最近操作</h2><div class="form-stack" id="runtime-events"></div>
         </section>
-        <section class="panel form-stack" id="access" aria-label="管理员令牌">
-          <p class="muted" id="rotation-required" hidden>请先生成新的管理员令牌。</p>
-          <div class="actions"><button class="primary" id="rotate" type="button">轮换令牌</button></div>
-          <div class="form-stack" id="new-token" hidden>
-            <label>新令牌<input id="generated" readonly spellcheck="false" autocomplete="off"></label>
-            <div class="actions"><button id="copy" type="button">复制令牌</button><button id="dismiss" type="button">关闭</button></div>
-          </div>
+        <section class="panel form-stack" id="access" aria-label="管理证书" hidden>
+          <h2>已通过双向TLS验证</h2>
+          <p class="muted">客户端证书SHA-256指纹</p>
+          <code id="fingerprint"></code>
+          <p class="muted">离开工作台后，请关闭SSH隧道以结束管理访问。</p>
         </section>
       </div>
     </main>

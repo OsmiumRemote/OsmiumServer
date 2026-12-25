@@ -78,26 +78,38 @@ function drawMetrics(target, metrics) {
   }));
 }
 
+const counterTime = new Intl.DateTimeFormat("zh-CN", { timeStyle: "medium", timeZone: "Asia/Shanghai", hourCycle: "h23" });
+
+function counterWindow(startedAt) {
+  if (!startedAt) return "今日按北京时间统计";
+  return `今日自北京时间${counterTime.format(startedAt)}起统计`;
+}
+
+function drawSessions(t) {
+  const s = t.sessions;
+  if (!s) return;
+  get("session-window").textContent = counterWindow(s.startedAt);
+  drawMetrics(get("session-totals"), [
+    ["中转会话", number.format(s.total), "按首次申请视频中转的会话统计，重试不重复计数"],
+    ["曾接通", number.format(s.connected), "视频通道两端均就绪，后续中断仍保留接通记录"],
+    ["接入中", number.format(s.pending), "仍在分配节点、排队或重试"],
+    ["未能接通", number.format(s.unavailable), "已停止分配，视频通道始终未接通"],
+    ["接通前结束", number.format(s.ended), "包括提前退出，不计入未能接通"],
+    ["接通后曾中断", number.format(s.interrupted), `已计入曾接通，其中${number.format(s.recovered)}个曾重新接通`]
+  ]);
+}
+
 function drawOverview(stats) {
   const t = stats.totals;
-  const stages = t.attemptFailures;
-  const failures = stages ? [
-    `准备 ${number.format(stages.prepare)}`,
-    `接入 ${number.format(stages.connect)}`,
-    `已连接后中断 ${number.format(stages.interrupted)}`
-  ] : [];
-  const earlier = stages ? t.failed - stages.prepare - stages.connect - stages.interrupted : 0;
-  if (earlier > 0) failures.push(`未分类 ${number.format(earlier)}`);
-  failures.push(`未分配 ${number.format(t.unassigned)}`);
   drawMetrics(get("totals"), [
     ["在线中转用户", number.format(t.activeUsers)],
     ["心跳在线节点", `${number.format(t.online)} / ${number.format(t.available + t.unavailable)}`,
-      `${number.format(t.available)} 个可分配新连接`],
-    ["实时入口", size(t.inBps, "bit/s")], ["实时出口", size(t.outBps, "bit/s")],
+      "在线节点数 / 登记节点数"],
     ["今日中转流量", size(t.ingress + t.egress, "B")],
-    ["今日节点通道成功 / 失败", `${number.format(t.succeeded)} / ${number.format(t.failed)}`,
-      failures.join(" / ")]
+    ["实时入口", size(t.inBps, "bit/s")], ["实时出口", size(t.outBps, "bit/s")],
+    ["可分配节点", number.format(t.available)]
   ]);
+  drawSessions(t);
   table(get("public-nodes"), ["节点名称", "地区", "运营商", "等级", "运行版本", "心跳", "新连接分配", "转发状态", "用户", "入口", "出口"],
     stats.publicNodes.map(n => [make("span", n.name ?? n.label, "global-node-name"), n.region, n.isp, tiers[n.tier] ?? "—", relayRevisionLabel(n),
       make("span", connectionLabel[n.connection], n.connection === "online" ? "mark online" : "mark"),
@@ -105,30 +117,42 @@ function drawOverview(stats) {
 }
 
 function drawConnections(stats) {
+  const t = stats.totals;
+  const stages = t.attemptFailures;
+  get("attempt-window").textContent = counterWindow(t.sessions?.channelStartedAt);
+  drawMetrics(get("attempt-totals"), [
+    ["通道接通次数", number.format(t.succeeded), "双方均已就绪"],
+    ["接通前失败次数", number.format(stages.prepare + stages.connect),
+      `准备失败${number.format(stages.prepare)}次，接入失败${number.format(stages.connect)}次`],
+    ["接通后中断次数", number.format(stages.interrupted), "与接通前失败分开统计"],
+    ["未分配次数", number.format(t.unassigned), "未分配到任何节点"]
+  ]);
   for (const type of ["regions", "networks"]) {
-    table(get(type), [type === "regions" ? "地区" : "运营商", "通道成功", "通道失败", "未分配"],
+    table(get(type), [type === "regions" ? "地区" : "运营商", "接通次数", "异常次数（含中断）", "未分配次数"],
       stats[type].map(n => [n.name, number.format(n.succeeded), number.format(n.failed), number.format(n.unassigned)]));
   }
 }
 
 const percent = value => Number.isFinite(value) ? `${number.format(value)}%` : "—";
 
-function drawNodes(nodes) {
+function drawNodes(nodes, sessions) {
+  get("node-window").textContent = counterWindow(sessions?.channelStartedAt);
   const nodeList = nodes.map(n => {
     const card = make("article", undefined, "node"), action = make("button", "移除", "danger");
     const status = [connectionLabel[n.connection], routeLabel(n), tiers[n.tier]].filter(Boolean).join(" / ");
     card.append(make("h3", n.name), make("p", status, n.connection === "online" ? "good" : "muted"),
-      make("p", `${n.hostname ?? n.ip}${n.ddns ? "（DDNS）" : ""} · 管理 ${n.managementPort} · 用户 ${n.userPort}`),
-      make("p", `实时用户 ${n.activeUsers} · 今日用户 ${n.dailyUsers} · 本月用户 ${n.monthlyUsers}`),
-      make("p", `入口 ${size(n.inBps, "bit/s")} · 出口 ${size(n.outBps, "bit/s")}`),
-      make("p", `CPU ${percent(n.cpuPercent)} · 内存 ${percent(n.memoryPercent)}`),
-      make("p", `今日通道成功 ${number.format(n.today.succeeded)} · 失败 ${number.format(n.today.failed)} · 流量 ${size(n.today.ingress + n.today.egress, "B")}`),
+      make("p", `${n.hostname ?? n.ip}${n.ddns ? "（DDNS）" : ""} - 管理 ${n.managementPort} - 用户 ${n.userPort}`),
+      make("p", `实时用户 ${n.activeUsers} - 今日用户 ${n.dailyUsers} - 本月用户 ${n.monthlyUsers}`),
+      make("p", `入口 ${size(n.inBps, "bit/s")} - 出口 ${size(n.outBps, "bit/s")}`),
+      make("p", `CPU ${percent(n.cpuPercent)} - 内存 ${percent(n.memoryPercent)}`),
+      make("p", `今日通道接通${number.format(n.today.succeeded)}次 - 接通前失败${number.format(Math.max(0, n.today.failed - n.today.interrupted))}次 - 接通后中断${number.format(n.today.interrupted)}次`),
+      make("p", `今日流量 ${size(n.today.ingress + n.today.egress, "B")}`),
       make("p", "运行版本 " + relayRevisionLabel(n)),
-      make("p", n.pingMs === null ? n.id : `${n.id} · 主服务 RTT ${n.pingMs} ms`));
+      make("p", n.pingMs === null ? n.id : `${n.id} - 主服务 RTT ${n.pingMs} ms`));
     if (n.speed.length) {
       const samples = make("ul");
       for (const s of n.speed) samples.append(make("li",
-        `${s.region} / ${s.isp} · ${Math.round(s.latencyMs)} ms · ${s.mbps.toFixed(1)} Mbit/s`));
+        `${s.region} / ${s.isp} - ${Math.round(s.latencyMs)} ms - ${s.mbps.toFixed(1)} Mbit/s`));
       card.append(samples);
     }
     action.addEventListener("click", () => {
@@ -163,9 +187,9 @@ function drawNodes(nodes) {
     pause.setAttribute("aria-checked", String(n.paused));
     pause.disabled = pendingPause.has(n.id);
     pause.onclick = () => void setPaused(n, pause);
-    card.append(make("p", `上行上限 ${n.uploadLimitMbps} Mbit/s · 下行上限 ${n.downloadLimitMbps} Mbit/s`));
+    card.append(make("p", `上行上限 ${n.uploadLimitMbps} Mbit/s - 下行上限 ${n.downloadLimitMbps} Mbit/s`));
     if (n.unconnectedExpiresAt) {
-      card.append(make("p", `尚未上线 · 若未上线将于 ${time.format(n.unconnectedExpiresAt)} 自动删除`, "muted"));
+      card.append(make("p", `尚未上线 - 若未上线将于 ${time.format(n.unconnectedExpiresAt)} 自动删除`, "muted"));
     }
     const actions = make("div", undefined, "actions");
     actions.append(pause, edit, action);
@@ -207,9 +231,8 @@ async function update() {
       if (page === "observations") await drawObservations(stats);
       if (page === "overview") drawOverview(stats);
       if (page === "connections") drawConnections(stats);
-      if (page === "nodes") drawNodes(stats.nodes);
+      if (page === "nodes") drawNodes(stats.nodes, stats.totals.sessions);
       if (page === "map") {
-        get("db-ip-credit").hidden = stats.geoAttribution !== "db-ip";
         refreshNodeMap(stats.nodes, stats.mapGroups);
       }
     }

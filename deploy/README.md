@@ -30,12 +30,12 @@ deploy/
 ├── Dockerfile.relay       中继节点镜像(两种方式共用)
 ├── templates/             运行时数据模板(首次部署复制为 data/)
 │   ├── certs/             证书占位(空)
-│   ├── server-data/geo/   GeoIP 占位(空)
+│   ├── server-data/       主服务端数据模板
 │   │   └── control-origin.json   中继控制通道入口模板(仅方式一)
 │   └── relay-data/node.json   节点配置模板(两种方式共用)
 └── data/                  实际运行时数据(整个目录不纳入版本控制)
     ├── certs/             证书 fullchain.pem、privkey.pem
-    ├── server-data/       osmium.db、geo/*.mmdb、control-origin.json(仅方式一)
+    ├── server-data/       osmium.db、control-origin.json(仅方式一)
     └── relay-data/        node.json、节点凭证等
 ```
 
@@ -118,16 +118,11 @@ chmod 644 deploy/data/certs/*.pem   # 中继容器以非 root 运行,证书与�
 
 主服务端、门户、中继用户端口共用同一张证书(SAN 含 `DOMAIN` 即可)。注意:主服务端与门户在启动时读取证书,续签后需重启容器生效(`docker compose restart`);中继侧每 60 秒自动重载,无需重启。
 
-#### 第 4 步:下载 GeoIP 数据库
+#### 第4步 检查在线IP归属地查询
 
-从 [db-ip.com](https://db-ip.com/db/download/ip-to-city-lite) 免费下载 Lite 版 **City** 与 **ASN** 两个数据库(官网页面提供许可条款、校验和与历史版本)。下方为**直链**(解压后共约 130MB,不宜入仓;链接按月版本化,更新时替换月份即可):
+主服务端直接并发查询在线服务，无需下载地址库。请允许服务器通过HTTPS访问`ip9.com.cn`、`www.i5p.com`、`whois.pconline.com.cn`和`api.myipdns.com`。
 
-```bash
-curl -O https://download.db-ip.com/free/dbip-city-lite-2026-12.mmdb.gz
-curl -O https://download.db-ip.com/free/dbip-asn-lite-2026-12.mmdb.gz
-gunzip -f dbip-city-lite-2026-12.mmdb.gz && mv dbip-city-lite-2026-12.mmdb deploy/data/server-data/geo/dbip-city-lite.mmdb
-gunzip -f dbip-asn-lite-2026-12.mmdb.gz && mv dbip-asn-lite-2026-12.mmdb deploy/data/server-data/geo/dbip-asn-lite.mmdb
-```
+每个来源对同一IP只投一票，按国家或地区、省、市逐级计票。平票时依次参考来源权重、行政区划码、有效期内的上次结果和信息完整度。收到一票即可显示，零票时显示未知。双方的投票结果指向同一省份时优先选择省内节点。票数较少时，如果双方实测省外线路明显更快且延迟更稳定，也可选择省外节点。查询结果只在内存中缓存，最长1小时。
 
 #### 第 5 步:配置中继控制通道入口
 
@@ -219,7 +214,7 @@ docker exec osmium-relay node -e "fetch('http://127.0.0.1:49382/health').then(r 
 | `MAIN_TLS_CERT` / `MAIN_TLS_KEY` | `/app/certs/*.pem` | 主服务端证书(容器内路径) |
 | `CONTRIBUTOR_TLS_CERT` / `CONTRIBUTOR_TLS_KEY` | `/app/certs/*.pem` | 门户证书(容器内路径) |
 | `RELAY_CONTROL_ORIGIN_FILE` | `/app/data/control-origin.json` | 中继控制通道入口文件(容器内路径) |
-| `RELAY_GEO_CITY_DB` / `RELAY_GEO_ASN_DB` | `/app/data/geo/dbip-*.mmdb` | GeoIP 容器内路径(文件放入 `data/server-data/geo/`) |
+| `RELAY_GEO_WEIGHTS_JSON` | `{}` | 可选的在线来源权重，支持`ip9`、`i5p`、`pconline`、`myipdns`。取值为0至10的整数，0表示停用，正数仅用于平票处理。 |
 | `RELAY_MAIN_ORIGIN` | `https://<DOMAIN>:<SERVER_PORT>` | 中继连接主服务端地址,由插值拼出 |
 | `RELAY_CONFIG_FILE` | `/app/data/node.json` | 节点配置文件(容器内路径) |
 | `RELAY_TLS_CERT` / `RELAY_TLS_KEY` | `/app/certs/*.pem` | 中继用户端口证书(容器内路径) |

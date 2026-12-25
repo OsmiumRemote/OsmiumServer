@@ -2,6 +2,7 @@ import worker, { OsmiumSignalingHub, sendCommunityOfflineNotice, sendLayoutShare
 import { CommunityRelay, isPublicIPv4 } from "./community-relay.mjs";
 import { RelayGeoIndex } from "./relay-geo.mjs";
 import { RelayNodeLifecycle } from "./relay-node-lifecycle.mjs";
+import { RelaySessionStats } from "./relay-observation.mjs";
 import { RelayAccountLimits } from "./relay-account-limits.mjs";
 import { RelayRoutingHealth } from "./relay-routing-health.mjs";
 import { createMessageCenter, messageReadBodyLimit, messageReadPath } from "./message-center.mjs";
@@ -60,6 +61,8 @@ export function createBusiness(shared, pin) {
     Object.setPrototypeOf(relay, CommunityRelay.prototype);
     Object.setPrototypeOf(relay.accountLimits, RelayAccountLimits.prototype);
     Object.setPrototypeOf(relay.lifecycle, RelayNodeLifecycle.prototype);
+    if (relay.sessionStats) Object.setPrototypeOf(relay.sessionStats, RelaySessionStats.prototype);
+    else relay.sessionStats = new RelaySessionStats(db, relay.maskKey, relay.clock);
     for (const state of relay.routingHealthStates()) Object.setPrototypeOf(state, RelayRoutingHealth.prototype);
     if (relay.geoIndex) {
       Object.setPrototypeOf(relay.geoIndex, RelayGeoIndex.prototype);

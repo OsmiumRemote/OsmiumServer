@@ -16,8 +16,8 @@ const password = (name, current = false) => field(current ? "初始密码" : "�
   autocomplete: current || state.stage === "anonymous" ? "current-password" : "new-password"
 });
 
-const codeField = text => field(text, "code", { inputmode: "numeric", pattern: "[0-9]{6}", maxlength: 6,
-  autocomplete: "one-time-code", required: true });
+const codeField = (text, describedBy) => field(text, "code", { inputmode: "numeric", pattern: "[0-9]{6}", maxlength: 6,
+  autocomplete: "one-time-code", "aria-describedby": describedBy, required: true });
 
 async function act(operation) {
   if (busy) return;
@@ -75,7 +75,8 @@ function render() {
           notice(status, "请求已提交，请查收验证码。");
           panel.querySelector('input[name="code"]').focus();
         });
-      }, { id: "send-code" }), codeField("邮箱验证码"));
+      }, { id: "send-code" }), codeField("邮箱验证码", "email-code-hint"),
+      element("small", { id: "email-code-hint", className: "muted" }, "若未收到验证码邮件，请检查垃圾箱。"));
     } else fields.push(password("password"));
     panel.replaceChildren(form(fields, "登录", async input => {
       email = input.email;

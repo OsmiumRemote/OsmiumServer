@@ -40,6 +40,14 @@ const publicUrl = new URL(PUBLIC_ORIGIN);
 if (!["http:", "https:"].includes(publicUrl.protocol) || publicUrl.username || publicUrl.password ||
     publicUrl.pathname !== "/" || publicUrl.search || publicUrl.hash) throw new Error("Invalid PUBLIC_ORIGIN");
 
+const legacyUrl = process.env.OSMIUM_LEGACY_API_ORIGIN ? new URL(process.env.OSMIUM_LEGACY_API_ORIGIN) : null;
+if (legacyUrl && (legacyUrl.protocol !== "https:" || legacyUrl.origin !== process.env.OSMIUM_LEGACY_API_ORIGIN ||
+    legacyUrl.origin === publicUrl.origin)) throw new Error("Invalid legacy API origin");
+
+function legacyIngress(req) {
+    return legacyUrl && req.headers.host?.toLowerCase() === legacyUrl.host && proxyTrust.secureRelayTraffic(req);
+}
+
 function sanitizeHostHeader(raw) {
     if (typeof raw !== "string") return "";
     const candidate = raw.trim();
@@ -54,8 +62,9 @@ function requestTarget(req) {
         ["TRACE", "TRACK", "CONNECT"].includes(req.method)) {
         throw Object.assign(new Error("Invalid request target"), { statusCode: 400 });
     }
-    const url = new URL(rawUrl, publicUrl);
-    if (url.origin !== publicUrl.origin || url.pathname !== rawUrl.split("?", 1)[0]) {
+    const origin = legacyIngress(req) ? legacyUrl : publicUrl;
+    const url = new URL(rawUrl, origin);
+    if (url.origin !== origin.origin || url.pathname !== rawUrl.split("?", 1)[0]) {
         throw Object.assign(new Error("Invalid request path"), { statusCode: 400 });
     }
     for (const name of ["host", "authorization", "origin", "x-stoken", "x-ltoken", "x-client-version", "x-osmium-client-scope", "x-osmium-channel", "x-osmium-ack", "x-osmium-seq", "x-osmium-poll"]) {
@@ -410,11 +419,15 @@ async function bootstrap() {
     server.maxHeadersCount = 64;
     config.register(server, "MAIN");
     config.register(contributor, "CONTRIBUTOR");
-    config.register(admin.server, "ADMIN");
+    if (admin.server) config.register(admin.server, "ADMIN", admin.trust);
 
+    const legacySockets = legacyUrl && new WebSocketServer({
+        noServer: true, maxPayload: 256 * 1024, perMessageDeflate: false, clientTracking: false
+    });
     server.on("upgrade", (req, socket, head) => {
         socket.on("error", () => {});
-        if (storageLink?.accept(req, socket, head)) return;
+        const legacy = legacyIngress(req);
+        if (!legacy && storageLink?.accept(req, socket, head)) return;
         if (req.url === "/internal/community-relay" && req.method === "GET" && !req.headers.origin) {
             try {
                 requestTarget(req);
@@ -422,6 +435,29 @@ async function bootstrap() {
                     const ip = extractVerifiedIp(req);
                     void communityRelay.handleUpgrade(req, socket, head, ip)
                         .catch(() => socket.destroy());
+                    return;
+                }
+            } catch {
+                return socket.destroy();
+            }
+        }
+        if (legacy && req.method === "GET" && req.headers.upgrade?.toLowerCase() === "websocket") {
+            try {
+                const url = requestTarget(req);
+                if (url.pathname === "/" || url.pathname === "/ws") {
+                    const adapter = runtime.current.hub.openSignal(buildWebRequest(req, url), true);
+                    if (!adapter._bindRawSocket) {
+                        const status = adapter.status || 403;
+                        return socket.end("HTTP/1.1 " + status + " " + (http.STATUS_CODES[status] || "Error") +
+                            "\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
+                    }
+                    const abort = () => adapter._abortBeforeBind(hub, doCtx);
+                    if (socket.destroyed || !socket.writable) return abort();
+                    socket.once("close", abort);
+                    legacySockets.handleUpgrade(req, socket, head, ws => {
+                        socket.off("close", abort);
+                        adapter._bindRawSocket(ws, hub, doCtx);
+                    });
                     return;
                 }
             } catch {
@@ -439,7 +475,7 @@ async function bootstrap() {
     contributor.listen(contributorPort, process.env.CONTRIBUTOR_HOST || "127.0.0.1", () => {
         console.log("[OsmiumServer] Contributor portal listening on port", contributorPort);
     });
-    admin.server.listen(admin.port, admin.host);
+    admin.server?.listen(admin.port, admin.host);
     reviewServer?.listen(reviewPort, "127.0.0.1", () => console.log(`[OsmiumServer] Layout review listening on port ${reviewPort}`));
     releaseServer?.listen(releasePort, "127.0.0.1", () => console.log(`[OsmiumServer] Release platform listening on port ${releasePort}`));
     console.info("[HotUpdate] Ready", runtime.status().current.slice(0, 12));
@@ -454,7 +490,7 @@ async function bootstrap() {
         events.close();
         const relayShutdown = communityRelay.shutdown();
         contributor.close();
-        admin.server.close();
+        admin.server?.close();
         reviewServer?.close();
         releaseServer?.close();
         await env.IMAGE_REVIEWS.close();

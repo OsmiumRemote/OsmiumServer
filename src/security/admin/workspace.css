@@ -2,7 +2,7 @@
 #admin-workspace .content { max-width: 960px; margin-inline: 0 auto; }
 #admin-workspace .panel { max-width: 650px; }
 #admin-workspace .form-stack label { max-width: 540px; }
-#generated { font-family: ui-monospace, Consolas, monospace; }
+#fingerprint { overflow-wrap: anywhere; font-family: ui-monospace, Consolas, monospace; }
 #bandwidth .section-heading h2 { margin-bottom: 0; }
 .form-field { display: grid; gap: 6px; max-width: 540px; font-weight: 600; }
 .node-combo { position: relative; min-width: 0; font-weight: 400; }

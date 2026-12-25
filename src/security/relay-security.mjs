@@ -1,6 +1,7 @@
 import { sampleRelayNodes } from "../relay-observation.mjs";
 import { createCipheriv, createDecipheriv } from "node:crypto";
 import { readFileSync } from "node:fs";
+import { Resolver } from "node:dns/promises";
 import { relayUpgradeRate } from "../hot/shared.mjs";
 import { relayNetwork } from "../relay-routing-health.mjs";
 
@@ -163,17 +164,30 @@ export function createRelaySecurity(dependencies) {
     return ++win.count <= 20;
   }
 
+  const pendingDiscovery = new Map();
+  const compatibilityDns = new Resolver({ timeout: 1200, tries: 2 });
   const methods = {
-    async controlRoute(id, nonce, now) {
+    async controlRoute(id, nonce, now, legacyRequest = false) {
       const direct = this.controlOriginFile ? JSON.parse(readFileSync(this.controlOriginFile, "utf8")) : null;
-      if (this.cdnControlOrigin) {
-        const records = await this.resolveControlEdges();
+      const origin = this.cdnControlOrigin;
+      if (origin) {
+        let pinnedHost = false;
+        if (legacyRequest && this.legacyApiOrigin) {
+          const last = pendingDiscovery.get(id);
+          pinnedHost = Boolean(last && now - last.at < 120_000 && last.nonce !== nonce &&
+            !this.nodes.get(id)?.online);
+          if (pendingDiscovery.size >= 1024) pendingDiscovery.delete(pendingDiscovery.keys().next().value);
+          pendingDiscovery.set(id, { at: now, nonce });
+        }
+        const records = pinnedHost
+          ? await compatibilityDns.resolve4(this.legacyApiOrigin.hostname + ".", { ttl: true })
+          : await this.resolveControlEdges();
         const edges = records.filter(({ address }) => isPublicIPv4(address) && address !== direct?.address);
         if (!edges.length) return null;
         const index = Number.parseInt(digest(id + nonce).slice(0, 8), 16) % edges.length;
         const { address, ttl } = edges[index];
-        return { address, port: Number(this.cdnControlOrigin.port || 443), ca: "",
-          endpoint: this.cdnControlOrigin.origin, expiresAt: now + Math.max(15, Math.min(300, ttl || 15)) * 1000 };
+        return { address, port: Number(origin.port || 443), ca: "",
+          endpoint: origin.origin, expiresAt: now + Math.max(15, Math.min(300, ttl || 15)) * 1000 };
       }
       const { address, port = 443, ca = "" } = direct ?? {};
       if (!isPublicIPv4(address) || !Number.isInteger(port) || port < 1 || port > 65535 ||
@@ -216,12 +230,18 @@ export function createRelaySecurity(dependencies) {
         key && equals(proof, keyFor(key, "request").toString("hex")));
       try {
         if (!credential) return respond(403);
-        const route = await this.controlRoute(id, nonce, now);
+        const legacyRequest = Boolean(this.legacyApiOrigin && req.headers.host === this.legacyApiOrigin.host);
+        const route = await this.controlRoute(id, nonce, now, legacyRequest);
         if (!route) return respond(503);
         const iv = randomBytes(12);
         const cipher = createCipheriv("aes-256-gcm", keyFor(credential, "response"), iv);
         const payload = JSON.stringify(route);
         const sealed = Buffer.concat([cipher.update(payload), cipher.final()]);
+        if (legacyRequest && route.endpoint) {
+          console.info("[community-relay] Control discovery", JSON.stringify({
+            node: this.displayNodeId(id), endpoint: route.endpoint
+          }));
+        }
         return respond(200, { iv: iv.toString("base64"), data: sealed.toString("base64"),
           tag: cipher.getAuthTag().toString("base64") });
       } catch {
@@ -364,7 +384,8 @@ export function createRelaySecurity(dependencies) {
       }
       return { status: 200, endpointChanged,
         configuration: endpointChanged ? { name, ip: hostname ? null : ip, hostname, ddns: Boolean(ddns),
-          managementPort: management_port, userPort: user_port } : undefined };
+          managementPort: management_port, userPort: user_port,
+          ...(this.cdnControlOrigin && { controlEndpoint: this.cdnControlOrigin.origin }) } : undefined };
     },
 
     async handleUpgrade(req, socket, head, sourceIp) {
@@ -440,8 +461,10 @@ export function createRelaySecurity(dependencies) {
       }
       const originKey = req.headers["x-osmium-origin-version"] === "2" ? sealOriginKey(this.maskKey, id, password) : null;
       node.ip = ip;
+      const controlOrigin = [this.cdnControlOrigin, this.legacyApiOrigin]
+        .find(origin => origin && req.headers.host === origin.host)?.origin ?? null;
       accept(ws => this.register(node, ws, previous, bandwidthVersion, browserRelay, presented,
-        dnsRecord, originKey, browserProof, browserProbe, upgraded));
+        dnsRecord, originKey, browserProof, browserProbe, upgraded, controlOrigin));
       return true;
     },
 
@@ -486,10 +509,10 @@ export function createRelaySecurity(dependencies) {
     },
 
     register(node, ws, previous, bandwidthVersion, browserRelay, presented, dnsRecord, originKey, browserProof, browserProbe,
-      upgraded = false) {
+      upgraded = false, controlOrigin = null) {
       const now = this.clock();
       const state = {
-        node, ws, upgraded, last: now, verified: false, speedReady: false, speed: [], online: false,
+        node, ws, upgraded, controlOrigin, controlSamples: [], last: now, verified: false, speedReady: false, speed: [], online: false,
         sessions: new Set(), reservations: new Set(),
         quotaGrants: new Set(), metrics: {},
         geo: this.geo(node.ip), lastTraffic: previous?.lastTraffic,
@@ -582,6 +605,7 @@ export function createRelaySecurity(dependencies) {
             state.node = confirmed;
             clearTimeout(deadline);
             state.verified = true;
+            this.geoIndex.warm(confirmed.ip);
             state.last = verifiedAt;
             state.heartbeatAckAt = verifiedAt;
             state.nextControlPingAt = verifiedAt + CONTROL_PING_INTERVAL;
@@ -617,6 +641,7 @@ export function createRelaySecurity(dependencies) {
             state.node.first_online_at = now;
             this.db.prepare("UPDATE community_nodes SET first_online_at=? WHERE id=? AND first_online_at IS NULL").run(now, state.node.id);
           }
+          pendingDiscovery.delete(state.node.id);
           this.audit(state.node.owner, "online", state.node.id);
         }
         const metrics = {};
@@ -635,12 +660,22 @@ export function createRelaySecurity(dependencies) {
         if (Number.isSafeInteger(msg.relayRevision) && msg.relayRevision > 0) metrics.relayRevision = msg.relayRevision;
         const httpsRelay = msg.relayTransport === "https" ||
           (msg.relayTransport === undefined && metrics.relayRevision === HTTPS_REVISION_WITHOUT_TRANSPORT_FIELD);
-        if (state.httpsRelay !== httpsRelay || state.metrics.relayRevision !== metrics.relayRevision) {
+        const legacyMedia = msg.relayTransport === "wss" ||
+          (msg.relayTransport === undefined && state.upgraded === true &&
+            (metrics.relayRevision ?? 0) < HTTPS_REVISION_WITHOUT_TRANSPORT_FIELD);
+        if (state.httpsRelay !== httpsRelay || state.legacyMedia !== legacyMedia ||
+            state.metrics.relayRevision !== metrics.relayRevision) {
           state.httpsRelay = httpsRelay;
+          state.legacyMedia = legacyMedia;
           console.info("[community-relay] Node transport", JSON.stringify({
             node: this.displayNodeId(state.node.id), revision: metrics.relayRevision ?? null,
-            control: state.upgraded ? "wss" : "https", media: httpsRelay ? "https" : "unsupported"
+            origin: state.controlOrigin, browserProbe: state.browserProbe, control: state.upgraded ? "wss" : "https", media: httpsRelay ? "https" : state.legacyMedia ? "wss" : "unsupported"
           }));
+        }
+        if (metrics.pingMs > 0) {
+          const samples = state.controlSamples ??= [];
+          if (samples.length === 30) samples.shift();
+          samples.push(metrics.pingMs);
         }
         state.lastTraffic = { ...metrics, bootId };
         state.metrics = metrics;
@@ -712,7 +747,7 @@ export function createRelaySecurity(dependencies) {
     },
 
     available(state, now) {
-      return state.httpsRelay === true && !state.node.paused && state.dnsMatches &&
+      return (state.httpsRelay === true || state.legacyMedia === true) && !state.node.paused && state.dnsMatches &&
         (!state.node.hostname || now < state.dnsValidUntil) && this.connected(state, now);
     },
 
@@ -836,7 +871,7 @@ export function createRelaySecurity(dependencies) {
           route.activeAt = now;
           route.preferredNode = null;
           this.attemptFeedback.observe(route.node, route, true, this.clock());
-          this.record(route.node.node.id, route.clientGeo, 1, 0);
+          this.recordReady(route);
           route.tried.clear();
           return true;
         }

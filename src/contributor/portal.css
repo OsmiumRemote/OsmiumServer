@@ -4,6 +4,11 @@
   min-width: 0; padding: 14px 16px; border: 1px solid var(--border);
   border-radius: 7px; background: var(--card);
 }
+.attempt-summary { grid-column: 1 / -1; }
+.attempt-summary .metrics { margin-top: 12px; }
+@media (min-width: 781px) {
+  .attempt-summary .metrics { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+}
 .metrics dt { color: var(--muted); }
 .metrics dd { font-size: clamp(18px, 3vw, 25px); font-weight: 600; word-break: break-word; font-variant-numeric: tabular-nums; }
 .metrics .metric-detail { margin-top: 3px; color: var(--muted); font-size: 13px; font-weight: 400; }

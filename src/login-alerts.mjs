@@ -2,6 +2,7 @@ import { createHmac, hkdfSync } from "node:crypto";
 import { isIP } from "node:net";
 import { HISTORY_RETENTION_MS, STORAGE_HOT_LIMIT } from "./storage-protocol.mjs";
 import { sqliteTransaction } from "./storage-records.mjs";
+import { locationName, placeName } from "./relay-geo.mjs";
 
 const noticeLifetime = 30 * 86400_000;
 const methods = {
@@ -15,7 +16,6 @@ const methods = {
   oauth_wechat: ["微信登录", "WeChat"],
   recovery_login: ["保密邮箱验证码", "Recovery email code"]
 };
-const regions = ["zh-CN", "en"].map(locale => new Intl.DisplayNames(locale, { type: "region" }));
 
 function canonicalIp(value) {
   if (typeof value !== "string" || value.length > 64) return "";
@@ -36,34 +36,25 @@ function field(value, limit = 64) {
 
 function locationOf(relay, ip) {
   try {
-    const city = relay?.city?.get(ip);
     const geo = relay?.geoIndex?.get(ip);
-    const country = geo?.country || city?.country?.iso_code;
-    const sameCountry = !geo?.country || geo.country === city?.country?.iso_code;
-    const places = regions.map((names, index) => {
-      const local = row => field(row?.names?.[index ? "en" : "zh-CN"] || row?.names?.en || row?.names?.["zh-CN"]);
-      const region = /^[A-Z]{2}$/.test(country) ? names.of(country) : local(city?.country);
-      const divisions = sameCountry ? (city?.subdivisions ?? []).map(local) : [];
-      const cached = !index || !divisions.length;
-      const province = cached && geo?.region !== country && field(geo?.region) || divisions[0];
-      const town = cached && field(geo?.city) || sameCountry && local(city?.city);
-      const parts = [region, province, ...(province === divisions[0] ? divisions.slice(1) : []), town];
-      return [...new Set(parts.filter(Boolean))].join(" / ");
-    });
-    const asn = relay?.asn?.get(ip);
-    const provider = field(asn?.autonomous_system_organization || geo?.isp, 96);
-    const number = asn?.autonomous_system_number ?? geo?.asn;
+    const location = locationName(geo, true);
+    const provider = field(geo?.isp, 96);
+    const number = geo?.asn;
     const network = [provider, Number.isSafeInteger(number) && number > 0 && "AS" + number].filter(Boolean).join(" - ");
-    return { places, network };
+    return { location, network };
   } catch {
-    return { places: [], network: "" };
+    return { location: "", network: "" };
   }
+}
+
+function localizedPlace(value) {
+  return [...new Set(field(value, 160).split(" / ").map(placeName).filter(Boolean))].join(" / ");
 }
 
 export function qrLoginLocation(relay, address, hint) {
   const ip = canonicalIp(address);
-  const place = ip && locationOf(relay, ip).places[0];
-  return place || field(hint, 160) || "未知位置";
+  const place = ip && locationOf(relay, ip).location;
+  return place || localizedPlace(hint) || "未知位置";
 }
 
 function render(data, english) {
@@ -75,7 +66,7 @@ function render(data, english) {
   const line = (label, text) => ({ kind: "paragraph", runs: [{ text: label, bold: true }, { text: text || unknown }] });
   return [
     line(pick("登录IP片段　", "IP address  "), data.mask),
-    line(pick("IP归属地　", "Approximate location  "), data.places[index]),
+    line(pick("IP归属地　", "Approximate location  "), data.location || localizedPlace(data.places?.[0] || data.places?.[1])),
     line(pick("网络运营商　", "Network  "), data.network),
     line(pick("登录方式　", "Sign-in method  "), method + (data.secondFactor ? pick(" + 两步验证", " + two-factor authentication") : "")),
     line(pick("登录设备　", "Device  "), device),
@@ -119,6 +110,9 @@ export function openLoginAlerts(db, secret, seal, open) {
       } catch {
         console.warn("[LoginAlert] Recent address history unavailable");
       }
+    }
+    if (!input.registration && !previous.get(uid, tag) && !seeds.some(([hash]) => hash === tag)) {
+      await relay?.geoIndex?.lookup(ip, 750, false);
     }
     return sqliteTransaction(db, () => {
       for (const [hash, at] of seeds) touch.run(uid, hash, at);

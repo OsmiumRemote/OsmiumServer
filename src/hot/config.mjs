@@ -84,12 +84,12 @@ export function validateLive(values, keys) {
 
 export function liveConfiguration({ db, env, relay, refresh }) {
   const certificates = [];
-  function register(server, prefix) {
+  function register(server, prefix, trust = {}) {
     const certFile = env[prefix + "_TLS_CERT"], keyFile = env[prefix + "_TLS_KEY"];
     if (!certFile || !keyFile) return;
     let cert = readFileSync(certFile), key = readFileSync(keyFile);
     certificates.push(() => {
-      const next = { cert: readFileSync(certFile), key: readFileSync(keyFile), minVersion: "TLSv1.2" };
+      const next = { cert: readFileSync(certFile), key: readFileSync(keyFile), minVersion: "TLSv1.2", ...trust };
       if (cert.equals(next.cert) && key.equals(next.key)) return null;
       createSecureContext(next);
       return () => {
