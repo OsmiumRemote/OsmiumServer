@@ -3633,7 +3633,8 @@ ${isAndroidHint ? `<script nonce="${nonce}">
       };
     },
 
-    async _completeRegistration(cfg, keys, { email, password, username, regDeviceId, rawRegDevName, rawRegOsVer, regScope, regRawDevSecret, clientIp }) {
+    async _completeRegistration(cfg, keys, { email, password, username, regDeviceId, rawRegDevName, rawRegOsVer,
+      regScope, regRawDevSecret, clientIp, agreementsAccepted }) {
         validateRegistration(password, email, username);
         const now = Date.now();
         const emailHmac = await hmacHex(keys.emailHmacKey, email);
@@ -3687,7 +3688,7 @@ ${isAndroidHint ? `<script nonce="${nonce}">
             osVersion: sanitizeDeviceText(rawRegOsVer, "Windows", 64),
             ip: clientIp,
             eventType: "register",
-            agreementsAccepted: true,
+            agreementsAccepted,
             tokenScope: regScope,
             deviceSecretHmac: regDevSecretHmac
           });
@@ -4928,12 +4929,8 @@ ${isAndroidHint ? `<script nonce="${nonce}">
       if (!isPublicBrowserRoute && !isSupportedClientVersion(version, this.env.RELEASE_UPDATES?.limits, legacyOrigin))
         return errJson(426, ERR.VERSION_UNSUPPORTED);
       const legacyClient = legacyOrigin && pathname.startsWith("/api/auth/") && !isPublicBrowserRoute && isLegacyClientVersion(version);
-      if (method === "POST" && consentPaths.has(pathname)) {
-        if (legacyClient && pathname.startsWith("/api/auth/register/"))
-          return errJson(426, ERR.VERSION_UNSUPPORTED);
-        if (!legacyClient && !acceptedAgreements(request.headers))
-          return errJson(428, ERR.AGREEMENTS_REQUIRED);
-      }
+      if (method === "POST" && consentPaths.has(pathname) && !legacyClient && !acceptedAgreements(request.headers))
+        return errJson(428, ERR.AGREEMENTS_REQUIRED);
       return { request, url, pathname, method, clientIp, cfg, keys, now, legacyClient };
     },
 
@@ -6000,7 +5997,6 @@ ${isAndroidHint ? `<script nonce="${nonce}">
               }
             }
             if (!userRow) {
-              if (state.startsWith(legacyFlowPrefix)) throw new AppError(426, ERR.VERSION_UNSUPPORTED);
               if (!this.policy.registration) throw new AppError(403, ERR.FORBIDDEN);
               if (this.env.REGISTRATION_QUOTA?.exhausted) throw new AppError(429, ERR.REGISTRATION_DAILY_LIMIT);
               const newUserId = crypto.randomUUID();
@@ -6173,8 +6169,6 @@ ${isAndroidHint ? `<script nonce="${nonce}">
             ? "\u8BE5\u90AE\u7BB1\u8D26\u6237\u5DF2\u5F00\u542F\u4E24\u6B65\u9A8C\u8BC1\uFF0C\u8BF7\u5148\u4F7F\u7528\u5BC6\u7801\u767B\u5F55\u540E\u5728\u8D26\u6237\u8BBE\u7F6E\u4E2D\u7ED1\u5B9A"
             : errCode === ERR.ACCOUNT_LOCKED
             ? "\u8BE5\u90AE\u7BB1\u8D26\u6237\u5DF2\u9501\u5B9A\uFF0C\u65E0\u6CD5\u81EA\u52A8\u5173\u8054"
-            : errCode === ERR.VERSION_UNSUPPORTED
-            ? "请升级到1.4.1.0或更高版本。"
             : errCode === ERR.REGISTRATION_DAILY_LIMIT ? REGISTRATION_LIMIT_MESSAGE : "";
           return renderOAuthResultPage({
             ok: false,
@@ -6463,7 +6457,7 @@ ${isAndroidHint ? `<script nonce="${nonce}">
         }
       }
       if (pathname === "/api/auth/registration-config" && method === "GET") {
-        return okJson(ERR.OK, { enabled: !legacyClient && this.policy.registration && (!this.policy.verifyEmail || this.policy.sendEmailCodes),
+        return okJson(ERR.OK, { enabled: this.policy.registration && (!this.policy.verifyEmail || this.policy.sendEmailCodes),
           captcha: this.policy.captcha,
           verify_email: this.policy.verifyEmail, send_code: this.policy.sendEmailCodes });
       }
@@ -6513,7 +6507,8 @@ ${isAndroidHint ? `<script nonce="${nonce}">
         let username = sanitizeUsername(requireOptionalString(parsed.username));
         if (!username) username = generateDefaultUsername();
         validateRegistration(password, email, username);
-        const registration = { email, password, username, regDeviceId, rawRegDevName, rawRegOsVer, regScope, regRawDevSecret, clientIp };
+        const registration = { email, password, username, regDeviceId, rawRegDevName, rawRegOsVer, regScope, regRawDevSecret,
+          clientIp, agreementsAccepted: acceptedAgreements(request.headers) };
         if (!this.policy.verifyEmail) {
           return await this._challengeOrExecute(url.origin, cfg, keys, "register_confirm", registration, clientIp, now);
         }
