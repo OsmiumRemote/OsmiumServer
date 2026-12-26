@@ -1,5 +1,5 @@
 <script setup>
-import { computed, onMounted, reactive, ref } from 'vue';
+import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue';
 import { useRoute } from 'vuepress/client';
 import { api } from './client-api.js';
 import { groupDocuments, listDocuments } from './directory.js';
@@ -14,6 +14,7 @@ const directory = reactive({ items: [], page: 0, loading: true, more: false, err
 const groups = computed(() => groupDocuments(directory.items));
 const sessionError = ref('');
 const current = ref();
+let footerObserver;
 
 async function loadDirectory() {
     directory.loading = true;
@@ -31,6 +32,13 @@ async function loadDirectory() {
 }
 
 onMounted(async () => {
+    const footer = document.querySelector('.vp-footer-wrapper');
+    if (footer) {
+        const measure = () => document.documentElement.style.setProperty('--wiki-footer-height', footer.offsetHeight + 'px');
+        measure();
+        footerObserver = new ResizeObserver(measure);
+        footerObserver.observe(footer);
+    }
     loadDirectory();
     try {
         session.value = await api('session');
@@ -38,6 +46,11 @@ onMounted(async () => {
         sessionError.value = error.message;
         session.value = {};
     }
+});
+
+onBeforeUnmount(() => {
+    footerObserver?.disconnect();
+    document.documentElement.style.removeProperty('--wiki-footer-height');
 });
 </script>
 

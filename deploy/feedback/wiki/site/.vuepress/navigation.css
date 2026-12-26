@@ -1,7 +1,7 @@
 .wiki {
     --wiki-side: 18rem;
     --wiki-gutter: clamp(2rem, 4.5vw, 4.75rem);
-    --wiki-height: calc(100vh - var(--navbar-height));
+    --wiki-height: calc(100vh - var(--navbar-height) - var(--wiki-footer-height));
     display:grid;
     flex:1 0 auto;
     grid-template-columns:var(--wiki-side) minmax(0, 1fr) 14rem;
@@ -12,7 +12,7 @@
     margin-inline:auto;
 }
 @supports (height:100dvh) {
-    .wiki {--wiki-height:calc(100dvh - var(--navbar-height))}
+    .wiki {--wiki-height:calc(100dvh - var(--navbar-height) - var(--wiki-footer-height))}
 }
 .wiki-wide {grid-template-areas:"left reader reader"}
 .wiki-content {grid-area:reader;min-width:0;width:100%;padding:2.5rem var(--wiki-gutter) 4rem}

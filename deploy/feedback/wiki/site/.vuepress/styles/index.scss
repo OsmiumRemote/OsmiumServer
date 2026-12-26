@@ -3,6 +3,7 @@
     --vp-font-heading: var(--vp-font);
     --font-family: var(--vp-font);
     --wiki-width: 92rem;
+    --wiki-footer-height: calc(3rem + env(safe-area-inset-bottom));
 }
 html:root {background-color:var(--vp-c-bg)}
 html[data-theme=dark] {color-scheme:dark}
@@ -14,7 +15,7 @@ html::view-transition-group(root) {animation:none}
 .vp-page [vp-content]:not(.custom) {max-width:none;margin:0;padding:0}
 .vp-page:not(.not-found) + .vp-footer-wrapper {margin-top:0}
 .vp-page {padding-bottom:0}
-.theme-container.no-sidebar {min-height:100dvh}
+.theme-container.no-sidebar {box-sizing:border-box;min-height:100dvh;padding-bottom:var(--wiki-footer-height)}
 .vp-page:not(.not-found), .vp-page [vp-content], .vp-page #markdown-content {
     display:flex;
     flex:1 0 auto;
@@ -22,6 +23,11 @@ html::view-transition-group(root) {animation:none}
     min-width:0;
 }
 .theme-container .vp-footer-wrapper {
+    position:fixed;
+    inset:auto 0 0;
+    z-index:50;
+    box-sizing:border-box;
+    background-color:var(--vp-c-bg);
     flex:none;
     justify-content:center;
     padding:.8rem 1rem max(.8rem, env(safe-area-inset-bottom));
@@ -50,7 +56,11 @@ html::view-transition-group(root) {animation:none}
     box-shadow:none;
     padding-inline:max(1.5rem, calc((100% - var(--wiki-width)) / 2 + 1.5rem));
 }
-html {scroll-padding-top:calc(var(--navbar-height, 4rem) + 1.3rem)}
+html {
+    scroll-padding-top:calc(var(--navbar-height, 4rem) + 1.3rem);
+    scroll-padding-bottom:calc(var(--wiki-footer-height) + 1rem);
+}
+.theme-container .vp-back-to-top-button {bottom:calc(var(--wiki-footer-height) + 1rem)}
 .vp-back-to-top-button {
     --back-to-top-c-accent-bg:var(--wiki-accent);
     --back-to-top-c-icon:var(--wiki-accent);
@@ -63,6 +73,12 @@ html {scroll-padding-top:calc(var(--navbar-height, 4rem) + 1.3rem)}
     .vp-brand .vp-site-name.hide-in-pad {display:inline-block!important;vertical-align:top;font-size:1.08rem}
 }
 @media(max-width:520px) {
-    .vp-footer-wrapper .vp-footer {flex-direction:column}
+    :root {--wiki-footer-height:calc(3.6rem + env(safe-area-inset-bottom))}
+    .theme-container .vp-footer-wrapper {padding:.48rem .65rem calc(.48rem + env(safe-area-inset-bottom))}
+    .vp-footer-wrapper .vp-footer {font-size:.75rem;column-gap:.85rem;row-gap:0}
     .vp-footer > a {margin:0;padding:0;border:0}
+}
+@media print {
+    .theme-container.no-sidebar {padding-bottom:0}
+    .theme-container .vp-footer-wrapper {position:static}
 }
