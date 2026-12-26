@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import { createPublicKey, verify as verifySignature } from "node:crypto";
+import { createHash, createPrivateKey, createPublicKey, sign as signData, verify as verifySignature } from "node:crypto";
 import { parseEnv } from "node:util";
 import { readServiceText, verificationState } from "../hot/shared.mjs";
 import { acceptedAgreements, consentActions, consentPaths, legalManifest, legalRevision } from "../legal.mjs";
@@ -9,11 +9,12 @@ import { REGISTRATION_LIMIT_MESSAGE } from "../registration-quota.mjs";
 import { passwordMatchesAccount } from "./password-policy.mjs";
 import { openLayoutModeration } from "../layout-exchange/moderation.mjs";
 
-const oauthLabels = new Map([["google", "Google"], ["github", "GitHub"], ["microsoft", "Microsoft"], ["qq", "QQ"], ["wechat", "\u5FAE\u4FE1"]]);
+const oauthLabels = new Map([["google", "Google"], ["github", "GitHub"], ["microsoft", "Microsoft"], ["apple", "Apple"], ["qq", "QQ"], ["wechat", "\u5FAE\u4FE1"]]);
 const oauthCallbacks = new Map([...oauthLabels.keys()].map(provider => [`/api/auth/oauth/${provider}/callback`, provider]));
 const microsoftTenant = "9188040d-6c67-4c5b-b112-36a304b66dad";
 const microsoftAuthority = "https://login.microsoftonline.com/consumers";
 const oidcIssuers = {
+  apple: { issuer: "https://appleid.apple.com", keys: "https://appleid.apple.com/auth/keys" },
   microsoft: {
     issuer: "https://login.microsoftonline.com/" + microsoftTenant + "/v2.0",
     keys: microsoftAuthority + "/discovery/v2.0/keys"
@@ -1123,14 +1124,25 @@ ${isAndroidHint ? `<script nonce="${nonce}">
     return platform;
   }
 
-  function configuredOAuthProviders(cfg, origin, platform) {
+  function configuredOAuthProviders(cfg, origin, platform, nativeApple) {
     return Object.fromEntries([...oauthLabels.keys()].map(provider =>
-      [provider, getOAuthProviderRuntimeConfig(cfg, provider, origin, platform).configured]));
+      [provider, getOAuthProviderRuntimeConfig(cfg, provider, origin, platform, nativeApple).configured]));
   }
 
   async function buildOAuthAuthorizeUrl(provider, provCfg, platform, state, codeVerifier) {
     const codeChallenge = codeVerifier && ["google", "github", "microsoft"].includes(provider)
       ? await computePkceChallenge(codeVerifier) : "";
+    if (provider === "apple") {
+      if (!codeVerifier || provCfg.native) throw new AppError(400, ERR.OAUTH_FAILED);
+      return oidcIssuers.apple.issuer + "/auth/authorize?" + new URLSearchParams({
+        client_id: provCfg.clientId,
+        redirect_uri: provCfg.redirectUri,
+        response_type: "code",
+        response_mode: "query",
+        state,
+        nonce: await computePkceChallenge("apple:" + codeVerifier)
+      });
+    }
     if (provider === "microsoft") {
       if (!codeChallenge) throw new AppError(400, ERR.OAUTH_FAILED);
       const query = new URLSearchParams({
@@ -1222,7 +1234,105 @@ ${isAndroidHint ? `<script nonce="${nonce}">
     };
   }
 
-  function getOAuthProviderRuntimeConfig(cfg, provider, origin, platform) {
+  const appleKeyCache = new WeakMap();
+
+  function appleSettings(settings) {
+    const data = settings.values ?? oauthFile(settings.file);
+    if (appleKeyCache.has(data)) return appleKeyCache.get(data);
+    let result;
+    try {
+      const team = data.APPLE_TEAM_ID?.trim();
+      const kid = data.APPLE_KEY_ID?.trim();
+      const bundle = data.APPLE_BUNDLE_ID?.trim();
+      const service = data.APPLE_SERVICE_ID?.trim();
+      if (!/^[A-Z0-9]{10}$/.test(team || "") || !/^[A-Z0-9]{10}$/.test(kid || "") ||
+          !/^[\w-]+(?:\.[\w-]+)+$/.test(bundle || "") || !data.APPLE_PRIVATE_KEY_BASE64) return null;
+      const privateKey = createPrivateKey(Buffer.from(data.APPLE_PRIVATE_KEY_BASE64, "base64"));
+      if (privateKey.asymmetricKeyType !== "ec" || privateKey.asymmetricKeyDetails.namedCurve !== "prime256v1") return null;
+      result = { team, kid, bundle, service, privateKey, webEnabled: data.APPLE_WEB_ENABLED === "1" };
+    } catch {
+      console.warn("[AppleOAuth] Invalid signing configuration");
+    }
+    appleKeyCache.set(data, result);
+    return result;
+  }
+
+  function appleSecret(settings, clientId) {
+    const now = Math.floor(Date.now() / 1000);
+    const encode = value => Buffer.from(JSON.stringify(value)).toString("base64url");
+    const header = encode({ alg: "ES256", kid: settings.kid });
+    const payload = encode({
+      iss: settings.team,
+      iat: now - 15,
+      exp: now + 300,
+      aud: oidcIssuers.apple.issuer,
+      sub: clientId
+    });
+    const data = header + "." + payload;
+    const signature = signData("sha256", Buffer.from(data), {
+      key: settings.privateKey,
+      dsaEncoding: "ieee-p1363"
+    });
+    return data + "." + signature.toString("base64url");
+  }
+
+  function appleRequest(action, settings, clientId, parameters) {
+    return fetchOAuth(oidcIssuers.apple.issuer + "/auth/" + action, {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded", Accept: "application/json" },
+      body: new URLSearchParams({
+        client_id: clientId,
+        client_secret: appleSecret(settings, clientId),
+        ...parameters
+      }).toString()
+    }, action === "revoke" ? () => true : JSON.parse);
+  }
+
+  function appleGrantKey(userId, native) {
+    return "apple-grant:" + userId + (native ? ":app" : ":web");
+  }
+
+  async function saveAppleGrant(hub, keys, userId, profile) {
+    if (!profile.appleGrant) return;
+    const { native, clientId, token } = profile.appleGrant;
+    const key = appleGrantKey(userId, native);
+    const value = await encryptField(keys.dataAesKey, JSON.stringify({ clientId, token }), key);
+    hub._setKv(key, value);
+  }
+
+  async function revokeAppleGrants(hub, cfg, keys, userId) {
+    for (const native of [true, false]) {
+      const key = appleGrantKey(userId, native);
+      const value = hub._getKv(key);
+      if (!value) continue;
+      const settings = appleSettings(cfg.oauth.apple);
+      const grant = JSON.parse(await decryptField(keys.dataAesKey, value, key));
+      if (!settings || !grant.token || grant.clientId !== (native ? settings.bundle : settings.service)) {
+        throw new AppError(503, ERR.OAUTH_NOT_CONFIGURED);
+      }
+      await appleRequest("revoke", settings, grant.clientId, { token: grant.token, token_type_hint: "refresh_token" });
+      hub.ctx.storage.sql.exec("DELETE FROM system_kv WHERE k = ? AND v = ?", key, value);
+    }
+  }
+
+  function appleNativeSession(provider, platform, requested) {
+    if (requested === undefined || requested === false) return false;
+    if (requested !== true || provider !== "apple" || !["ios", "macos"].includes(platform)) {
+      throw new AppError(400, ERR.INVALID_INPUT);
+    }
+    return true;
+  }
+
+  function getOAuthProviderRuntimeConfig(cfg, provider, origin, platform, nativeApple = false) {
+    if (provider === "apple") {
+      const settings = appleSettings(cfg.oauth.apple);
+      const native = nativeApple && ["ios", "macos"].includes(platform);
+      const clientId = native ? settings?.bundle : settings?.service;
+      const redirectUri = cfg.oauth.apple.redirectUri;
+      const configured = Boolean(settings && clientId && origin.startsWith("https://") &&
+        redirectUri === origin + "/api/auth/oauth/apple/callback" && (native || settings.webEnabled));
+      return { configured, clientId, redirectUri, settings, native };
+    }
     if (provider === "github" || provider === "microsoft") {
       const settings = cfg.oauth[provider];
       const { clientId, clientSecret } = clientCredentials(settings, provider.toUpperCase());
@@ -1323,7 +1433,7 @@ ${isAndroidHint ? `<script nonce="${nonce}">
     return cache.byId.get(kid);
   }
 
-  async function verifiedIdentity(provider, token, clientId, nonce) {
+  async function verifiedIdentity(provider, token, clientId, nonce, verifiedNativeSubject) {
     const failed = () => new AppError(502, ERR.OAUTH_FAILED);
     if (typeof token !== "string" || token.length > 16384 || !nonce ||
         !/^[\w-]+\.[\w-]+\.[\w-]+$/.test(token)) throw failed();
@@ -1342,11 +1452,41 @@ ${isAndroidHint ? `<script nonce="${nonce}">
         !Number.isSafeInteger(claims.iat) || claims.iat > now + 60 || claims.iat < now - 1800 ||
         (claims.nbf !== undefined && (!Number.isSafeInteger(claims.nbf) || claims.nbf > now + 60)) ||
         typeof claims.sub !== "string" || !/^[\x21-\x7e]{1,255}$/.test(claims.sub) ||
-        typeof claims.nonce !== "string" || !timingSafeEqualStr(claims.nonce, nonce)) throw failed();
+        (verifiedNativeSubject && claims.sub !== verifiedNativeSubject)) throw failed();
+    if ((!verifiedNativeSubject || claims.nonce !== undefined) && !timingSafeEqualStr(claims.nonce, nonce)) throw failed();
     return claims;
   }
 
-  async function exchangeOAuthCodeForProfile(provider, code, provCfg, codeVerifier = "") {
+  async function exchangeOAuthCodeForProfile(provider, code, provCfg, codeVerifier = "", nativeToken = "") {
+    if (provider === "apple") {
+      if (!/^[A-Za-z0-9_-]{43}$/.test(codeVerifier)) throw new AppError(400, ERR.OAUTH_FAILED);
+      const nonce = await computePkceChallenge("apple:" + codeVerifier);
+      const { settings, native, clientId, redirectUri } = provCfg;
+      let nativeSubject;
+      if (native) {
+        const identity = await verifiedIdentity(provider, nativeToken, clientId, nonce);
+        if (identity.c_hash !== undefined && identity.c_hash !== createHash("sha256").update(code).digest().subarray(0, 16).toString("base64url")) {
+          throw new AppError(403, ERR.OAUTH_FAILED);
+        }
+        nativeSubject = identity.sub;
+      }
+      const result = await appleRequest("token", settings, clientId, {
+        code,
+        grant_type: "authorization_code",
+        ...(!native && { redirect_uri: redirectUri })
+      });
+      if (result?.error || typeof result?.refresh_token !== "string" || !result.refresh_token ||
+          result.refresh_token.length > 8192) throw new AppError(502, ERR.OAUTH_FAILED);
+      const identity = await verifiedIdentity(provider, result.id_token, clientId, nonce, nativeSubject);
+      return {
+        providerUid: identity.sub,
+        username: generateDefaultUsername(),
+        email: "",
+        hasEmail: false,
+        avatarUrl: "",
+        appleGrant: { native, clientId, token: result.refresh_token }
+      };
+    }
     if (provider === "microsoft") {
       if (!/^[A-Za-z0-9_-]{43}$/.test(codeVerifier)) throw new AppError(400, ERR.OAUTH_FAILED);
       const token = await fetchOAuth(microsoftAuthority + "/oauth2/v2.0/token", {
@@ -2021,6 +2161,18 @@ ${isAndroidHint ? `<script nonce="${nonce}">
         oauthLoginMs: parsePositiveInt(env.OAUTH_LOGIN_TTL_SECONDS, 300, 60, 900) * 1e3
       },
       oauth: {
+        apple: {
+          file: env.APPLE_OAUTH_FILE?.trim() || (env.DOTENV_CONFIG_PATH ? env.DOTENV_CONFIG_PATH + ".apple" : ""),
+          values: env.APPLE_PRIVATE_KEY_BASE64 ? {
+            APPLE_TEAM_ID: env.APPLE_TEAM_ID,
+            APPLE_KEY_ID: env.APPLE_KEY_ID,
+            APPLE_BUNDLE_ID: env.APPLE_BUNDLE_ID,
+            APPLE_SERVICE_ID: env.APPLE_SERVICE_ID,
+            APPLE_WEB_ENABLED: env.APPLE_WEB_ENABLED,
+            APPLE_PRIVATE_KEY_BASE64: env.APPLE_PRIVATE_KEY_BASE64
+          } : undefined,
+          redirectUri: readPublicOrigin(env) + "/api/auth/oauth/apple/callback"
+        },
         microsoft: {
           clientId: env.MICROSOFT_CLIENT_ID?.trim(),
           clientSecret: stripTrailingCrLf(env.MICROSOFT_CLIENT_SECRET),
@@ -5765,7 +5917,7 @@ ${isAndroidHint ? `<script nonce="${nonce}">
       if (pathname === "/api/auth/oauth/providers" && method === "GET") {
         this._preFlightCheck(cfg, `oauth_prov:${clientIp}`, 120, 15 * 6e4, now);
         const platform = resolveOAuthPlatform(url.searchParams.get("platform"), "login");
-        const available = configuredOAuthProviders(cfg, url.origin, platform);
+        const available = configuredOAuthProviders(cfg, url.origin, platform, url.searchParams.get("apple_native") === "1");
         return okJson(ERR.OK, {
           ...available,
           providers: Object.keys(available).filter(provider => available[provider])
@@ -5776,7 +5928,7 @@ ${isAndroidHint ? `<script nonce="${nonce}">
         const {
           parsed
         } = await readJsonBody(request, 8192);
-        validateAuthBody(parsed, ["provider", "platform", "device_id", "device_name", "os_version", "device_secret"]);
+        validateAuthBody(parsed, ["provider", "platform", "apple_native", "device_id", "device_name", "os_version", "device_secret"]);
         const provider = typeof parsed.provider === "string" ? parsed.provider.trim().toLowerCase() : "";
         if (!oauthLabels.has(provider)) {
           return errJson(400, ERR.OAUTH_PROVIDER_INVALID);
@@ -5786,7 +5938,8 @@ ${isAndroidHint ? `<script nonce="${nonce}">
         const rawOAuthOsVer = requireOptionalString(parsed.os_version);
         const reqOAuthScope = resolveRequestTokenScope(request, rawOAuthOsVer, rawPlatform);
         const platform = reqOAuthScope === "web" ? "web" : rawPlatform;
-        const provCfg = getOAuthProviderRuntimeConfig(cfg, provider, url.origin, platform);
+        const nativeApple = appleNativeSession(provider, platform, parsed.apple_native);
+        const provCfg = getOAuthProviderRuntimeConfig(cfg, provider, url.origin, platform, nativeApple);
         if (!provCfg.configured) {
           return errJson(503, ERR.OAUTH_NOT_CONFIGURED);
         }
@@ -5801,9 +5954,9 @@ ${isAndroidHint ? `<script nonce="${nonce}">
         const pollSecret = toBase64Url(randomBytes(24));
         const pollSecretHash = await hmacHex(keys.authPepperKey, pollSecret);
         const launchToken = toBase64Url(randomBytes(24));
-        const launchTokenHash = await hmacHex(keys.authPepperKey, launchToken);
+        const launchTokenHash = nativeApple ? "apple-native" : await hmacHex(keys.authPepperKey, launchToken);
         const browserNonce = toBase64Url(randomBytes(24));
-        const browserNonceHash = await hmacHex(keys.authPepperKey, browserNonce);
+        const browserNonceHash = nativeApple ? "" : await hmacHex(keys.authPepperKey, browserNonce);
         const pkceVerifier = toBase64Url(randomBytes(32));
         const ttlMs = cfg.ttl.oauthLoginMs;
         const expiresAt = now + ttlMs;
@@ -5838,7 +5991,8 @@ ${isAndroidHint ? `<script nonce="${nonce}">
             provider,
             state,
             poll_secret: pollSecret,
-            authorize_url: authorizeUrl,
+            authorize_url: nativeApple ? "" : authorizeUrl,
+            ...(nativeApple && { apple_nonce: await computePkceChallenge("apple:" + pkceVerifier) }),
             poll_url: `${url.origin}/api/auth/oauth/status?state=${encodeURIComponent(state)}`,
             expires_in: Math.floor(ttlMs / 1e3),
             poll_interval_ms: 1200
@@ -5943,14 +6097,32 @@ ${isAndroidHint ? `<script nonce="${nonce}">
           }
         });
       }
-      if (oauthCallbacks.has(pathname) && method === "GET") {
+      const nativeApple = pathname === "/api/auth/oauth/apple/native" && method === "POST";
+      if (nativeApple || (oauthCallbacks.has(pathname) && method === "GET")) {
         this._preFlightCheck(cfg, `oauth_cb:${clientIp}`, 60, 15 * 6e4, now);
-        const cbProvider = oauthCallbacks.get(pathname);
-        const state = (url.searchParams.get("state") || "").trim();
-        const code = (url.searchParams.get("code") || "").trim();
-        const oauthErr = (url.searchParams.get("error") || "").trim();
+        const cbProvider = nativeApple ? "apple" : oauthCallbacks.get(pathname);
+        let state, code, oauthErr = "", nativeToken = "", nativeProof = "";
+        if (nativeApple) {
+          const secret = request.headers.get("X-OAuth-Secret") || "";
+          if (!OPAQUE_ID_RE.test(secret)) return errJson(403, ERR.FORBIDDEN);
+          const { parsed } = await readJsonBody(request, 24576);
+          validateAuthBody(parsed, ["state", "code", "id_token"]);
+          state = requireOptionalString(parsed.state).trim();
+          code = requireOptionalString(parsed.code).trim();
+          nativeToken = requireOptionalString(parsed.id_token);
+          if (!code || !nativeToken) return errJson(400, ERR.INVALID_INPUT);
+          nativeProof = await hmacHex(keys.authPepperKey, secret);
+        } else {
+          state = (url.searchParams.get("state") || "").trim();
+          code = (url.searchParams.get("code") || "").trim();
+          oauthErr = (url.searchParams.get("error") || "").trim();
+        }
+        const callbackResult = options => {
+          if (!nativeApple) return renderOAuthResultPage(options);
+          return options.ok ? okJson(ERR.OK, { submitted: true }) : errJson(400, ERR.OAUTH_FAILED);
+        };
         if (!OPAQUE_ID_RE.test(state) || code.length > (cbProvider === "microsoft" ? 8192 : 2048)) {
-          return renderOAuthResultPage({
+          return callbackResult({
             ok: false,
             provider: cbProvider,
             message: "\u94FE\u63A5\u5DF2\u5931\u6548\uFF0C\u8BF7\u8FD4\u56DEOsmium\u91CD\u8BD5"
@@ -5958,7 +6130,7 @@ ${isAndroidHint ? `<script nonce="${nonce}">
         }
         const rows = this.ctx.storage.sql.exec("SELECT * FROM oauth_login_sessions WHERE state = ?", state).toArray();
         if (!rows.length) {
-          return renderOAuthResultPage({
+          return callbackResult({
             ok: false,
             provider: cbProvider,
             state,
@@ -5972,7 +6144,7 @@ ${isAndroidHint ? `<script nonce="${nonce}">
         if (intent === "login" && !validLoginFlow(state))
           return errJson(428, ERR.AGREEMENTS_REQUIRED);
         if (String(sessRow.provider) !== cbProvider || Number(sessRow.expires_at) <= now || String(sessRow.status) !== "pending") {
-          return renderOAuthResultPage({
+          return callbackResult({
             ok: false,
             provider: cbProvider,
             platform,
@@ -5982,19 +6154,25 @@ ${isAndroidHint ? `<script nonce="${nonce}">
             clearBindCookie: true
           });
         }
+        const expectsNative = cbProvider === "apple" && sessRow.launch_token_hash === "apple-native";
+        if (expectsNative !== nativeApple || (nativeApple && !["ios", "macos"].includes(platform))) {
+          return errJson(403, ERR.FORBIDDEN);
+        }
         const cbCookies = parseCookieHeader(request);
         const bindRaw = String(cbCookies[OAUTH_BIND_COOKIE_NAME] || "");
         const bindDot = bindRaw.indexOf(".");
         const bindState = bindDot > 0 ? bindRaw.slice(0, bindDot) : "";
         const bindNonce = bindDot > 0 ? bindRaw.slice(bindDot + 1) : "";
         const bindNonceHash = bindNonce ? await hmacHex(keys.authPepperKey, bindNonce) : "";
-        const bindValid = Number(sessRow.launched || 0) === 1 &&
+        const bindValid = nativeApple
+          ? Number(sessRow.launched) === 0 && timingSafeEqualStr(String(sessRow.poll_secret_hash), nativeProof)
+          : Number(sessRow.launched || 0) === 1 &&
           bindState === state &&
           Boolean(sessRow.browser_nonce_hash) &&
           Boolean(bindNonceHash) &&
           timingSafeEqualStr(String(sessRow.browser_nonce_hash), bindNonceHash);
         if (!bindValid) {
-          return renderOAuthResultPage({
+          return callbackResult({
             ok: false,
             provider: cbProvider,
             platform,
@@ -6006,7 +6184,7 @@ ${isAndroidHint ? `<script nonce="${nonce}">
         }
         const claimOAuth = this.ctx.storage.sql.exec("UPDATE oauth_login_sessions SET status = 'processing' WHERE state = ? AND status = 'pending'", state);
         if (Number(claimOAuth.rowsWritten || 0) === 0) {
-          return renderOAuthResultPage({
+          return callbackResult({
             ok: false,
             provider: cbProvider,
             platform,
@@ -6018,7 +6196,7 @@ ${isAndroidHint ? `<script nonce="${nonce}">
         }
         if (oauthErr || !code) {
           this.ctx.storage.sql.exec("UPDATE oauth_login_sessions SET status = 'failed', error_code = ? WHERE state = ?", ERR.OAUTH_FAILED, state);
-          return renderOAuthResultPage({
+          return callbackResult({
             ok: false,
             provider: cbProvider,
             platform,
@@ -6028,10 +6206,10 @@ ${isAndroidHint ? `<script nonce="${nonce}">
             clearBindCookie: true
           });
         }
-        const provCfg = getOAuthProviderRuntimeConfig(cfg, cbProvider, url.origin, platform);
+        const provCfg = getOAuthProviderRuntimeConfig(cfg, cbProvider, url.origin, platform, nativeApple);
         if (!provCfg.configured) {
           this.ctx.storage.sql.exec("UPDATE oauth_login_sessions SET status = 'failed', error_code = ? WHERE state = ?", ERR.OAUTH_NOT_CONFIGURED, state);
-          return renderOAuthResultPage({
+          return callbackResult({
             ok: false,
             provider: cbProvider,
             platform,
@@ -6054,7 +6232,7 @@ ${isAndroidHint ? `<script nonce="${nonce}">
               throw new AppError(403, ERR.FORBIDDEN);
             }
           };
-          const oauthProfile = await exchangeOAuthCodeForProfile(cbProvider, code, provCfg, String(sessRow.pkce_verifier || ""));
+          const oauthProfile = await exchangeOAuthCodeForProfile(cbProvider, code, provCfg, String(sessRow.pkce_verifier || ""), nativeToken);
           authorizeOAuth();
           const providerUid = String(oauthProfile.providerUid || "").trim();
           if (!providerUid || providerUid.length > 512) throw new AppError(502, ERR.OAUTH_FAILED);
@@ -6117,7 +6295,7 @@ ${isAndroidHint ? `<script nonce="${nonce}">
                 state
               );
               const bindErrMsg = bindFailCode === ERR.OAUTH_ALREADY_BOUND ? "\u8BE5\u8D26\u53F7\u5DF2\u7ED1\u5B9A\u5176\u4ED6Osmium\u8D26\u53F7" : bindFailCode === ERR.OAUTH_PROVIDER_ALREADY_BOUND ? "\u5F53\u524D\u8D26\u6237\u5DF2\u7ED1\u5B9A\u8BE5\u5E73\u53F0\u8D26\u53F7" : "\u7ED1\u5B9A\u672A\u80FD\u5B8C\u6210\uFF0C\u8BF7\u8FD4\u56DEOsmium\u91CD\u8BD5";
-              return renderOAuthResultPage({
+              return callbackResult({
                 ok: false,
                 provider: cbProvider,
                 platform,
@@ -6127,6 +6305,7 @@ ${isAndroidHint ? `<script nonce="${nonce}">
                 message: bindErrMsg
               });
             }
+            await saveAppleGrant(this, keys, bindUserId, oauthProfile);
             const encBindPayload = await encryptField(
               keys.dataAesKey,
               JSON.stringify({ bound: true, provider: cbProvider }),
@@ -6137,7 +6316,7 @@ ${isAndroidHint ? `<script nonce="${nonce}">
               encBindPayload,
               state
             );
-            return renderOAuthResultPage({
+            return callbackResult({
               ok: true,
               provider: cbProvider,
               platform,
@@ -6201,7 +6380,7 @@ ${isAndroidHint ? `<script nonce="${nonce}">
               }
               const emailEncVal = hasEmailBool ? await encryptField(keys.dataAesKey, oauthProfile.email, newUserId) : "";
               let cleanUsername = sanitizeUsername(oauthProfile.username);
-              if (openLayoutModeration().rejectedUsername(cleanUsername)) cleanUsername = generateDefaultUsername();
+              if (!cleanUsername || openLayoutModeration().rejectedUsername(cleanUsername)) cleanUsername = generateDefaultUsername();
               const usernameEncVal = await encryptField(keys.dataAesKey, cleanUsername, newUserId);
               const hasEmailInt = hasEmailBool ? 1 : 0;
               const fetchedAvatar = await fetchOAuthAvatarDataUri(oauthProfile.avatarUrl);
@@ -6238,6 +6417,7 @@ ${isAndroidHint ? `<script nonce="${nonce}">
               };
             }
           });
+          await saveAppleGrant(this, keys, userRow.id, oauthProfile);
           const oauthTokenScope = platform === "web" || isWebOsVersion(sessRow.os_version) ? "web" : "client";
           const loginIp = String((oauthTokenScope === "web" ? clientIp : sessRow.ip) || clientIp || "unknown").slice(0, 64);
           const oauthDevSecretHmac = String(sessRow.device_secret_hmac || "");
@@ -6288,7 +6468,7 @@ ${isAndroidHint ? `<script nonce="${nonce}">
                 }
               });
             }
-            return renderOAuthResultPage({
+            return callbackResult({
               ok: true,
               provider: cbProvider,
               platform,
@@ -6312,7 +6492,7 @@ ${isAndroidHint ? `<script nonce="${nonce}">
           });
           if (!sessRes.ok) {
             this.ctx.storage.sql.exec("UPDATE oauth_login_sessions SET status = 'failed', error_code = ? WHERE state = ?", sessRes.code, state);
-            return renderOAuthResultPage({
+            return callbackResult({
               ok: false,
               provider: cbProvider,
               platform,
@@ -6343,7 +6523,7 @@ ${isAndroidHint ? `<script nonce="${nonce}">
               }
             });
           }
-          return renderOAuthResultPage({
+          return callbackResult({
             ok: true,
             provider: cbProvider,
             platform,
@@ -6359,7 +6539,7 @@ ${isAndroidHint ? `<script nonce="${nonce}">
             : errCode === ERR.ACCOUNT_LOCKED
             ? "\u8BE5\u90AE\u7BB1\u8D26\u6237\u5DF2\u9501\u5B9A\uFF0C\u65E0\u6CD5\u81EA\u52A8\u5173\u8054"
             : errCode === ERR.REGISTRATION_DAILY_LIMIT ? REGISTRATION_LIMIT_MESSAGE : "";
-          return renderOAuthResultPage({
+          return callbackResult({
             ok: false,
             provider: cbProvider,
             platform,
@@ -8058,7 +8238,7 @@ ${isAndroidHint ? `<script nonce="${nonce}">
             countDailyOp: false
           });
           const platform = resolveOAuthPlatform(url.searchParams.get("platform"), "bind");
-          const available = configuredOAuthProviders(cfg, url.origin, platform);
+          const available = configuredOAuthProviders(cfg, url.origin, platform, url.searchParams.get("apple_native") === "1");
           const tracker = new D1UsageTracker();
           try {
             const res = await this._execD1(
@@ -8101,13 +8281,14 @@ ${isAndroidHint ? `<script nonce="${nonce}">
           const {
             parsed
           } = await readJsonBody(request, 4096);
-          validateAuthBody(parsed, ["provider", "platform"]);
+          validateAuthBody(parsed, ["provider", "platform", "apple_native"]);
           const provider = typeof parsed.provider === "string" ? parsed.provider.trim().toLowerCase() : "";
           if (!oauthLabels.has(provider)) {
             return errJson(400, ERR.OAUTH_PROVIDER_INVALID);
           }
           const platform = resolveOAuthPlatform(parsed.platform, "bind");
-          const provCfg = getOAuthProviderRuntimeConfig(cfg, provider, url.origin, platform);
+          const nativeApple = appleNativeSession(provider, platform, parsed.apple_native);
+          const provCfg = getOAuthProviderRuntimeConfig(cfg, provider, url.origin, platform, nativeApple);
           if (!provCfg.configured) {
             return errJson(503, ERR.OAUTH_NOT_CONFIGURED);
           }
@@ -8137,9 +8318,9 @@ ${isAndroidHint ? `<script nonce="${nonce}">
           const pollSecret = toBase64Url(randomBytes(24));
           const pollSecretHash = await hmacHex(keys.authPepperKey, pollSecret);
           const launchToken = toBase64Url(randomBytes(24));
-          const launchTokenHash = await hmacHex(keys.authPepperKey, launchToken);
+          const launchTokenHash = nativeApple ? "apple-native" : await hmacHex(keys.authPepperKey, launchToken);
           const browserNonce = toBase64Url(randomBytes(24));
-          const browserNonceHash = await hmacHex(keys.authPepperKey, browserNonce);
+          const browserNonceHash = nativeApple ? "" : await hmacHex(keys.authPepperKey, browserNonce);
           const pkceVerifier = toBase64Url(randomBytes(32));
           const ttlMs = cfg.ttl.oauthLoginMs;
           const expiresAt = now + ttlMs;
@@ -8173,7 +8354,8 @@ ${isAndroidHint ? `<script nonce="${nonce}">
               provider,
               state,
               poll_secret: pollSecret,
-              authorize_url: authorizeUrl,
+              authorize_url: nativeApple ? "" : authorizeUrl,
+              ...(nativeApple && { apple_nonce: await computePkceChallenge("apple:" + pkceVerifier) }),
               poll_url: `${url.origin}/api/auth/oauth/status?state=${encodeURIComponent(state)}`,
               expires_in: Math.floor(ttlMs / 1e3),
               poll_interval_ms: 1200
@@ -8210,6 +8392,8 @@ ${isAndroidHint ? `<script nonce="${nonce}">
               if (!ownerProfile.hasEmail || !ownerProfile.hasPassword) {
                 return errJson(403, ERR.ACCOUNT_PROFILE_INCOMPLETE);
               }
+              if (provider === "apple") await revokeAppleGrants(this, cfg, keys, auth.userId);
+              this._requireCurrentAuthorization(request, auth);
               await this._execD1(
                 tracker,
                 async () => tracker.recordResult(
@@ -8445,6 +8629,8 @@ ${isAndroidHint ? `<script nonce="${nonce}">
               if (!pwCheck.ok) {
                 return errJson(pwCheck.status, pwCheck.code, pwCheck.retryAfterSec ? { "Retry-After": String(pwCheck.retryAfterSec) } : {});
               }
+              await revokeAppleGrants(this, cfg, keys, user.id);
+              this._requireCurrentAuthorization(request, auth);
               await this._execD1(
                 tracker,
                 async () => tracker.recordBatch(

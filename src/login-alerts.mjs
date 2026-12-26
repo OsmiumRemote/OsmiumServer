@@ -14,6 +14,7 @@ const methods = {
   oauth_google: ["Google登录", "Google"],
   oauth_github: ["GitHub登录", "GitHub"],
   oauth_microsoft: ["Microsoft登录", "Microsoft"],
+  oauth_apple: ["Apple登录", "Apple"],
   oauth_qq: ["QQ登录", "QQ"],
   oauth_wechat: ["微信登录", "WeChat"],
   recovery_login: ["保密邮箱验证码", "Recovery email code"]

@@ -1,6 +1,6 @@
 # Osmium第三方服务及境外数据接收方清单
 
-版本0.4　　审阅稿　　2026年12月26日修订　　生效日期　即刻生效
+版本0.5　　审阅稿　　2026年12月26日修订　　生效日期　即刻生效
 
 运营主体　Osmium社区团队　　联系邮箱　dev@osmiumremote.org
 
@@ -17,6 +17,7 @@
 | Google登录 | 登录或绑定时，Google处理授权请求、来源IP地址和浏览器环境，并返回用户标识及经授权的邮箱等资料。 | 用户可改用其他登录方式或在Google账号中撤销授权。详见[隐私权政策](https://policies.google.com/privacy?hl=zh-CN)及[隐私权帮助中心](https://support.google.com/policies/troubleshooter/7575787?hl=zh-Hans)。 |
 | GitHub登录 | 选择登录或绑定时，GitHub处理授权请求、来源IP地址和浏览器信息。Osmium使用GitHub用户ID识别账号，首次注册时使用公开用户名及头像，不申请仓库或私有邮箱权限。 | 用户可在[GitHub授权设置](https://github.com/settings/apps/authorizations)中撤销授权。详见[GitHub一般隐私声明](https://docs.github.com/zh/site-policy/privacy-policies/github-general-privacy-statement)。 |
 | Microsoft登录 | 选择登录或绑定时，Microsoft处理授权请求、来源IP地址和浏览器信息。Osmium接收个人微软账户的应用专属标识及显示名称，不申请邮件、通讯录或文件访问权限。 | 用户可在[Microsoft应用授权管理](https://account.live.com/consent/Manage)中撤销授权。详见[Microsoft隐私声明](https://privacy.microsoft.com/zh-cn/privacystatement)。 |
+| Apple登录 | 选择登录或绑定时，Apple处理身份验证请求。Osmium使用Apple授权的用户标识关联账号，不请求姓名或邮箱。服务端加密保留用于撤销授权的令牌，在解除绑定或注销账号时撤销并删除。 | 用户也可在Apple账户中管理授权。详见[Apple隐私政策](https://www.apple.com.cn/legal/privacy/szh/)。 |
 | 极验行为验证 | 极验组件处理网络地址、设备及浏览器环境、交互特征和人机验证结果，用于识别自动化滥用行为。 | 武汉极意网络科技有限公司<br>[极验隐私政策](https://www.geetest.com/Private)<br>service@geetest.com |
 
 用户向登录平台提交的资料适用该平台的处理规则。用户撤销平台授权后，解除Osmium账号绑定或删除关联记录须另行申请。
