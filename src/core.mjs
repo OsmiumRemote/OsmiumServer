@@ -2846,6 +2846,7 @@ var OsmiumSignalingHub = class extends DurableObject {
     }
   }
   async _handleHttpApi(request, url) {
+    if (url.pathname === "/api/internal/feedback") return this._handleFeedbackBridge(request);
     if (url.pathname === "/api/legal" || url.pathname.startsWith("/api/legal/")) return serveLegal(request, url);
     const context = await this._prepareHttpApi(request, url);
     if (context instanceof Response) return context;
@@ -7182,6 +7183,23 @@ var worker_default = {
       forwardedHeaders.set("X-Osmium-Geo-City", cf.city.slice(0, 64));
     }
     const forwarded = new Request(request, { headers: forwardedHeaders });
+    if (url.pathname === "/api/account/feedback-ticket" && (request.headers.has("Origin") || request.method === "OPTIONS")) {
+      const origin = request.headers.get("Origin");
+      if (origin !== "https://web.osmium.org.cn" || !readAllowedWebOrigins(env).has(origin)) return errJson(403, ERR.FORBIDDEN);
+      const cors = {
+        "Access-Control-Allow-Origin": origin,
+        "Access-Control-Allow-Methods": "POST",
+        "Access-Control-Allow-Headers": "Content-Type, X-Client-Version, X-Osmium-Client-Scope, X-LToken",
+        "Cache-Control": "private, no-store",
+        "Vary": "Origin"
+      };
+      if (request.method === "OPTIONS") return new Response(null, { status: 204, headers: cors });
+      if (request.method !== "POST") return errJson(405, ERR.INVALID_INPUT, cors);
+      const response = await stub.fetch(forwarded);
+      const headers = new Headers(response.headers);
+      for (const [name, value] of Object.entries(cors)) headers.set(name, value);
+      return new Response(response.body, { status: response.status, headers });
+    }
     if (url.pathname === "/api/auth/qr/create" &&
         (request.method === "OPTIONS" || request.headers.has("X-Osmium-QR-Challenge") ||
           (request.headers.has("Origin") && request.headers.get("X-Osmium-Client-Scope") === "web"))) {

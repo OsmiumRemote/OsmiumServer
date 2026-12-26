@@ -1,0 +1,49 @@
+name: osmium-feedback
+x-base: &base
+  image: osmium/feedback:${FEEDBACK_IMAGE:-local}
+  restart: unless-stopped
+  network_mode: none
+  user: "33:33"
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  tmpfs:
+    - /tmp:rw,noexec,nosuid,nodev,size=48m,mode=1777
+  volumes:
+    - ./data:/data
+    - ./sockets:/ipc
+    - ./bridge:/bridge:ro
+    - ./key:/run/feedback-key:ro
+  logging:
+    driver: json-file
+    options:
+      max-size: 8m
+      max-file: "3"
+services:
+  forum:
+    <<: *base
+    command: [forum]
+    mem_limit: 1024m
+    cpus: 2.0
+    pids_limit: 48
+    healthcheck:
+      test: ["CMD", "php", "/opt/feedback/health.php", "forum"]
+      interval: 20s
+      timeout: 6s
+      retries: 4
+      start_period: 45s
+  worker:
+    <<: *base
+    command: [worker]
+    depends_on:
+      forum:
+        condition: service_healthy
+    mem_limit: 320m
+    cpus: 0.6
+    pids_limit: 12
+    healthcheck:
+      test: ["CMD", "php", "/opt/feedback/health.php", "worker"]
+      interval: 30s
+      timeout: 6s
+      retries: 3
+      start_period: 60s

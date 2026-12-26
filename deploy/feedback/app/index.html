@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<meta name="referrer" content="no-referrer">
+<title>Osmium反馈社区</title>
+<link rel="icon" href="/logo.png">
+<link rel="stylesheet" href="/style.css">
+<script defer src="/app.js"></script>
+</head>
+<body>
+<header>
+  <div class="bar">
+    <a class="brand" href="/"><img width="32" height="32" src="/logo.png" alt=""><span>Osmium</span><span>反馈社区</span></a>
+    <nav aria-label="反馈视图">
+      <a href="/">全部反馈</a><a href="/mine">我的反馈</a><a href="/following">我关注的</a>
+    </nav>
+    <div id="account"></div>
+  </div>
+</header>
+<main id="main" aria-live="polite"><div class="wait">正在加载反馈…</div></main>
+<footer><span>Osmium反馈社区</span><span>Powered by Flarum</span></footer>
+<div id="toast" role="alert" hidden></div>
+<dialog id="verify"><div class="heading"><h2>发布前请完成人机验证</h2><button type="button" id="cancel-check" aria-label="关闭验证">取消</button></div><div id="challenge"></div></dialog>
+<dialog id="private"><div class="heading"><h2>脱敏日志</h2><button type="button" id="close-logs">关闭</button></div><div id="log-body"></div></dialog>
+<noscript>请开启JavaScript后使用反馈社区。</noscript>
+</body>
+</html>

@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { createHash, createPrivateKey, createPublicKey, sign as signData, verify as verifySignature } from "node:crypto";
 import { parseEnv } from "node:util";
+import { readStoragePage } from "../storage-protocol.mjs";
 import { readServiceText, verificationState } from "../hot/shared.mjs";
 import { acceptedAgreements, consentActions, consentPaths, legalManifest, legalRevision } from "../legal.mjs";
 import { qrLoginLocation } from "../login-alerts.mjs";
@@ -1643,7 +1644,7 @@ ${isAndroidHint ? `<script nonce="${nonce}">
 
   const { usedGeetestLots, inFlightGeetestLots } = verificationState;
 
-  async function verifyGeetestV4(captchaId, captchaKey, params) {
+  async function verifyGeetestV4(captchaId, captchaKey, params, requireStatus = false) {
     if (!captchaId || !captchaKey) {
       throw new AppError(503, ERR.GEETEST_NOT_CONFIGURED);
     }
@@ -1697,7 +1698,8 @@ ${isAndroidHint ? `<script nonce="${nonce}">
       } catch {
         throw new AppError(502, ERR.CAPTCHA_UPSTREAM_ERROR);
       }
-      if (typeof data !== "object" || data === null || !("result" in data) || data.result !== "success") {
+      if (typeof data !== "object" || data === null || data.result !== "success" ||
+          (requireStatus && data.status !== "success")) {
         throw new AppError(403, ERR.CAPTCHA_FAILED);
       }
       usedGeetestLots.delete(lotNumber);
@@ -2453,6 +2455,198 @@ ${isAndroidHint ? `<script nonce="${nonce}">
       failure.smtpRetryable = true;
       throw failure;
     }
+  }
+
+  const feedbackTickets = new Map();
+  const feedbackNonces = new Map();
+  const feedbackMail = new Map();
+  const feedbackOrigin = "https://feedback.osmium.org.cn";
+  const feedbackPlatforms = new Set(["windows", "macos", "linux", "android", "ios", "harmony", "web"]);
+  const metricLimits = [0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1000, 60000, 1000, 1000000, 1, 1, 1, 1, 1, 1, 1];
+
+  function feedbackSettings(env) {
+    if (!env.DOTENV_CONFIG_PATH) return null;
+    try {
+      const settings = JSON.parse(readFileSync(env.DOTENV_CONFIG_PATH + ".feedback", "utf8"));
+      if (/^[0-9a-f]{64}$/.test(settings.secret)) return settings;
+    } catch {}
+    return null;
+  }
+
+  function pruneFeedback(map, now) {
+    for (const [key, item] of map) {
+      if (item.expires > now) break;
+      map.delete(key);
+    }
+  }
+
+  function feedbackDiagnostics(logs, now) {
+    const invalid = () => { throw new AppError(400, ERR.INVALID_INPUT); };
+    if (!Array.isArray(logs) || logs.length > 6) invalid();
+    return logs.map(log => {
+      if (!isPlainObject(log)) invalid();
+      validateAuthBody(log, ["at", "role", "duration", "events"]);
+      const { at, role, duration, events } = log;
+      if (!Number.isSafeInteger(at) || at < 1577836800 || at > now / 1000 + 86400 ||
+          !["host", "controller", "unknown"].includes(role) ||
+          !Number.isSafeInteger(duration) || duration < 0 || duration > 604800 ||
+          !Array.isArray(events) || events.length < 1 || events.length > 48) invalid();
+      return { at: Math.floor(at / 60) * 60, role, duration, events: events.map(event => {
+        if (!Array.isArray(event) || event.length !== 3 || !event.every(Number.isSafeInteger)) invalid();
+        const [offset, code, value] = event;
+        if (offset < 0 || offset > 604800 || code < 1 || code >= metricLimits.length ||
+            value < 0 || value > metricLimits[code]) invalid();
+        return [offset, code, value];
+      }) };
+    });
+  }
+
+  async function feedbackAccount(env, uid, device, now) {
+    return env.DB.prepare(`SELECT u.id,u.username_enc,u.token_version,u.has_email,u.email_hmac,d.stoken_hmac,d.token_scope
+      FROM users u JOIN user_devices d ON d.user_id=u.id WHERE u.id=? AND d.device_id=?
+      AND d.stoken_expires_at>? AND u.locked=0`).bind(uid, device, Math.floor(now / 1000)).first();
+  }
+
+  async function issueFeedbackTicket(hub, context) {
+    const { request, cfg, clientIp, now, keys } = context;
+    const auth = hub._authorizeSecurityOp(request, cfg, {
+      rateKey: "feedback:" + clientIp, rateMax: 60, rateWindowMs: 60000, requireUnlocked: true, allowWebScope: true
+    });
+    if (!feedbackSettings(hub.env)) return errJson(503, ERR.INTERNAL_ERROR);
+    const web = auth.scope === "web";
+    if (web !== (request.headers.get("Origin") === "https://web.osmium.org.cn") ||
+        (web && request.headers.get("X-Osmium-Client-Scope") !== "web")) return errJson(403, ERR.FORBIDDEN);
+    const { parsed } = await readJsonBody(request, 16384);
+    validateAuthBody(parsed, ["platform", "logs"]);
+    if (!feedbackPlatforms.has(parsed.platform) || web !== (parsed.platform === "web")) return errJson(400, ERR.INVALID_INPUT);
+    const logs = feedbackDiagnostics(parsed.logs ?? [], now);
+    const row = await feedbackAccount(hub.env, auth.userId, auth.deviceId, now);
+    if (!row || row.token_scope !== auth.scope) return errJson(403, ERR.FORBIDDEN);
+    pruneFeedback(feedbackTickets, now);
+    if (feedbackTickets.size >= 1024 || !hub._checkIpRate("feedback-user:" + row.id, 12, 60000, now).ok) {
+      return errJson(429, ERR.RATE_LIMITED);
+    }
+    const version = (request.headers.get("X-Client-Version") || "").match(/^\d{1,4}(?:\.\d{1,5}){1,3}$/)?.[0] || "";
+    const ticket = generateToken("fb_", 32);
+    const grant = await encryptField(keys.dataAesKey, JSON.stringify({
+      uid: row.id, device: auth.deviceId, version: row.token_version, binding: row.stoken_hmac, expires: now + 43200000
+    }), "osmium:feedback:v1");
+    feedbackTickets.set(createHash("sha256").update(ticket).digest("hex"),
+      { grant, logs, platform: parsed.platform, version, expires: now + 90000 });
+    return okJson(ERR.OK, { ticket, expires_in: 90 }, 200, { "Cache-Control": "private, no-store" });
+  }
+
+  async function authorizeFeedback(env, keys, grant, now) {
+    if (typeof grant !== "string" || grant.length > 1500) return null;
+    let claim;
+    try {
+      claim = JSON.parse(await decryptField(keys.dataAesKey, grant, "osmium:feedback:v1"));
+    } catch { return null; }
+    if (!claim || !(claim.expires > now)) return null;
+    const row = await feedbackAccount(env, claim.uid, claim.device, now);
+    if (!row || row.token_version !== claim.version || !timingSafeEqualStr(row.stoken_hmac, claim.binding)) return null;
+    return row;
+  }
+
+  async function feedbackNotification(env, cfg, keys, settings, data, now) {
+    if (!settings.admin || data.author !== settings.admin || data.recipient === data.author ||
+        !Number.isSafeInteger(data.topic) || data.topic < 1 || !Number.isSafeInteger(data.post) || data.post < 1 ||
+        typeof data.text !== "string" || !data.text.trim() || data.text.length > 6000 ||
+        typeof data.title !== "string" || data.title.length > 240) return errJson(403, ERR.FORBIDDEN);
+    const administrator = await env.DB.prepare("SELECT email_hmac FROM users WHERE id=? AND has_email=1 AND locked=0")
+      .bind(settings.admin).first();
+    if (!administrator || !timingSafeEqualStr(administrator.email_hmac, settings.adminEmail)) return errJson(403, ERR.FORBIDDEN);
+    const owner = await env.DB.prepare("SELECT email_enc FROM users WHERE id=? AND has_email=1 AND locked=0")
+      .bind(data.recipient).first();
+    if (!owner?.email_enc) return okJson(ERR.OK, { skipped: true });
+    const id = data.topic + ":" + data.post;
+    pruneFeedback(feedbackMail, now);
+    if (feedbackMail.has(id)) return feedbackMail.get(id).sending ? errJson(429, ERR.RATE_LIMITED) : okJson(ERR.OK, {});
+    if (feedbackMail.size >= 10000) return errJson(429, ERR.RATE_LIMITED);
+    feedbackMail.set(id, { sending: true, expires: now + 86400000 });
+    try {
+      const to = validateEmail(await decryptField(keys.dataAesKey, owner.email_enc, data.recipient));
+      const actionUrl = feedbackOrigin + "/d/" + data.topic + "?post=" + data.post;
+      const description = "你的反馈“" + data.title + "”收到了管理员回复。\n\n" + data.text;
+      const message = renderAccountEmail({ appName: "Osmium", email: to, headline: "管理员回复了你的反馈",
+        subject: "Osmium反馈有新回复", description, body: description + "\n\n" + actionUrl,
+        actionUrl, actionLabel: "查看反馈进度", footer: "你收到这封邮件是因为你在Osmium反馈论坛提交了问题。" });
+      await sendViaConfiguredSmtp(env, cfg.smtp, { to, ...message });
+      feedbackMail.get(id).sending = false;
+      return okJson(ERR.OK, {});
+    } catch {
+      feedbackMail.delete(id);
+      return errJson(503, ERR.SMTP_SEND_FAILED);
+    }
+  }
+
+  async function feedbackBridge(hub, request) {
+    const env = hub.env;
+    const now = Date.now();
+    const denied = () => errJson(403, ERR.FORBIDDEN);
+    if (request.method !== "POST" || request.headers.get("CF-Connecting-IP") !== "127.0.0.1") return denied();
+    const stamp = request.headers.get("X-Feedback-Time") || "";
+    const nonce = request.headers.get("X-Feedback-Nonce") || "";
+    const signature = request.headers.get("X-Feedback-Signature") || "";
+    if (!/^\d{10}$/.test(stamp) || Math.abs(now - Number(stamp) * 1000) > 30000 ||
+        !/^[a-f0-9]{32}$/.test(nonce) || !/^[a-f0-9]{64}$/.test(signature)) return denied();
+    const settings = feedbackSettings(env);
+    if (!settings) return denied();
+    const { parsed: data, bytes } = await readJsonBody(request, 16384);
+    const signed = "osmium-feedback-v1\n" + stamp + "\n" + nonce + "\n" + createHash("sha256").update(bytes).digest("hex");
+    const mac = await hmacSha256RawHex(settings.secret, signed);
+    if (!timingSafeEqualStr(mac, signature)) return denied();
+    pruneFeedback(feedbackNonces, now);
+    if (feedbackNonces.has(nonce) || feedbackNonces.size > 20000) return denied();
+    feedbackNonces.set(nonce, { expires: now + 65000 });
+    if (data.action === "sync") {
+      if (!Number.isSafeInteger(data.after) || data.after < 0) return denied();
+      const result = await env.DB.prepare("SELECT rowid AS n,id,email_hmac,locked,has_email FROM users WHERE rowid>? ORDER BY rowid LIMIT 100")
+        .bind(data.after).all();
+      return okJson(ERR.OK, { accounts: result.results.map(row => ({
+        n: row.n, id: row.id, admin: Boolean(row.id === settings.admin && !row.locked && row.has_email &&
+          timingSafeEqualStr(settings.adminEmail, row.email_hmac))
+      })) });
+    }
+    const cfg = getConfig(env);
+    const keys = await getKeyRing(cfg.appSecret);
+    if (data.action === "notify") return feedbackNotification(env, cfg, keys, settings, data, now);
+    let draft;
+    if (data.action === "redeem") {
+      if (typeof data.ticket !== "string" || !/^fb_[A-Za-z0-9_-]{43}$/.test(data.ticket)) return denied();
+      const digest = createHash("sha256").update(data.ticket).digest("hex");
+      draft = feedbackTickets.get(digest);
+      feedbackTickets.delete(digest);
+      if (!draft || draft.expires <= now) return denied();
+    }
+    const row = await authorizeFeedback(env, keys, draft?.grant || data.grant, now);
+    if (!row) return denied();
+    if (data.action === "account" || data.action === "redeem") {
+      let name = await decryptField(keys.dataAesKey, row.username_enc, row.id);
+      if (/[@\r\n]|(?:\d{1,3}\.){3}\d{1,3}/.test(name)) name = "";
+      return okJson(ERR.OK, { uid: row.id, name: name.slice(0, 60), admin: Boolean(settings.admin && row.id === settings.admin &&
+          row.has_email && timingSafeEqualStr(settings.adminEmail, row.email_hmac)),
+        captcha: cfg.geetestId, ...(draft && { draft }) });
+    }
+    if (data.action === "captcha") {
+      if (!hub._checkIpRate("forum-captcha:" + row.id, 30, 60000, now).ok) return errJson(429, ERR.RATE_LIMITED);
+      if (!isPlainObject(data.validation)) return denied();
+      await verifyGeetestV4(cfg.geetestId, cfg.geetestKey, data.validation, true);
+      return okJson(ERR.OK, { verified: true });
+    }
+    if (data.action === "history") {
+      if (!hub._checkIpRate("forum-history:" + row.id, 36, 60000, now).ok) return errJson(429, ERR.RATE_LIMITED);
+      const page = readStoragePage(new URLSearchParams(data.cursor ? { cursor: data.cursor } : {}), 20);
+      if (!page) return errJson(400, ERR.INVALID_INPUT);
+      const result = await env.ACCOUNT_STORAGE.read("remote", row.id, page);
+      return okJson(ERR.OK, { next: result.next, records: result.values.map(item => ({
+        at: Math.floor(Number(item.started_at) / 60000) * 60,
+        role: item.role === "host" ? "host" : "controller",
+        duration: Math.max(0, Math.min(604800, Math.trunc(Number(item.duration_sec) || 0))),
+        events: [[0, 1, 1], [0, 5, 1], ...(item.ended_at ? [[Math.min(604800, Math.max(0, Math.trunc(Number(item.duration_sec) || 0))), 6, 1]] : [])]
+      })) });
+    }
+    return denied();
   }
 
   const accountPolicy = {
@@ -5260,6 +5454,10 @@ ${isAndroidHint ? `<script nonce="${nonce}">
       };
     },
 
+    async _handleFeedbackBridge(request) {
+      return feedbackBridge(this, request);
+    },
+
     async _prepareHttpApi(request, url) {
       const pathname = url.pathname;
       const method = request.method.toUpperCase();
@@ -5286,6 +5484,9 @@ ${isAndroidHint ? `<script nonce="${nonce}">
 
     async _handleRestrictedHttpApi(context) {
       const { request, url, pathname, method, clientIp, cfg, keys, now, legacyClient } = context;
+      if (pathname === "/api/account/feedback-ticket" && method === "POST") {
+        return issueFeedbackTicket(this, context);
+      }
       if (pathname.startsWith("/captcha/")) {
         const rest = pathname.slice("/captcha/".length);
         if (rest.endsWith("/submit") && method === "POST") {

@@ -1,0 +1,87 @@
+<?php
+declare(strict_types=1);
+
+final class FeedbackError extends RuntimeException
+{
+    public function __construct(public readonly int $status, string $code)
+    {
+        parent::__construct($code);
+    }
+}
+
+final class Bridge
+{
+    private readonly string $secret;
+    private readonly string $storageKey;
+
+    public function __construct()
+    {
+        $this->secret = trim(file_get_contents('/run/feedback-key'));
+        if (!preg_match('/^[0-9a-f]{64}$/D', $this->secret)) {
+            throw new RuntimeException('Invalid feedback key');
+        }
+        $this->storageKey = hash_hmac('sha256', 'feedback-at-rest-v1', $this->secret, true);
+    }
+
+    public function seal(string $context, mixed $data): string
+    {
+        $nonce = random_bytes(SODIUM_CRYPTO_AEAD_XCHACHA20POLY1305_IETF_NPUBBYTES);
+        $plain = json_encode($data, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE);
+        return base64_encode($nonce.sodium_crypto_aead_xchacha20poly1305_ietf_encrypt($plain, $context, $nonce, $this->storageKey));
+    }
+
+    public function open(string $context, string $data): mixed
+    {
+        $bytes = base64_decode($data, true);
+        $n = SODIUM_CRYPTO_AEAD_XCHACHA20POLY1305_IETF_NPUBBYTES;
+        if ($bytes === false || strlen($bytes) <= $n) throw new RuntimeException('Invalid payload');
+        $plain = sodium_crypto_aead_xchacha20poly1305_ietf_decrypt(substr($bytes, $n), $context, substr($bytes, 0, $n), $this->storageKey);
+        if ($plain === false) throw new RuntimeException('Invalid payload');
+        return json_decode($plain, true, 20, JSON_THROW_ON_ERROR);
+    }
+
+    public function csrf(string $sid): string
+    {
+        return hash_hmac('sha256', 'csrf:'.$sid, $this->storageKey);
+    }
+
+    public function call(string $action, array $params = []): array
+    {
+        $body = json_encode(['action' => $action] + $params, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+        if (strlen($body) > 16384) throw new FeedbackError(413, 'limit');
+        $stamp = time();
+        $nonce = bin2hex(random_bytes(16));
+        $signature = hash_hmac('sha256', "osmium-feedback-v1\n$stamp\n$nonce\n".hash('sha256', $body), $this->secret);
+        $request = curl_init('http://localhost/api/internal/feedback');
+        curl_setopt_array($request, [
+            CURLOPT_UNIX_SOCKET_PATH => '/bridge/main.sock',
+            CURLOPT_PROXY => '',
+            CURLOPT_CONNECTTIMEOUT => 2,
+            CURLOPT_TIMEOUT => $action === 'notify' ? 32 : 13,
+            CURLOPT_FOLLOWLOCATION => false,
+            CURLOPT_RETURNTRANSFER => true,
+            CURLOPT_POST => true,
+            CURLOPT_POSTFIELDS => $body,
+            CURLOPT_HTTPHEADER => [
+                'Content-Type: application/json',
+                'X-Feedback-Time: '.$stamp,
+                'X-Feedback-Nonce: '.$nonce,
+                'X-Feedback-Signature: '.$signature
+            ]
+        ]);
+        $response = curl_exec($request);
+        $status = curl_getinfo($request, CURLINFO_RESPONSE_CODE);
+        if ($status === 429) throw new FeedbackError(429, 'slow');
+        if ($status === 403 || $status === 401) {
+            throw $action === 'captcha' ? new FeedbackError(403, 'captcha') : new FeedbackError(401, 'login');
+        }
+        if ($status !== 200 || !is_string($response) || strlen($response) > 65536) {
+            throw new FeedbackError(503, 'unavailable');
+        }
+        $value = json_decode($response, true, 20, JSON_THROW_ON_ERROR);
+        if (($value['ok'] ?? false) !== true || !is_array($value['data'] ?? null)) {
+            throw new FeedbackError(503, 'unavailable');
+        }
+        return $value['data'];
+    }
+}
