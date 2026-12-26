@@ -59,6 +59,7 @@
 .wiki-state {font-size:.88rem;color:var(--wiki-accent);margin-left:10px}
 .wiki-text {max-width:100%;line-height:1.9;padding-top:16px}
 .wiki-text p {line-height:1.9}
+.wiki-text ul {list-style-type:"-  "}
 .wiki-text :is(h2,h3),.wiki-related h2 {margin-top:30px}
 .wiki-text img {max-width:100%;border-radius:12px}
 .wiki-text pre,.wiki-compare pre {display:block;padding:16px;background:var(--wiki-bg);border-radius:15px;overflow:auto;line-height:1.65}
@@ -75,6 +76,7 @@
 .wiki-reference {display:block;margin:10px 0}
 .wiki-author {display:inline-flex;align-items:center;gap:8px;border-radius:25px;padding:6px 14px;background:var(--wiki-bg);font-size:.92rem}
 .wiki-avatar {border-radius:50%;object-fit:cover}
+.wiki-avatar[hidden] {display:none}
 .wiki-status {background:var(--wiki-bg);border-radius:15px;padding:12px 18px;margin:16px 0}
 .wiki-error {color:#b72d48}
 [data-theme=dark] .wiki-error {color:#ffa2bb}

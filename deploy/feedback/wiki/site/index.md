@@ -8,4 +8,4 @@ prev: false
 next: false
 ---
 
-<WikiPage />
+<WikiPage :key="$route.fullPath.split('#')[0]" />
