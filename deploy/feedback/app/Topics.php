@@ -130,7 +130,8 @@ trait Topics
         }
         $changes = $this->db->table('feedback_changes')->where('topic', $id)->orderByDesc('id')->limit(100)
             ->get(['state', 'created']);
-        return ['topic' => $record, 'changes' => $changes, 'replies' => $replies, 'page' => $page, 'more' => count($rows) > 25]
+        return ['topic' => $record, 'changes' => $changes, 'replies' => $replies, 'page' => $page, 'more' => count($rows) > 25,
+            'documents' => $this->documentNames($postIds)]
             + $this->authorProfiles([$record->owner, ...$visible->pluck('user_id')]);
     }
 
@@ -243,7 +244,8 @@ trait Topics
         }
         $previews = $this->githubPreviews($links);
         $targets = $new ? [] : $this->resolveMentions($topic, $input, $content);
-        return $this->db->transaction(function () use ($key, $new, $supplement, $title, $platform, $version, $content, $topic, $logs, $previews, $images, $targets) {
+        $references = $this->documentLinks($content);
+        return $this->db->transaction(function () use ($key, $new, $supplement, $title, $platform, $version, $content, $topic, $logs, $previews, $images, $targets, $references) {
             $claimed = $this->db->table('feedback_submissions')->insertOrIgnore([
                 'nonce' => $key, 'user_id' => $this->actor->id, 'result' => '', 'expires' => time() + 86400
             ]);
@@ -285,8 +287,9 @@ trait Topics
                 }
                 $result = ['topic' => $topic, 'post' => $post];
             }
-            if ($previews || $images) {
+            if ($previews || $images || $references) {
                 $postId = $new ? $this->db->table('discussions')->where('id', $topic)->value('first_post_id') : $post;
+                foreach ($references as $slug) $this->db->table('feedback_doc_refs')->insert(['post' => $postId, 'slug' => $slug]);
                 foreach ($previews as $position => $preview) {
                     if (!$position) $this->db->table('feedback_github')->insert(['post' => $postId] + $preview);
                     else $this->db->table('feedback_github_links')->insert(['post' => $postId, 'position' => $position] + $preview);

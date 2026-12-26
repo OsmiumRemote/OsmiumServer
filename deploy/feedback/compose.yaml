@@ -20,6 +20,36 @@ x-base: &base
       max-size: 8m
       max-file: "3"
 services:
+  documents:
+    image: osmium/feedback:${FEEDBACK_IMAGE:-local}
+    restart: unless-stopped
+    user: "33:33"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    entrypoint: ["php","/opt/feedback/wiki-sync.php"]
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=8m,mode=1777
+    volumes:
+      - ./data/wiki:/wiki
+      - ./wiki-credentials:/run/wiki-credentials:ro
+    depends_on:
+      forum:
+        condition: service_healthy
+    mem_limit: 192m
+    cpus: 0.4
+    pids_limit: 12
+    logging:
+      driver: json-file
+      options:
+        max-size: 4m
+        max-file: "2"
+    healthcheck:
+      test: ["CMD","php","-r","exit(is_file('/tmp/pulse') && filemtime('/tmp/pulse') > time()-360 ? 0 : 1);"]
+      interval: 30s
+      timeout: 4s
+      retries: 3
+      start_period: 120s
   background:
     <<: *base
     network_mode: bridge

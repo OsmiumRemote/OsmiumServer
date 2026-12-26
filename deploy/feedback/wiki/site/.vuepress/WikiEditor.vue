@@ -1,0 +1,145 @@
+<script setup>
+import { computed, ref } from 'vue';
+import { api, verify } from './client-api.js';
+import { render } from './markdown.js';
+
+const props = defineProps({
+    session: { type: Object, required: true },
+    article: Object,
+    change: Object,
+    review: Boolean,
+    view: String
+});
+const editing = props.view === 'create' || props.view === 'edit';
+const existing = props.article || props.change;
+const slug = ref(existing?.slug || '');
+const value = ref(props.change?.markdown || props.article?.markdown || '');
+const original = props.change?.previous ?? props.article?.latestMarkdown ?? props.article?.markdown ?? '';
+const base = props.article?.current || '';
+const summary = ref('');
+const note = ref('');
+const reason = ref('');
+const sending = ref(false);
+const verifyDialog = ref();
+const confirmation = ref();
+const action = ref('');
+const section = ref(editing ? 'edit' : 'diff');
+const preview = computed(() => section.value === 'preview' ? render(value.value) : '');
+const bytes = computed(() => new TextEncoder().encode(value.value.trim() + '\n').length);
+const states = { pending:'待审核', queued:'已批准，等待同步GitHub', publishing:'正在同步GitHub', published:'已发布',
+    conflict:'最新文档已变化，请对照后重新提交', rejected:'未通过', cancelled:'已撤回' };
+const decisions = { approve:'批准并发布', reject:'退回修改', cancel:'撤回申请' };
+const url = '/docs/?doc=' + slug.value;
+const refresh = () => location.reload();
+
+function confirmDecision(decision) {
+    action.value = decision;
+    confirmation.value.showModal();
+}
+
+async function decide() {
+    if (sending.value) return;
+    if (action.value === 'reject' && reason.value.trim().length < 2) return;
+    confirmation.value.close();
+    sending.value = true;
+    try {
+        await api('docs/review', { id: props.change.id, decision: action.value, reason: reason.value }, props.session.csrf);
+        location.href = '/docs/?view=' + props.view;
+    } catch (error) {
+        note.value = error.message;
+    } finally {
+        sending.value = false;
+    }
+}
+
+async function propose() {
+    if (sending.value) return;
+    if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(slug.value) || slug.value.length > 64) {
+        note.value = '请用小写英文字母、数字和单连字符填写文档标识。';
+        return;
+    }
+    if (!/^# [^\n]{1,100}\n\s*\S/u.test(value.value.trim()) || bytes.value > 32768) {
+        note.value = '第一行请写“# 标题”，下一行起填写正文，全文不超过32KiB。';
+        return;
+    }
+    if (Array.from(summary.value.replace(/\s/g, '')).length < 2) {
+        note.value = '请填写修改说明，至少2个字。';
+        return;
+    }
+    sending.value = true;
+    note.value = '';
+    try {
+        const validation = await verify(verifyDialog.value, props.session.captcha);
+        const result = await api('docs/propose', {
+            slug: slug.value, markdown: value.value, base, summary: summary.value, validation
+        }, props.session.csrf);
+        location.href = '/docs/?view=changes&change=' + result.id;
+    } catch (error) {
+        note.value = error.message;
+    } finally {
+        sending.value = false;
+    }
+}
+</script>
+
+<template>
+  <section>
+    <h1>{{ editing ? (existing ? '编辑文档' : '新建文档') : change.title }}</h1>
+    <p v-if="editing" class="wiki-muted">正文使用Markdown。发布后，编写者的头像和名称会展示在文档底部。</p>
+    <div v-else class="wiki-status">
+      <strong>{{ states[change.status] }}</strong>
+      <p>{{ change.summary }}</p>
+      <p v-if="change.reason">原因 - {{ change.reason }}</p>
+    </div>
+    <p v-if="article && article.current !== article.revision" class="wiki-status">正在基于历史版本编辑。发布后将新增一个版本。</p>
+    <label v-if="editing" class="wiki-field">文档标识
+      <input v-model.trim="slug" maxlength="64" placeholder="例如display-settings" :disabled="Boolean(existing)" autocomplete="off">
+    </label>
+    <div class="wiki-actions">
+      <button v-if="editing" :aria-pressed="section === 'edit'" @click="section='edit'">编辑</button>
+      <button :aria-pressed="section === 'preview'" @click="section='preview'">预览</button>
+      <button :aria-pressed="section === 'diff'" @click="section='diff'">版本对比</button>
+      <small>{{ bytes }}/32768字节</small>
+    </div>
+    <textarea v-if="editing" v-show="section==='edit'" v-model="value" class="wiki-source" aria-label="文档正文"
+      placeholder="# 文档标题&#10;&#10;输入正文，使用二级标题划分段落。" spellcheck="false"></textarea>
+    <article v-if="section==='preview'" class="wiki-text wiki-card" v-html="preview"></article>
+    <div v-if="section==='diff'" class="wiki-compare">
+      <div><strong>当前公开版本</strong><pre>{{ original || '新文档' }}</pre></div>
+      <div><strong>提交版本</strong><pre>{{ value }}</pre></div>
+    </div>
+    <label v-if="editing" class="wiki-field">修改说明
+      <input v-model="summary" maxlength="160" placeholder="简要说明修改内容和原因">
+    </label>
+    <p v-if="note" role="alert" class="wiki-error">{{ note }}</p>
+    <div class="wiki-actions">
+      <template v-if="editing">
+        <button class="wiki-primary" :disabled="sending" @click="propose">
+          {{ sending ? '提交中…' : session.user.admin ? '发布并同步' : '提交审核' }}
+        </button>
+        <a v-if="base" :href="url" target="_blank" rel="noopener">查看最新文档</a>
+      </template>
+      <template v-else-if="review && change.status==='pending'">
+        <button class="wiki-primary" :disabled="sending" @click="confirmDecision('approve')">批准并发布</button>
+        <button :disabled="sending" @click="confirmDecision('reject')">退回</button>
+      </template>
+      <template v-else>
+        <button v-if="change.status==='pending'" :disabled="sending" @click="confirmDecision('cancel')">撤回申请</button>
+        <a v-if="['rejected','conflict','cancelled'].includes(change.status)" :href="url+'&view=edit&change='+change.id">重新编辑</a>
+        <a v-if="change.status==='published' || change.previous" :href="url">查看公开版本</a>
+        <button v-if="['pending','queued','publishing'].includes(change.status)" @click="refresh">刷新状态</button>
+      </template>
+    </div>
+    <dialog ref="verifyDialog" class="wiki-dialog">
+      <div class="wiki-tools"><strong>安全验证</strong><button @click="verifyDialog.close()">取消</button></div>
+    </dialog>
+    <dialog ref="confirmation" class="wiki-dialog">
+      <strong>{{ decisions[action] }}？</strong><p>{{ change?.title }}</p>
+      <label v-if="action==='reject'" class="wiki-field">退回原因<input v-model="reason" maxlength="160"></label>
+      <div class="wiki-actions">
+        <button autofocus @click="confirmation.close()">取消</button>
+        <button class="wiki-primary" :disabled="sending || (action==='reject' && reason.trim().length<2)" @click="decide">确认</button>
+      </div>
+    </dialog>
+  </section>
+</template>

@@ -1,6 +1,7 @@
 import { el, link, authorAvatar, imageLoading } from './elements.js';
 import { githubURL, githubCards, githubLines, imageEditor, imageGallery } from './media.js';
 import { contributor, featuredTag, profileMenu, mentionEditor } from './community.js';
+import { markedText, referencePicker } from './references.js';
 
 const $ = id => document.getElementById(id);
 const header = document.querySelector('header');
@@ -59,6 +60,7 @@ const messages = {
     platform: '请选择出现问题的平台。',
     github: '请输入完整的GitHub仓库链接，不要附带查询参数。',
     githubLimit: '最多附带5个GitHub链接，每行一个。',
+    docsLimit: '每次最多引用12篇文档。',
     mention: '无法提及所选用户，请重新选择。', mentionText: '提及用户时，请写下具体的回复内容。',
     suspended: '该账户已被限制登录反馈社区。',
     image: '图片无效，请选择能压缩到5MB以下的图片。',
@@ -566,6 +568,7 @@ function enablePublish(form, route, fields, topic) {
     form.querySelector('.rule, .actions').before(github, images.root);
     const validate = publishValidator(form);
     const recipients = topic ? mentionEditor(form.elements.content, topic, request, notice) : null;
+    referencePicker(form, request);
     let nonce = '', previous = '';
     form.onsubmit = async event => {
         event.preventDefault();
@@ -661,12 +664,13 @@ function editor() {
         el('div', 'layout', form, guide()));
     loadBanner();
 }
-function formattedBody(value) {
+function formattedBody(value, names) {
     const parts = value.match(/^系统环境\n([^\n]*)\n\n复现步骤\n([\s\S]*)\n\n期望结果\n([\s\S]*)\n\n实际情况\n([\s\S]*?)(?:\n\n补充信息\n([\s\S]*))?$/);
-    if (!parts) return el('p', 'body', value);
+    if (!parts) return el('p', 'body', markedText(value, names));
     const titles = ['系统环境', '复现步骤', '期望结果', '实际情况'];
     if (parts[5]) titles.push('补充信息');
-    return el('div', '', ...titles.map((title, i) => el('section', 'topic-section', el('h3', '', title), el('p', 'body', parts[i + 1]))));
+    return el('div', '', ...titles.map((title, i) => el('section', 'topic-section',
+        el('h3', '', title), el('p', 'body', markedText(parts[i + 1], names)))));
 }
 function confirmRemoval(wholeTopic) {
     return confirmAction(wholeTopic ? '删除这条反馈？' : '删除这条留言？', wholeTopic ?
@@ -772,7 +776,7 @@ async function thread(topicId) {
     featured.hidden = !t.featured;
     const details = el('section', 'panel stack',
         el('div', 'tags', stateTag(t.state), featured, el('span', 'platform', platforms[t.platform] + ' ' + t.version), el('small', '', '#' + t.topic)),
-        el('h1', 'topic-title', t.title), meta, formattedBody(t.body),
+        el('h1', 'topic-title', t.title), meta, formattedBody(t.body, data.documents),
         githubCards(t.github, t.body), imageGallery(t.images, t.first_post_id));
     authorAvatar(data.avatars?.[t.owner], t.author, author);
     if (session.user) {
@@ -822,7 +826,7 @@ async function thread(topicId) {
             const item = el('article', 'reply', el('div', 'avatarline', name, contributor(view.contributors, reply.authorId),
                 reply.admin ? el('span', 'badge', '管理员') : null, reply.supplement ? el('span', 'badge', '作者补充') : null,
                 time(reply.time)), el('p', 'body', ...(reply.mentions ?? []).map(value => el('span', 'mentioned', '@' + value)),
-                    reply.content), githubCards(reply.github, reply.content),
+                    markedText(reply.content, view.documents)), githubCards(reply.github, reply.content),
                 imageGallery(reply.images, reply.id));
             authorAvatar(view.avatars?.[reply.authorId], reply.name, name);
             const actions = el('div', 'line');
@@ -885,7 +889,7 @@ async function start() {
                 target = sessionStorage.getItem('feedbackReturn');
                 sessionStorage.removeItem('feedbackReturn');
             } catch {}
-            if (address.pathname === '/' && /^\/(?:mine|new|following|featured|mentions|moderation|d\/\d+)(?:\?[^#]*)?$/.test(target || '')) {
+            if (address.pathname === '/' && /^\/(?:mine|new|following|featured|mentions|moderation|docs\/|d\/\d+)(?:\?[^#]*)?$/.test(target || '')) {
                 location.replace(target);
                 return;
             }

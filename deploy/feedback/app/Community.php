@@ -80,6 +80,9 @@ trait Community
                     ->orWhereIn('topic', $this->db->table('discussions')->select('id')->where('user_id', $id));
             })->update(['due' => null]);
         }, 3);
+        if ($suspend) {
+            $this->documents()->run("UPDATE wiki_proposals SET status='cancelled' WHERE actor=? AND status IN ('pending','queued')", [$id]);
+        }
         return ['suspended' => $suspend];
     }
 

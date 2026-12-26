@@ -13,6 +13,7 @@ require_once __DIR__.'/FeedbackMedia.php';
 require_once __DIR__.'/FeedbackRemoval.php';
 require_once __DIR__.'/Diagnostics.php';
 require_once __DIR__.'/Community.php';
+require_once __DIR__.'/Documents.php';
 
 final class Forum
 {
@@ -21,6 +22,7 @@ final class Forum
     use FeedbackRemoval;
     use Diagnostics;
     use Community;
+    use Documents;
     use DispatchEventsTrait;
 
     public const ORIGIN = 'https://feedback.osmium.org.cn';
@@ -220,6 +222,8 @@ final class Forum
         if ($path === '/feedback/people') return $this->candidates($input);
         if ($path === '/feedback/block') return $this->blockPerson($input);
         if ($path === '/feedback/suspend') return $this->suspendPerson($input);
+        if ($path === '/feedback/docs/propose') return $this->propose($input);
+        if ($path === '/feedback/docs/review') return $this->reviewDocument($input);
         if ($path === '/feedback/delete-reply') return $this->remove($input, false);
         if ($path === '/feedback/delete-topic') return $this->remove($input, true);
         if ($path === '/feedback/create' || $path === '/feedback/reply') return $this->post($path, $input);

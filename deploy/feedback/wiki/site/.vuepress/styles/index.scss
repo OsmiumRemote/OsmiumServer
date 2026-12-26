@@ -1,0 +1,10 @@
+:root {
+    --vp-content-width: 1180px;
+    --content-width: 1180px;
+    --vp-font: Blueaka, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+    --font-family: var(--vp-font);
+}
+.vp-page .vp-page-title, .vp-page .vp-page-meta {display:none}
+.vp-page .theme-hope-content:not(.custom), .vp-page [vp-content] {max-width:1180px;padding-block:1.8rem}
+.vp-page {padding-bottom:0}
+html {scroll-padding-top:6rem}

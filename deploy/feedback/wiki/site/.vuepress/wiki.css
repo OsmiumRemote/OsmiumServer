@@ -1,0 +1,104 @@
+:root {
+    --vp-font-heading: var(--vp-font);
+    --vp-c-accent: #196dc0;
+    --vp-c-accent-hover: #135495;
+    --wiki-accent: #116cb9;
+    --wiki-bg: #f2f7fc;
+    --wiki-line: #dbe6f1;
+    --wiki-dim: #556b84;
+    --wiki-call: #126bba;
+    --wiki-hero: linear-gradient(100deg, #e6f5ff 3%, #eaf6ffeb 40%, #f2f9ff44);
+}
+:root[data-theme=dark] {
+    --vp-c-accent: #bea9fc;
+    --vp-c-accent-hover: #e3d9ff;
+    --wiki-accent: #cbbaff;
+    --wiki-bg: #282837;
+    --wiki-line: #39394e;
+    --wiki-dim: #bab9d0;
+    --wiki-call: #6950bd;
+    --wiki-hero: linear-gradient(100deg, #171831 3%, #1d1e39cd 48%, #26223e33);
+}
+.wiki {width:100%;max-width:1060px;min-height:64vh;margin:0 auto;font-family:var(--vp-font);overflow-wrap:anywhere}
+.wiki * {box-sizing:border-box}
+.wiki :is(h1,h2,h3) {margin:0 0 .8rem;padding:0;border:0;letter-spacing:0;line-height:1.4}
+.wiki h1 {font-size:clamp(1.6rem,4vw,2.2rem)}
+.wiki h2 {font-size:1.35rem}
+.wiki :is(small,.wiki-muted) {color:var(--wiki-dim);font-size:.88rem}
+.wiki a:not(.header-anchor) {color:var(--wiki-accent);text-decoration:none}
+.wiki a:hover {text-decoration:underline}
+.wiki button,.wiki input,.wiki textarea {font:inherit;color:inherit}
+.wiki input,.wiki textarea {background:var(--vp-c-bg);padding:.72rem .92rem;border-radius:13px;width:100%;border:1px solid var(--wiki-line)}
+.wiki button,.wiki .wiki-action,.wiki a.wiki-primary {
+    background:var(--wiki-bg);color:var(--wiki-accent);border-radius:32px;border:1px solid transparent;
+    padding:.58rem 1.05rem;font-size:.92rem;line-height:1.4;white-space:nowrap;cursor:pointer;
+}
+.wiki button:hover,.wiki a.wiki-action:hover {border-color:var(--wiki-accent)}
+.wiki button:disabled {opacity:.58;cursor:default}
+.wiki .wiki-primary,.wiki a.wiki-primary,.wiki button[aria-pressed=true] {background:var(--wiki-call);color:white}
+.wiki :focus-visible {outline:3px solid var(--wiki-accent);outline-offset:2px}
+.wiki-toolbar,.wiki-actions,.wiki-authors,.wiki-tools,.wiki-search {display:flex;align-items:center;flex-wrap:wrap;gap:12px}
+.wiki-toolbar {margin-bottom:24px;padding:2px 0 18px;border-bottom:1px solid var(--wiki-line);gap:10px 24px}
+.wiki-toolbar .wiki-root {font-size:1.12rem;color:inherit;font-weight:650}
+.wiki-account,.wiki-login {margin-left:auto}
+.wiki-account {max-width:40%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.wiki .wiki-hero {border-radius:26px;padding:clamp(24px,5vw,52px);background:var(--wiki-hero),url(/sky.webp) center 62%/cover;color:#294c75}
+[data-theme=dark] .wiki .wiki-hero {background:var(--wiki-hero),url(/sky-dark.webp) center 62%/cover;color:#eeeaff}
+.wiki-hero p {margin:0 0 24px}
+.wiki-search {max-width:520px;flex-wrap:nowrap;background:var(--vp-c-bg);padding:6px;border-radius:28px;box-shadow:0 7px 18px #1762b518}
+.wiki-search input {min-width:0;flex:1;border:0;background:none;color:var(--vp-c-text);border-radius:22px}
+.wiki-grid {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,380px),1fr));gap:16px;margin-top:24px}
+.wiki-card {border:1px solid var(--wiki-line);border-radius:20px;display:block;padding:24px}
+.wiki a.wiki-card {color:inherit;transition:box-shadow .16s,border-color .16s}
+.wiki a.wiki-card:hover {text-decoration:none;border-color:var(--wiki-accent);box-shadow:0 10px 30px #166cb710}
+.wiki-overview {display:grid;grid-template-columns:auto 1fr;align-content:center;align-items:center;gap:6px 16px}
+.wiki-overview strong {font-size:1.12rem}
+.wiki-book {display:grid;place-items:center;width:46px;height:46px;color:var(--wiki-accent);background:var(--wiki-bg);grid-row:span 2;border-radius:15px}
+.wiki-record {margin:12px 0}
+.wiki-record small {display:block;margin-top:8px}
+.wiki-state {font-size:.88rem;color:var(--wiki-accent);margin-left:10px}
+.wiki-text {max-width:100%;line-height:1.9;padding-top:16px}
+.wiki-text p {line-height:1.9}
+.wiki-text :is(h2,h3),.wiki-related h2 {margin-top:30px}
+.wiki-text img {max-width:100%;border-radius:12px}
+.wiki-text pre,.wiki-compare pre {display:block;padding:16px;background:var(--wiki-bg);border-radius:15px;overflow:auto;line-height:1.65}
+.wiki-text table {display:block;overflow-x:auto}
+.wiki-actions,.wiki-tools {margin:18px 0}
+.wiki-actions small {margin-left:auto}
+.wiki-tools {font-size:.9rem}
+.wiki-tools :last-child {margin-left:auto}
+.wiki-compare {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}
+.wiki-compare pre {white-space:pre-wrap;overflow-wrap:anywhere}
+.wiki-field {display:grid;gap:9px;margin:16px 0}
+.wiki .wiki-source {min-height:42vh;resize:vertical;line-height:1.7;tab-size:4}
+.wiki-related {border-top:1px solid var(--wiki-line);margin-top:30px}
+.wiki-reference {display:block;margin:10px 0}
+.wiki-author {display:inline-flex;align-items:center;gap:8px;border-radius:25px;padding:6px 14px;background:var(--wiki-bg);font-size:.92rem}
+.wiki-avatar {border-radius:50%;object-fit:cover}
+.wiki-status {background:var(--wiki-bg);border-radius:15px;padding:12px 18px;margin:16px 0}
+.wiki-error {color:#b72d48}
+[data-theme=dark] .wiki-error {color:#ffa2bb}
+.wiki-dialog {max-width:min(92vw,485px);width:100%;color:var(--vp-c-text);border:0;border-radius:22px;padding:20px;background:var(--vp-c-bg)}
+.wiki-dialog::backdrop {background:#0b132268}
+.wiki-dialog iframe {width:100%;height:min(60vh,460px);display:block;background:white;border:0;border-radius:12px}
+.wiki-placeholder {display:grid;gap:17px;margin-block:20px}
+.wiki-placeholder i {display:block;width:90%;height:18px;border-radius:12px}
+.wiki-placeholder i:first-child {height:35px;width:56%}
+.wiki-placeholder i:nth-child(3n) {width:73%}
+.wiki-placeholder i,.wiki-avatar:not(.ready),.wiki-dialog[aria-busy=true] iframe {
+    background:linear-gradient(105deg,var(--wiki-bg) 30%,var(--wiki-line) 50%,var(--wiki-bg) 70%) 100% 0/250% 100%;
+    animation:wiki-wave 1.4s ease-in-out infinite
+}
+@keyframes wiki-wave {to {background-position:-70% 0}}
+@media(max-width:680px) {
+    .wiki-compare {grid-template-columns:1fr}
+    .wiki-toolbar,.wiki-tools {gap:10px 14px;font-size:.9rem}
+    .wiki-card {padding:17px}
+    .wiki-overview strong {font-size:1rem}
+    .wiki .wiki-hero {padding:24px 18px}
+    .wiki-hero p {font-size:.92rem;max-width:90%}
+    .wiki-search {gap:4px}
+    .wiki-search input {padding-inline:10px;font-size:.93rem}
+    .wiki button,.wiki .wiki-action {padding-inline:12px}
+}
+@media(prefers-reduced-motion:reduce) {.wiki * {animation:none!important;transition:none!important}}

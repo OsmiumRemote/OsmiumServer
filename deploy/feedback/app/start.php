@@ -46,6 +46,8 @@ if (!is_file('/data/config.php')) {
 }
 require __DIR__.'/bootstrap.php';
 $db->getPdo()->exec(file_get_contents(__DIR__.'/schema.sql'));
+if (!is_dir('/data/wiki') && !mkdir('/data/wiki', 0700)) throw new RuntimeException('Document storage unavailable');
+(new WikiStore())->install();
 if (!$db->table('feedback_sync')->where('key', 'indexed')->exists()) {
     $db->transaction(function () use ($db) {
         $topics = $db->table('feedback_topics as f')->join('discussions as d', 'd.id', '=', 'f.topic')

@@ -32,8 +32,15 @@ $method = $_SERVER['REQUEST_METHOD'];
 $path = explode('?', $_SERVER['REQUEST_URI'], 2)[0];
 
 if (in_array($method, ['HEAD','GET'], true)) {
+    if ($path === '/docs') {
+        header('Location: /docs/', true, 308);
+        exit;
+    }
+    if (str_starts_with($path, '/docs/')) {
+        require __DIR__.'/docs-static.php';
+    }
     $files = ['/theme.js' => 'application/javascript', '/app.js' => 'application/javascript', '/style.css' => 'text/css',
-        '/skeleton.css' => 'text/css', '/community.js' => 'application/javascript',
+        '/skeleton.css' => 'text/css', '/community.js' => 'application/javascript', '/references.js' => 'application/javascript',
         '/effects.js' => 'application/javascript', '/elements.js' => 'application/javascript', '/media.js' => 'application/javascript', '/github.svg' => 'image/svg+xml',
         '/logo.png' => 'image/png', '/challenge.js' => 'application/javascript'];
     $theme = [
@@ -101,6 +108,16 @@ try {
         if ($path === '/feedback/session') respond($forum->sessionInfo());
         if ($path === '/feedback/moderation') respond($forum->suspensions($_GET));
         if ($path === '/feedback/mentions') respond($forum->mentionInbox($_GET));
+        if ($path === '/feedback/docs') respond($forum->documentIndex($_GET));
+        if ($path === '/feedback/docs/changes') respond($forum->proposals($_GET));
+        if (preg_match('~^/feedback/docs/page/([a-z0-9-]{1,64})(?:/(history|credits|references))?$~D', $path, $parts)) {
+            respond(match ($parts[2] ?? '') {
+                'credits' => $forum->documentCredits($parts[1], $_GET),
+                'references' => $forum->documentRefs($parts[1], $_GET),
+                'history' => $forum->documentHistory($parts[1], $_GET),
+                default => $forum->document($parts[1], $_GET)
+            });
+        }
         if ($view && !$cache) {
             $cache = new FeedbackCache($forum->viewScope(), $path, $_GET);
             if (($cached = $cache->read()) !== null) sendJson($cached);

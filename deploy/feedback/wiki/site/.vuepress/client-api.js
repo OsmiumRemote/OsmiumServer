@@ -1,0 +1,62 @@
+export const repository = 'https://github.com/OsmiumRemote/OsmiumDocs';
+
+const messages = {
+    login: '请先登录Osmium账户。', invalid: '请检查文档内容和修改说明。', csrf: '登录状态已变化，请刷新页面。',
+    suspended: '此账户无法使用反馈社区。', slow: '请求过于频繁，请稍后再试。', denied: '没有操作权限。',
+    secret: '文档可能包含凭据，请移除。', captcha: '人机验证未完成，请重试。',
+    missing: '文档或修改申请不存在。', slug: '文档标识只能包含小写字母、数字和分隔用的单连字符，最长64位。',
+    pending: '已有修改等待审核或同步，请先查看提交记录。',
+    conflict: '文档版本已变化。你的内容仍保留在编辑框中，请先在新标签页核对最新版本。',
+    document: '请用一级标题开头，补充正文，移除特殊分隔符并检查文件大小。',
+    unchanged: '内容未发生变化。', limit: '提交内容过长，请缩短后再试。'
+};
+
+export async function api(path, body, csrf) {
+    const headers = { Accept: 'application/json' };
+    if (body) Object.assign(headers, { 'Content-Type': 'application/json', 'X-Feedback-Request': '1', 'X-CSRF-Token': csrf });
+    const request = body ? JSON.stringify(body) : undefined;
+    if (request && new TextEncoder().encode(request).length > 49152) throw new Error(messages.limit);
+    const response = await fetch('/feedback/' + path, {
+        headers, method: body ? 'POST' : 'GET', body: request, credentials: 'same-origin',
+        signal: AbortSignal.timeout(25000), redirect: 'error', cache: 'no-store'
+    });
+    const data = await response.json();
+    if (!response.ok) throw new Error(messages[data.error] || '服务暂时不可用，请稍后重试。');
+    return data;
+}
+
+export function login() {
+    try { sessionStorage.setItem('feedbackReturn', location.pathname + location.search); } catch {}
+    location.href = 'https://web.osmium.org.cn/?feedback=login';
+}
+
+export function verify(dialog, captcha) {
+    return new Promise((resolve, reject) => {
+        const frame = document.createElement('iframe');
+        frame.setAttribute('sandbox', 'allow-scripts allow-forms');
+        frame.title = '安全验证';
+        frame.src = '/challenge#' + encodeURIComponent(captcha);
+        const timer = setTimeout(() => finish(), 120000);
+        const receive = event => {
+            if (event.source !== frame.contentWindow || event.origin !== 'null') return;
+            if (event.data?.type === 'feedback-captcha-ready') dialog.removeAttribute('aria-busy');
+            if (event.data?.type === 'feedback-captcha') finish(event.data.validation);
+        };
+        const cancel = () => finish();
+        const finish = result => {
+            clearTimeout(timer);
+            window.removeEventListener('message', receive);
+            dialog.removeEventListener('close', cancel);
+            dialog.removeAttribute('aria-busy');
+            frame.remove();
+            if (dialog.open) dialog.close();
+            if (result) resolve(result);
+            else reject(new Error(messages.captcha));
+        };
+        window.addEventListener('message', receive);
+        dialog.addEventListener('close', cancel);
+        dialog.setAttribute('aria-busy', 'true');
+        dialog.append(frame);
+        dialog.showModal();
+    });
+}

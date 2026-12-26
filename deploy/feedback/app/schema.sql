@@ -48,6 +48,12 @@ CREATE TABLE IF NOT EXISTS feedback_mentions (
 );
 CREATE INDEX IF NOT EXISTS feedback_mentions_recipient ON feedback_mentions(recipient,post DESC);
 CREATE INDEX IF NOT EXISTS feedback_mentions_due ON feedback_mentions(due) WHERE due IS NOT NULL;
+CREATE TABLE IF NOT EXISTS feedback_doc_refs (
+    post INTEGER NOT NULL REFERENCES posts(id) ON DELETE CASCADE,
+    slug TEXT NOT NULL,
+    PRIMARY KEY(post,slug)
+);
+CREATE INDEX IF NOT EXISTS feedback_doc_backlinks ON feedback_doc_refs(slug,post DESC);
 CREATE VIRTUAL TABLE IF NOT EXISTS feedback_search USING fts5(title,body,tokenize='trigram');
 CREATE TRIGGER IF NOT EXISTS feedback_search_removed AFTER DELETE ON feedback_topics
 BEGIN

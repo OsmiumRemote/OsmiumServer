@@ -1,4 +1,10 @@
 *
 !app/
 !app/**
+!wiki/
+!wiki/**
+wiki/node_modules/
+wiki/site/.vuepress/.temp/
+wiki/site/.vuepress/.cache/
+wiki/site/.vuepress/dist/
 !Dockerfile
