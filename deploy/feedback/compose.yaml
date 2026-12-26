@@ -20,6 +20,23 @@ x-base: &base
       max-size: 8m
       max-file: "3"
 services:
+  background:
+    <<: *base
+    network_mode: bridge
+    entrypoint: ["/usr/sbin/php-fpm8.3", "-F", "-y", "/opt/feedback/background.conf"]
+    volumes:
+      - ./image-ipc:/ipc
+      - ./images:/cache
+      - ./path.json:/images/path.json:ro
+    mem_limit: 384m
+    cpus: 0.75
+    pids_limit: 12
+    healthcheck:
+      test: ["CMD", "php", "-r", "exit(is_readable('/images/path.json') && is_writable('/cache') && @stream_socket_client('unix:///ipc/background.sock') ? 0 : 1);"]
+      interval: 25s
+      timeout: 4s
+      retries: 3
+      start_period: 15s
   forum:
     <<: *base
     command: [forum]

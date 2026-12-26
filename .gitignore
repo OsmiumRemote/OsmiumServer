@@ -79,3 +79,6 @@ temp/
 .vscode/
 .DS_Store
 Thumbs.db
+/deploy/feedback/path.json
+/deploy/feedback/images/
+/deploy/feedback/image-ipc/

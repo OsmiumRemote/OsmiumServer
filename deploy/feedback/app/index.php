@@ -25,8 +25,7 @@ $path = explode('?', $_SERVER['REQUEST_URI'], 2)[0];
 if (in_array($method, ['HEAD','GET'], true)) {
     $files = ['/app.js' => 'application/javascript', '/style.css' => 'text/css', '/logo.png' => 'image/png', '/challenge.js' => 'application/javascript'];
     $theme = [
-        '/triangles.svg' => 'image/svg+xml', '/triangles-dark.svg' => 'image/svg+xml',
-        '/sky.webp' => 'image/webp', '/sky-dark.webp' => 'image/webp', '/guide.webp' => 'image/webp',
+        '/guide.webp' => 'image/webp',
         '/blueaka.css' => 'text/css', '/THEME-LICENSES' => 'text/plain'
     ];
     if (preg_match('~^/Blueaka_Bold-[a-f0-9]{16}\.woff2$~D', $path) && is_file(__DIR__.$path)) {
@@ -35,9 +34,6 @@ if (in_array($method, ['HEAD','GET'], true)) {
     if (isset($theme[$path])) {
         header('Cache-Control: public, max-age=86400');
         header('Content-Type: '.$theme[$path]);
-        if ($theme[$path] === 'image/svg+xml') {
-            header("Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; sandbox");
-        }
         readfile(__DIR__.$path);
         exit;
     }
@@ -56,7 +52,7 @@ if (in_array($method, ['HEAD','GET'], true)) {
     }
     if (preg_match('~^/(?:new|mine|following|d/[1-9][0-9]{0,11})?$~D', $path)) {
         header('Content-Type: text/html; charset=utf-8');
-        readfile(__DIR__.'/index.html');
+        echo str_replace('WALLPAPER_ID', bin2hex(random_bytes(8)), file_get_contents(__DIR__.'/index.html'));
         exit;
     }
 }

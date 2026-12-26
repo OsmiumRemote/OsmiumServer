@@ -1,6 +1,12 @@
 'use strict';
 
 const $ = id => document.getElementById(id);
+const wallpaper = document.querySelector('.wallpaper');
+if (wallpaper) {
+    const reveal = () => { if (wallpaper.naturalWidth) wallpaper.classList.add('loaded'); };
+    wallpaper.addEventListener('load', reveal, { once: true });
+    if (wallpaper.complete) reveal();
+}
 const address = new URL(location.href);
 const ticket = new URLSearchParams(address.hash.slice(1)).get('ticket');
 if (address.hash) history.replaceState(null, '', address.pathname + address.search);
