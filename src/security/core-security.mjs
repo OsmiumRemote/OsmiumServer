@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { parseEnv } from "node:util";
 import { readServiceText, verificationState } from "../hot/shared.mjs";
 import { acceptedAgreements, consentActions, consentPaths, legalManifest, legalRevision } from "../legal.mjs";
 import { qrLoginLocation } from "../login-alerts.mjs";
@@ -5,6 +7,9 @@ import { readContributorOrigin, readPublicOrigin, readServicePolicy } from "../s
 import { REGISTRATION_LIMIT_MESSAGE } from "../registration-quota.mjs";
 import { passwordMatchesAccount } from "./password-policy.mjs";
 import { openLayoutModeration } from "../layout-exchange/moderation.mjs";
+
+const oauthLabels = new Map([["google", "Google"], ["github", "GitHub"], ["qq", "QQ"], ["wechat", "\u5FAE\u4FE1"]]);
+const oauthCallbacks = new Map([...oauthLabels.keys()].map(provider => [`/api/auth/oauth/${provider}/callback`, provider]));
 
 const legacyFlowPrefix = "legacy_";
 const currentFlowPrefix = legalRevision + "_";
@@ -841,7 +846,7 @@ ${valid ? `<script nonce="${nonce}">
     clearBindCookie = false
   }) {
     const nonce = toBase64Url(randomBytes(16));
-    const providerLabel = provider === "google" ? "Google" : provider === "qq" ? "QQ" : provider === "wechat" ? "\u5FAE\u4FE1" : "\u8D26\u53F7";
+    const providerLabel = oauthLabels.get(provider) || "\u8D26\u53F7";
     const isBind = intent === "bind";
     const defaultTitle = isBind ? ok ? `${providerLabel}\u7ED1\u5B9A\u6210\u529F` : `${providerLabel}\u7ED1\u5B9A\u5931\u8D25` : ok ? `${providerLabel}\u767B\u5F55\u6210\u529F` : `${providerLabel}\u767B\u5F55\u5931\u8D25`;
     const safeTitle = escapeHtmlAttr(defaultTitle);
@@ -983,6 +988,7 @@ ${isAndroidHint ? `<script nonce="${nonce}">
       ".qpic.cn"
     ];
     const allowedExact = new Set([
+      "avatars.githubusercontent.com",
       "googleusercontent.com",
       "ggpht.com",
       "qlogo.cn",
@@ -1107,7 +1113,23 @@ ${isAndroidHint ? `<script nonce="${nonce}">
     return platform;
   }
 
+  function configuredOAuthProviders(cfg, origin, platform) {
+    return Object.fromEntries([...oauthLabels.keys()].map(provider =>
+      [provider, getOAuthProviderRuntimeConfig(cfg, provider, origin, platform).configured]));
+  }
+
   function buildOAuthAuthorizeUrl(provider, provCfg, platform, state, codeChallenge = "") {
+    if (provider === "github") {
+      if (!codeChallenge) throw new AppError(400, ERR.OAUTH_FAILED);
+      const query = new URLSearchParams({
+        client_id: provCfg.clientId,
+        redirect_uri: provCfg.redirectUri,
+        state,
+        code_challenge: codeChallenge,
+        code_challenge_method: "S256"
+      });
+      return "https://github.com/login/oauth/authorize?" + query;
+    }
     if (provider === "google") {
       const qp2 = new URLSearchParams({
         client_id: provCfg.clientId,
@@ -1145,7 +1167,35 @@ ${isAndroidHint ? `<script nonce="${nonce}">
     return `${wxBase}?${qp.toString()}#wechat_redirect`;
   }
 
+  let githubFileCache;
+
+  function githubCredentials(settings) {
+    const { clientId, clientSecret, file } = settings;
+    if (clientId || clientSecret || !file) return { clientId, clientSecret };
+    const now = Date.now();
+    if (githubFileCache?.file === file && githubFileCache.until > now) return githubFileCache.credentials;
+    let credentials = {};
+    try {
+      const data = parseEnv(readFileSync(file, "utf8"));
+      credentials = {
+        clientId: data.GITHUB_CLIENT_ID?.trim(),
+        clientSecret: data.GITHUB_CLIENT_SECRET?.trim()
+      };
+    } catch (error) {
+      if (error?.code !== "ENOENT") console.warn("[GitHubOAuth] Cannot load credentials");
+    }
+    githubFileCache = { file, credentials, until: now + 15000 };
+    return credentials;
+  }
+
   function getOAuthProviderRuntimeConfig(cfg, provider, origin, platform) {
+    if (provider === "github") {
+      const { clientId, clientSecret } = githubCredentials(cfg.oauth.github);
+      const { redirectUri } = cfg.oauth.github;
+      const configured = Boolean(clientId && clientSecret && origin.startsWith("https://") &&
+        redirectUri === origin + "/api/auth/oauth/github/callback");
+      return { configured, clientId, clientSecret, redirectUri };
+    }
     if (provider === "google") {
       const clientId = cfg.oauth.google.clientId;
       const clientSecret = cfg.oauth.google.clientSecret;
@@ -1209,6 +1259,35 @@ ${isAndroidHint ? `<script nonce="${nonce}">
   }
 
   async function exchangeOAuthCodeForProfile(provider, code, provCfg, codeVerifier = "") {
+    if (provider === "github") {
+      if (!/^[A-Za-z0-9_-]{43}$/.test(codeVerifier)) throw new AppError(400, ERR.OAUTH_FAILED);
+      const headers = { Accept: "application/json", "User-Agent": "OsmiumRemote" };
+      const token = await fetchOAuth("https://github.com/login/oauth/access_token", {
+        method: "POST",
+        headers: { ...headers, "Content-Type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams({
+          client_id: provCfg.clientId,
+          client_secret: provCfg.clientSecret,
+          redirect_uri: provCfg.redirectUri,
+          code,
+          code_verifier: codeVerifier
+        }).toString()
+      });
+      if (token?.error || typeof token?.access_token !== "string" || !token.access_token ||
+          token.token_type?.toLowerCase() !== "bearer") throw new AppError(502, ERR.OAUTH_FAILED);
+      const user = await fetchOAuth("https://api.github.com/user", {
+        headers: { ...headers, Authorization: "Bearer " + token.access_token }
+      });
+      if (!Number.isSafeInteger(user?.id) || user.id <= 0 || user.type !== "User" ||
+          typeof user.login !== "string" || !user.login.trim()) throw new AppError(502, ERR.OAUTH_FAILED);
+      return {
+        providerUid: String(user.id),
+        email: "",
+        hasEmail: false,
+        username: user.login.trim(),
+        avatarUrl: "https://avatars.githubusercontent.com/u/" + user.id + "?s=128"
+      };
+    }
     if (provider === "google") {
       const tokenParams = {
         code,
@@ -1833,6 +1912,12 @@ ${isAndroidHint ? `<script nonce="${nonce}">
         oauthLoginMs: parsePositiveInt(env.OAUTH_LOGIN_TTL_SECONDS, 300, 60, 900) * 1e3
       },
       oauth: {
+        github: {
+          clientId: env.GITHUB_CLIENT_ID?.trim(),
+          clientSecret: env.GITHUB_CLIENT_SECRET?.trim(),
+          file: env.GITHUB_OAUTH_FILE?.trim() || (env.DOTENV_CONFIG_PATH ? env.DOTENV_CONFIG_PATH + ".github" : ""),
+          redirectUri: readPublicOrigin(env) + "/api/auth/oauth/github/callback"
+        },
         google: {
           clientId: typeof env.GOOGLE_CLIENT_ID === "string" ? env.GOOGLE_CLIENT_ID.trim() : "",
           clientSecret: stripTrailingCrLf(env.GOOGLE_CLIENT_SECRET),
@@ -4921,9 +5006,7 @@ ${isAndroidHint ? `<script nonce="${nonce}">
         pathname === "/api/auth/result" ||
         (pathname === "/qr/login" && (request.headers.get("X-Osmium-QR-Mode") || "").trim().toLowerCase() !== "app-verify") ||
         pathname === "/api/auth/oauth/launch" ||
-        pathname === "/api/auth/oauth/google/callback" ||
-        pathname === "/api/auth/oauth/qq/callback" ||
-        pathname === "/api/auth/oauth/wechat/callback";
+        oauthCallbacks.has(pathname);
       const version = (request.headers.get("X-Client-Version") || "").trim();
       const legacyOrigin = url.origin === this.env.OSMIUM_LEGACY_API_ORIGIN;
       if (!isPublicBrowserRoute && !isSupportedClientVersion(version, this.env.RELEASE_UPDATES?.limits, legacyOrigin))
@@ -5567,18 +5650,10 @@ ${isAndroidHint ? `<script nonce="${nonce}">
       if (pathname === "/api/auth/oauth/providers" && method === "GET") {
         this._preFlightCheck(cfg, `oauth_prov:${clientIp}`, 120, 15 * 6e4, now);
         const platform = resolveOAuthPlatform(url.searchParams.get("platform"), "login");
-        const google = getOAuthProviderRuntimeConfig(cfg, "google", url.origin, platform).configured;
-        const qq = getOAuthProviderRuntimeConfig(cfg, "qq", url.origin, platform).configured;
-        const wechat = getOAuthProviderRuntimeConfig(cfg, "wechat", url.origin, platform).configured;
-        const providers = [];
-        if (google) providers.push("google");
-        if (qq) providers.push("qq");
-        if (wechat) providers.push("wechat");
+        const available = configuredOAuthProviders(cfg, url.origin, platform);
         return okJson(ERR.OK, {
-          google,
-          qq,
-          wechat,
-          providers
+          ...available,
+          providers: Object.keys(available).filter(provider => available[provider])
         });
       }
       if (pathname === "/api/auth/oauth/start" && method === "POST") {
@@ -5588,7 +5663,7 @@ ${isAndroidHint ? `<script nonce="${nonce}">
         } = await readJsonBody(request, 8192);
         validateAuthBody(parsed, ["provider", "platform", "device_id", "device_name", "os_version", "device_secret"]);
         const provider = typeof parsed.provider === "string" ? parsed.provider.trim().toLowerCase() : "";
-        if (provider !== "google" && provider !== "qq" && provider !== "wechat") {
+        if (!oauthLabels.has(provider)) {
           return errJson(400, ERR.OAUTH_PROVIDER_INVALID);
         }
         const rawPlatform = resolveOAuthPlatform(parsed.platform, "login");
@@ -5738,7 +5813,7 @@ ${isAndroidHint ? `<script nonce="${nonce}">
           });
         }
         const pkceVerifier = String(sessRow.pkce_verifier || "");
-        const codeChallenge = provider === "google" && pkceVerifier ? await computePkceChallenge(pkceVerifier) : "";
+        const codeChallenge = (provider === "google" || provider === "github") && pkceVerifier ? await computePkceChallenge(pkceVerifier) : "";
         const providerAuthUrl = buildOAuthAuthorizeUrl(provider, provCfg, platform, state, codeChallenge);
         const remainingSec = Math.max(60, Math.floor((Number(sessRow.expires_at) - now) / 1e3));
         return new Response(null, {
@@ -5754,9 +5829,9 @@ ${isAndroidHint ? `<script nonce="${nonce}">
           }
         });
       }
-      if ((pathname === "/api/auth/oauth/google/callback" || pathname === "/api/auth/oauth/qq/callback" || pathname === "/api/auth/oauth/wechat/callback") && method === "GET") {
+      if (oauthCallbacks.has(pathname) && method === "GET") {
         this._preFlightCheck(cfg, `oauth_cb:${clientIp}`, 60, 15 * 6e4, now);
-        const cbProvider = pathname.includes("/google/") ? "google" : pathname.includes("/qq/") ? "qq" : "wechat";
+        const cbProvider = oauthCallbacks.get(pathname);
         const state = (url.searchParams.get("state") || "").trim();
         const code = (url.searchParams.get("code") || "").trim();
         const oauthErr = (url.searchParams.get("error") || "").trim();
@@ -7869,11 +7944,7 @@ ${isAndroidHint ? `<script nonce="${nonce}">
             countDailyOp: false
           });
           const platform = resolveOAuthPlatform(url.searchParams.get("platform"), "bind");
-          const available = {
-            google: getOAuthProviderRuntimeConfig(cfg, "google", url.origin, platform).configured,
-            qq: getOAuthProviderRuntimeConfig(cfg, "qq", url.origin, platform).configured,
-            wechat: getOAuthProviderRuntimeConfig(cfg, "wechat", url.origin, platform).configured
-          };
+          const available = configuredOAuthProviders(cfg, url.origin, platform);
           const tracker = new D1UsageTracker();
           try {
             const res = await this._execD1(
@@ -7885,15 +7956,11 @@ ${isAndroidHint ? `<script nonce="${nonce}">
               )
             );
             const rows = Array.isArray(res?.results) ? res.results : [];
-            const bound = {
-              google: false,
-              qq: false,
-              wechat: false
-            };
+            const bound = Object.fromEntries([...oauthLabels.keys()].map(provider => [provider, false]));
             const bindings = [];
             for (const r of rows) {
               const p = String(r.provider || "").trim().toLowerCase();
-              if (p === "google" || p === "qq" || p === "wechat") {
+              if (oauthLabels.has(p)) {
                 bound[p] = true;
                 bindings.push({
                   provider: p,
@@ -7922,7 +7989,7 @@ ${isAndroidHint ? `<script nonce="${nonce}">
           } = await readJsonBody(request, 4096);
           validateAuthBody(parsed, ["provider", "platform"]);
           const provider = typeof parsed.provider === "string" ? parsed.provider.trim().toLowerCase() : "";
-          if (provider !== "google" && provider !== "qq" && provider !== "wechat") {
+          if (!oauthLabels.has(provider)) {
             return errJson(400, ERR.OAUTH_PROVIDER_INVALID);
           }
           const platform = resolveOAuthPlatform(parsed.platform, "bind");
@@ -8017,7 +8084,7 @@ ${isAndroidHint ? `<script nonce="${nonce}">
           } = await readJsonBody(request, 4096);
           validateAuthBody(parsed, ["provider"]);
           const provider = typeof parsed.provider === "string" ? parsed.provider.trim().toLowerCase() : "";
-          if (provider !== "google" && provider !== "qq" && provider !== "wechat") {
+          if (!oauthLabels.has(provider)) {
             return errJson(400, ERR.OAUTH_PROVIDER_INVALID);
           }
           return await this._withAuthorizedWrite(request, auth, async () => {
