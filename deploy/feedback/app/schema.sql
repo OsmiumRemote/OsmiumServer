@@ -36,6 +36,12 @@ CREATE TABLE IF NOT EXISTS feedback_stars (
     topic INTEGER NOT NULL REFERENCES feedback_topics(topic) ON DELETE CASCADE,
     PRIMARY KEY (user_id,topic)
 );
+CREATE TABLE IF NOT EXISTS feedback_supplements (
+    post INTEGER PRIMARY KEY REFERENCES posts(id) ON DELETE CASCADE,
+    diagnostics TEXT,
+    purge_at INTEGER
+);
+CREATE INDEX IF NOT EXISTS feedback_supplement_expiry ON feedback_supplements(purge_at);
 CREATE TABLE IF NOT EXISTS feedback_staff_posts (
     post INTEGER PRIMARY KEY REFERENCES posts(id) ON DELETE CASCADE
 );

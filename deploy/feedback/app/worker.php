@@ -68,6 +68,7 @@ function maintenance(): void
         $db->table($table)->where('expires', '<=', $now)->delete();
     }
     $db->table('feedback_sessions')->where('draft_until', '<=', $now)->whereNotNull('draft')->update(['draft' => null]);
+    $db->table('feedback_supplements')->where('purge_at', '<=', $now)->update(['diagnostics' => null, 'purge_at' => null]);
     $db->table('feedback_topics')->where('purge_at', '<=', $now)->update(['diagnostics' => null, 'purge_at' => null]);
     if ($now - (int) $db->table('feedback_sync')->where('key', 'scan')->value('value') >= 86400) {
         markState('position', 0);

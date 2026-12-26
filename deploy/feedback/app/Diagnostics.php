@@ -6,7 +6,9 @@ trait Diagnostics
     private function readDraft(): array
     {
         if (!$this->session->draft || $this->session->draft_until <= time()) return ['logs' => []];
-        return $this->bridge->open('draft:'.$this->session->sid, $this->session->draft);
+        $draft = $this->bridge->open('draft:'.$this->session->sid, $this->session->draft);
+        $draft['id'] = hash('sha256', $this->session->draft);
+        return $draft;
     }
 
     private function validateLogs(array $logs): array
@@ -34,52 +36,45 @@ trait Diagnostics
         return $result;
     }
 
-    private function history(array $input): array
+    private function discardDraft(): void
     {
-        $this->rate('history', 30, 60);
-        $cursor = $input['cursor'] ?? '';
-        if (!is_string($cursor) || !preg_match('/^[a-zA-Z0-9_-]{0,256}$/D', $cursor)) throw new FeedbackError(422, 'invalid');
-        $history = $this->bridge->call('history', ['grant' => $this->grant, 'cursor' => $cursor]);
-        $records = [];
-        foreach ($history['records'] as $item) {
-            $row = $this->validateLogs([$item])[0];
-            $records[] = $row + ['ref' => $this->bridge->seal('history:'.$this->session->sid, ['until' => time()+1800, 'record' => $row])];
-        }
-        return ['records' => $records, 'next' => $history['next'] ?? null];
+        $updated = $this->db->table('feedback_sessions')->where('sid', $this->session->sid)
+            ->where('draft', $this->session->draft)->where('draft_until', '>', time())->update(['draft' => null]);
+        if (!$updated) throw new FeedbackError(422, 'diagnostics');
     }
 
     private function attachments(array $input): array
     {
         $refs = $input['logs'] ?? [];
         if (!is_array($refs) || !array_is_list($refs) || count($refs) > 6) throw new FeedbackError(413, 'limit');
-        $logs = [];
+        if (!$refs) return [];
         $draft = $this->readDraft();
+        if (!isset($draft['id']) || $draft['id'] !== ($input['draft'] ?? null)) throw new FeedbackError(422, 'diagnostics');
+        $logs = [];
         foreach ($refs as $ref) {
-            if (is_int($ref) && isset($draft['logs'][$ref])) {
-                $logs[] = $draft['logs'][$ref];
-                continue;
-            }
-            if (!is_string($ref) || strlen($ref) > 1024) throw new FeedbackError(422, 'diagnostics');
-            try {
-                $entry = $this->bridge->open('history:'.$this->session->sid, $ref);
-            } catch (Throwable) {
-                throw new FeedbackError(422, 'diagnostics');
-            }
-            if (($entry['until'] ?? 0) < time()) throw new FeedbackError(422, 'diagnostics');
-            $logs[] = $entry['record'];
+            if (!is_int($ref) || !isset($draft['logs'][$ref]) || isset($logs[$ref])) throw new FeedbackError(422, 'diagnostics');
+            $logs[$ref] = $draft['logs'][$ref];
         }
-        return $this->validateLogs($logs);
+        return $this->validateLogs(array_values($logs));
     }
 
-    public function diagnostics(int $id): array
+    public function diagnostics(int $id, ?int $post): array
     {
         if (!$this->actor) throw new FeedbackError(401, 'login');
         $this->rate('diagnostics', 30, 60);
-        $q = $this->db->table('feedback_topics as f')->join('discussions as d', 'd.id', '=', 'f.topic')
-            ->where('f.topic', $id)->whereNull('d.hidden_at')->where('f.purge_at', '>', time());
+        $q = $this->baseQuery()->where('f.topic', $id);
         if (!$this->admin) $q->where('d.user_id', $this->actor->id);
-        $payload = $q->value('f.diagnostics');
+        if ($post !== null) {
+            $payload = $q->join('posts as p', 'p.discussion_id', '=', 'f.topic')
+                ->join('feedback_supplements as s', 's.post', '=', 'p.id')
+                ->where('p.id', $post)->whereColumn('p.user_id', 'd.user_id')->whereNull('p.hidden_at')
+                ->where('p.is_private', 0)->where('s.purge_at', '>', time())->value('s.diagnostics');
+            $scope = 'supplement:'.$id.':'.$post;
+        } else {
+            $payload = $q->where('f.purge_at', '>', time())->value('f.diagnostics');
+            $scope = 'topic:'.$id;
+        }
         if (!$payload) throw new FeedbackError(404, 'missing');
-        return ['logs' => $this->bridge->open('topic:'.$id, $payload)];
+        return ['logs' => $this->bridge->open($scope, $payload)];
     }
 }

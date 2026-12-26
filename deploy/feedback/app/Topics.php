@@ -85,11 +85,14 @@ trait Topics
         if ($target > 0) $page = 1 + intdiv((clone $posts)->where('posts.id', '<', $target)->count(), 25);
         $rows = $posts->join('feedback_people as p', 'p.user_id', '=', 'posts.user_id')
             ->leftJoin('feedback_staff_posts as staff', 'staff.post', '=', 'posts.id')
-            ->select('posts.*','p.display_name as speaker', 'staff.post as badge')
+            ->leftJoin('feedback_supplements as s', 's.post', '=', 'posts.id')
+            ->select('posts.*', 'p.display_name as speaker', 'staff.post as badge', 's.post as supplement', 's.purge_at as expiry')
             ->orderBy('posts.id')->offset(($page-1)*25)->limit(26)->get();
         $replies = [];
         foreach ($rows->take(25) as $post) {
             $replies[] = ['id' => $post->id, 'name' => $post->speaker, 'admin' => $post->badge !== null,
+                'supplement' => $post->supplement !== null,
+                'hasLogs' => ($this->admin || $this->actor?->id === $record->owner) && $post->expiry > time(),
                 'time' => $post->created_at->getTimestamp(), 'content' => $post->content];
         }
         $changes = $this->db->table('feedback_changes')->where('topic', $id)->orderByDesc('id')->limit(100)
@@ -140,6 +143,7 @@ trait Topics
         $known = $this->db->table('feedback_submissions')->where('nonce', $key)->value('result');
         if ($known) return json_decode($known, true, 8, JSON_THROW_ON_ERROR);
         $new = $path === '/feedback/create';
+        $supplement = !$new && ($input['supplement'] ?? false) === true;
         $this->rate('publish', 20, 60);
         if ($new) {
             $title = $this->field($input, 'title', 4, 96, false);
@@ -152,12 +156,20 @@ trait Topics
             $actual = $this->field($input, 'actual', 5, 2500);
             $logs = $this->attachments($input);
             $content = "系统环境\n$system\n\n复现步骤\n$steps\n\n期望结果\n$expected\n\n实际情况\n$actual";
+            if (($input['additional'] ?? '') !== '') {
+                $extra = $this->field($input, 'additional', 1, 2000);
+                $content .= "\n\n补充信息\n$extra";
+            }
             $topic = 0;
         } else {
             $topic = $this->topicId($input);
             $content = $this->field($input, 'content', 1, 2500);
             $title = $version = $platform = '';
-            $logs = [];
+            if ($supplement && !$this->baseQuery()->where('f.topic', $topic)->where('d.user_id', $this->actor->id)->exists()) {
+                throw new FeedbackError(403, 'denied');
+            }
+            if (!$supplement && !empty($input['logs'])) throw new FeedbackError(403, 'denied');
+            $logs = $this->attachments($input);
         }
         $validation = $input['validation'] ?? null;
         if (!is_array($validation) || array_diff(array_keys($validation), ['lot_number','captcha_output','pass_token','gen_time','captcha_id'])) {
@@ -165,11 +177,12 @@ trait Topics
         }
         $check = $this->bridge->call('captcha', ['grant' => $this->grant, 'validation' => $validation]);
         if (($check['verified'] ?? false) !== true) throw new FeedbackError(403, 'captcha');
-        return $this->db->transaction(function () use ($key, $new, $title, $platform, $version, $content, $topic, $logs) {
+        return $this->db->transaction(function () use ($key, $new, $supplement, $title, $platform, $version, $content, $topic, $logs) {
             $claimed = $this->db->table('feedback_submissions')->insertOrIgnore([
                 'nonce' => $key, 'user_id' => $this->actor->id, 'result' => '', 'expires' => time() + 86400
             ]);
             if (!$claimed) return json_decode($this->db->table('feedback_submissions')->where('nonce', $key)->value('result'), true, 8, JSON_THROW_ON_ERROR);
+            if ($logs || ($new && $this->session->draft && $this->session->draft_until > time())) $this->discardDraft();
             if ($new) {
                 $topic = $this->publish('discussions', ['attributes' => ['title' => $title, 'content' => $content]]);
                 $this->db->table('feedback_topics')->insert([
@@ -178,12 +191,18 @@ trait Topics
                     'purge_at' => $logs ? time() + 2592000 : null
                 ]);
                 $this->change($topic, 'submitted');
-                $this->db->table('feedback_sessions')->where('sid', $this->session->sid)->update(['draft' => null]);
                 $result = ['topic' => $topic];
             } else {
                 $post = $this->publish('posts', ['attributes' => ['content' => $content],
                     'relationships' => ['discussion' => ['data' => ['type' => 'discussions', 'id' => (string) $topic]]]]);
                 $this->db->table('feedback_topics')->where('topic', $topic)->update(['updated' => time()]);
+                if ($supplement) {
+                    $this->db->table('feedback_supplements')->insert([
+                        'post' => $post,
+                        'diagnostics' => $logs ? $this->bridge->seal('supplement:'.$topic.':'.$post, $logs) : null,
+                        'purge_at' => $logs ? time() + 2592000 : null
+                    ]);
+                }
                 if ($this->admin) {
                     $this->db->table('feedback_staff_posts')->insert(['post' => $post]);
                     $owner = $this->baseQuery()->where('f.topic', $topic)->value('author.uid');

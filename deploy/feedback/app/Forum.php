@@ -166,9 +166,8 @@ final class Forum
             $this->discard();
             return [];
         }
-        if ($path === '/feedback/history') return $this->history($input);
         if ($path === '/feedback/clear') {
-            $this->db->table('feedback_sessions')->where('sid', $this->session->sid)->update(['draft' => null]);
+            $this->discardDraft();
             return [];
         }
         if ($path === '/feedback/follow') {

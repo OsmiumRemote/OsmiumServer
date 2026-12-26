@@ -1,7 +1,6 @@
 import { readFileSync } from "node:fs";
 import { createHash, createPrivateKey, createPublicKey, sign as signData, verify as verifySignature } from "node:crypto";
 import { parseEnv } from "node:util";
-import { readStoragePage } from "../storage-protocol.mjs";
 import { readServiceText, verificationState } from "../hot/shared.mjs";
 import { acceptedAgreements, consentActions, consentPaths, legalManifest, legalRevision } from "../legal.mjs";
 import { qrLoginLocation } from "../login-alerts.mjs";
@@ -2633,18 +2632,6 @@ ${isAndroidHint ? `<script nonce="${nonce}">
       if (!isPlainObject(data.validation)) return denied();
       await verifyGeetestV4(cfg.geetestId, cfg.geetestKey, data.validation, true);
       return okJson(ERR.OK, { verified: true });
-    }
-    if (data.action === "history") {
-      if (!hub._checkIpRate("forum-history:" + row.id, 36, 60000, now).ok) return errJson(429, ERR.RATE_LIMITED);
-      const page = readStoragePage(new URLSearchParams(data.cursor ? { cursor: data.cursor } : {}), 20);
-      if (!page) return errJson(400, ERR.INVALID_INPUT);
-      const result = await env.ACCOUNT_STORAGE.read("remote", row.id, page);
-      return okJson(ERR.OK, { next: result.next, records: result.values.map(item => ({
-        at: Math.floor(Number(item.started_at) / 60000) * 60,
-        role: item.role === "host" ? "host" : "controller",
-        duration: Math.max(0, Math.min(604800, Math.trunc(Number(item.duration_sec) || 0))),
-        events: [[0, 1, 1], [0, 5, 1], ...(item.ended_at ? [[Math.min(604800, Math.max(0, Math.trunc(Number(item.duration_sec) || 0))), 6, 1]] : [])]
-      })) });
     }
     return denied();
   }

@@ -62,7 +62,10 @@ try {
         if ($path === '/feedback/topics') respond($forum->listing($_GET));
         if (preg_match('~^/feedback/topics/([1-9][0-9]{0,11})(/logs)?$~D', $path, $parts)) {
             $id = (int) $parts[1];
-            respond(isset($parts[2]) ? $forum->diagnostics($id) : $forum->topic($id, $_GET));
+            if (!isset($parts[2])) respond($forum->topic($id, $_GET));
+            $post = isset($_GET['post']) ? filter_var($_GET['post'], FILTER_VALIDATE_INT) : null;
+            if ($post !== null && $post < 1) throw new FeedbackError(422, 'invalid');
+            respond($forum->diagnostics($id, $post));
         }
         respond(['error' => 'missing'], 404);
     }

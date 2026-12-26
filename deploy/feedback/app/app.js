@@ -76,7 +76,7 @@ function picker(name, options, value, prompt) {
 }
 function textField(name, label, placeholder, min, max, lines = 0, initial = '') {
     const input = el(lines ? 'textarea' : 'input');
-    Object.assign(input, { name, placeholder, required: true, minLength: min, maxLength: max, value: initial });
+    Object.assign(input, { name, placeholder, required: min > 0, minLength: min, maxLength: max, value: initial });
     if (lines) input.rows = lines;
     return el('label', 'field', label, input);
 }
@@ -141,7 +141,7 @@ function guide() {
     return el('aside', 'panel guide', el('h2', '', '如何提交有效反馈'),
         el('ol', '', step('写清使用环境', '注明主控端与被控端的系统、软件版本和连接方式。'),
             step('列出复现步骤', '按操作顺序描述现象，并说明你期望看到的结果。'),
-            step('选择对应的远控记录', '可从客户端附上脱敏日志，或在这里选择账户中的连接记录。')),
+            step('选择对应的远控记录', '在发生问题的设备上打开Osmium的反馈入口，选择本地日志后再提交。')),
         el('p', 'hint rule', '帖子和留言公开可见。请勿写入邮箱、设备码、IP地址、密码或验证码。'));
 }
 async function list() {
@@ -254,71 +254,46 @@ function enablePublish(form, route, fields) {
         }
     };
 }
-function attachments() {
+function attachments(preselect) {
+    const drafts = session.draft?.logs || [];
     const selected = new Set();
     const list = el('div', 'attachment-list');
     const count = el('span', 'hint');
-    const update = () => { count.textContent = '已选择' + selected.size + '/6'; };
-    let cursor = '', loaded = false, latest;
-    const add = (log, ref, local) => {
+    const update = () => { count.textContent = '已选择' + selected.size + '/' + drafts.length; };
+    const hint = el('p', 'hint', '如需附上日志，请在发生问题的设备上打开Osmium的反馈入口，选择本地远控记录。');
+    const ui = el('div', 'stack rule', el('div', 'line', el('h3', '', '本地远控日志（可选）'), count));
+    const fields = () => ({ logs: [...selected], draft: session.draft?.id });
+    if (!drafts.length) {
+        ui.append(hint);
+        return { fields, ui };
+    }
+    drafts.forEach((log, i) => {
         const input = el('input');
         input.type = 'checkbox';
+        input.checked = preselect;
+        if (preselect) selected.add(i);
         input.onchange = () => {
-            if (input.checked && selected.size >= 6) {
-                input.checked = false;
-                notice('最多选择6条记录。');
-                return;
-            }
-            if (input.checked) selected.add(ref);
-            else selected.delete(ref);
+            if (input.checked) selected.add(i);
+            else selected.delete(i);
             update();
         };
-        if (local) {
-            input.checked = true;
-            selected.add(ref);
-        }
-        latest ??= input;
-        const detail = logLabel(log);
-        detail.append(el('small', '', local ? ' - 客户端诊断' : ' - 云端连接记录'));
-        const row = el('div', 'log-item', el('label', '', input, detail), button('预览', 'ghost', () => showLogs([log])));
-        if (local) row.dataset.local = '1';
-        list.append(row);
-    };
-    const drafts = session.draft?.logs || [];
-    drafts.forEach((log, i) => add(log, i, true));
-    const loadMore = button('选择远控记录', '', load);
-    async function load() {
-        if (loaded && !cursor) return;
-        const data = await request('history', { cursor });
-        loaded = true;
-        cursor = data.next || '';
-        data.records.forEach(log => add(log, log.ref, false));
-        loadMore.hidden = !cursor;
-        loadMore.textContent = '加载更多';
-        if (!data.records.length) notice('没有更多远控记录。');
-    }
-    const recent = button('附上最近一次', '', async () => {
-        if (!latest) await load();
-        if (latest && !latest.checked) latest.click();
+        list.append(el('div', 'log-item', el('label', '', input, logLabel(log)), button('预览', 'ghost', () => showLogs([log]))));
     });
-    const clear = button('清除客户端暂存', 'ghost', async () => {
+    const clear = button('清除暂存', 'ghost', async () => {
         await request('clear', {});
-        drafts.forEach((_, i) => selected.delete(i));
-        for (const row of list.querySelectorAll('[data-local]')) row.remove();
-        latest = list.querySelector('input');
-        clear.remove();
-        update();
+        selected.clear();
+        session.draft = null;
+        ui.replaceChildren(hint);
     });
     update();
-    return { selected, ui: el('div', 'stack rule',
-        el('div', 'line', el('h3', '', '远控日志（可选）'), count),
-        el('p', 'hint', '日志仅包含时间、时长、角色、连接事件与性能指标。只有你和管理员能查看，提交30天后自动清除。云端连接记录仅包含连接时间、角色和时长。'),
-        el('div', 'line', recent, loadMore, drafts.length ? clear : null), list) };
+    ui.append(el('p', 'hint', '仅包含时间、时长、角色、连接事件与性能指标。只有你和管理员可见。未提交的日志暂存30分钟，提交后保留30天。'),
+        list, el('div', 'line', clear));
+    return { fields, ui };
 }
 function editor() {
     document.title = '提交反馈 - Osmium反馈社区';
     if (!session.user) return main.replaceChildren(loginPanel());
-    const log = attachments();
+    const log = attachments(true);
     const platform = picker('platform', platforms, session.draft?.platform, '选择平台');
     platform.required = true;
     const form = el('form', 'panel editor',
@@ -329,16 +304,18 @@ function editor() {
         textField('steps', '复现步骤', '从哪一步开始，依次做了哪些操作？是否每次都出现？', 6, 2000, 4),
         textField('expected', '期望结果', '正常情况下应该发生什么？', 2, 1000, 2),
         textField('actual', '实际情况', '实际表现、错误提示与出现频率', 5, 2500, 4),
+        textField('additional', '补充信息（可选）', '例如问题出现的频率、尝试过的解决方法或其他线索', 0, 2000, 3),
         log.ui,
         el('div', 'actions rule', el('small', 'hint', '正文将公开。请先检查并移除个人信息。'), link('/', '取消', 'btn'), submit('发布反馈')));
-    enablePublish(form, 'create', () => ({ ...Object.fromEntries(new FormData(form)), logs: [...log.selected] }));
-    main.replaceChildren(link('/', '← 返回反馈列表', 'back'), el('div', 'heading', el('h1', '', '提交反馈')),
+    enablePublish(form, 'create', () => ({ ...Object.fromEntries(new FormData(form)), ...log.fields() }));
+    main.replaceChildren(link('/', '← 返回反馈列表', 'back'), el('div', 'heading', el('h1', '', '提交反馈'), link('/mine', '补充已有反馈', 'btn')),
         el('div', 'layout', form, guide()));
 }
 function formattedBody(value) {
-    const parts = value.match(/^系统环境\n([^\n]*)\n\n复现步骤\n([\s\S]*)\n\n期望结果\n([\s\S]*)\n\n实际情况\n([\s\S]*)$/);
+    const parts = value.match(/^系统环境\n([^\n]*)\n\n复现步骤\n([\s\S]*)\n\n期望结果\n([\s\S]*)\n\n实际情况\n([\s\S]*?)(?:\n\n补充信息\n([\s\S]*))?$/);
     if (!parts) return el('p', 'body', value);
     const titles = ['系统环境', '复现步骤', '期望结果', '实际情况'];
+    if (parts[5]) titles.push('补充信息');
     return el('div', '', ...titles.map((title, i) => el('section', 'topic-section', el('h3', '', title), el('p', 'body', parts[i + 1]))));
 }
 async function thread(topicId) {
@@ -375,15 +352,23 @@ async function thread(topicId) {
     if (!data.replies.length) replies.append(el('p', 'muted', '还没有留言。'));
     for (const reply of data.replies) {
         const item = el('article', 'reply', el('div', 'avatarline', el('strong', '', reply.name),
-            reply.admin ? el('span', 'badge', '管理员') : null, time(reply.time)), el('p', 'body', reply.content));
+            reply.admin ? el('span', 'badge', '管理员') : null, reply.supplement ? el('span', 'badge', '作者补充') : null,
+            time(reply.time)), el('p', 'body', reply.content));
+        if (reply.hasLogs) item.append(button('查看补充日志', '', async () =>
+            showLogs((await request('topics/' + topicId + '/logs?post=' + reply.id)).logs)));
         item.id = 'post-' + reply.id;
         replies.append(item);
     }
     const comments = el('div', 'comments stack', replies, pagination(data.page, data.more));
     if (session.user) {
-        const form = el('form', 'panel editor', textField('content', '添加留言', '请勿粘贴原始日志、凭据或个人信息。', 1, 2500, 4),
-            el('div', 'actions', session.user.admin ? el('span', 'hint', '管理员回复会通过邮件通知发帖人。') : null, submit('发布留言')));
-        enablePublish(form, 'reply', () => ({ topic: t.topic, content: form.elements.content.value }));
+        const owner = session.user.id === t.owner;
+        const log = owner ? attachments(false) : null;
+        const form = el('form', 'panel editor', textField('content', owner ? '补充信息' : '添加留言',
+            '请勿粘贴原始日志、凭据或个人信息。', 1, 2500, 4), log?.ui,
+            el('div', 'actions', session.user.admin && !owner ? el('span', 'hint', '管理员回复会通过邮件通知发帖人。') : null,
+                submit(owner ? '提交补充' : '发布留言')));
+        enablePublish(form, 'reply', () => ({ topic: t.topic, content: form.elements.content.value,
+            supplement: owner, ...log?.fields() }));
         comments.append(form);
     } else comments.append(loginPanel());
     main.replaceChildren(link('/', '← 返回反馈列表', 'back'), el('div', 'layout thread', details, aside, comments));
