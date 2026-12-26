@@ -117,6 +117,12 @@ export const SQLITE_SCHEMA_STATEMENTS = [
         FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
     )`,
 
+    `CREATE TABLE IF NOT EXISTS web_shortcuts (
+        user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+        shortcuts_enc TEXT NOT NULL,
+        revision INTEGER NOT NULL
+    )`,
+
     `CREATE TABLE IF NOT EXISTS shell_credentials (
         user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
         device_id TEXT NOT NULL,

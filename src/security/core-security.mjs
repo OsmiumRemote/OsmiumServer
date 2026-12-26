@@ -2516,6 +2516,8 @@ ${isAndroidHint ? `<script nonce="${nonce}">
       requireUnlocked: false,
       countDailyOp: false
     },
+    acct_web_shortcuts_read: { rateMax: 120, rateWindowMs: 15 * 6e4, requireUnlocked: false, countDailyOp: false, allowWebScope: true },
+    acct_web_shortcuts_write: { rateMax: 60, rateWindowMs: 15 * 6e4, requireUnlocked: true, countDailyOp: false, allowWebScope: true },
     acct_touch_layouts: {
       rateMax: 120,
       rateWindowMs: 5 * 6e4,
@@ -8640,6 +8642,7 @@ ${isAndroidHint ? `<script nonce="${nonce}">
                     this.env.DB.prepare("DELETE FROM login_history WHERE user_id = ?").bind(user.id),
                     this.env.DB.prepare("DELETE FROM remote_history WHERE user_id = ?").bind(user.id),
                     this.env.DB.prepare("DELETE FROM quick_launch_apps WHERE user_id = ?").bind(user.id),
+                    this.env.DB.prepare("DELETE FROM web_shortcuts WHERE user_id = ?").bind(user.id),
                     this.env.DB.prepare("DELETE FROM user_login_keys WHERE user_id = ?").bind(user.id),
                     this.env.DB.prepare("DELETE FROM user_blacklist WHERE user_id = ? OR blocked_user_id = ?").bind(user.id, user.id),
                     this.env.DB.prepare("DELETE FROM remote_daily_usage WHERE user_id = ?").bind(user.id),

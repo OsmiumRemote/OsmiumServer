@@ -1386,6 +1386,8 @@ var WEB_ALLOWED_WS_TYPES =   new Set([
   "auth_update",
   "connect_request",
   "connect_auth",
+  "webrtc_offer",
+  "webrtc_ice",
   "relay_fallback",
   "relay_auth_verify",
   "relay_route_status",
@@ -1634,7 +1636,7 @@ var OsmiumSignalingHub = class extends DurableObject {
   }
   _hydrateRuntimeState() {
     const now = Date.now();
-    this.d1SchemaReady = this._getKv("d1_schema_version") === "8";
+    this.d1SchemaReady = this._getKv("d1_schema_version") === "9";
     for (const ws of this.ctx.getWebSockets()) {
       try {
         const meta = ws.deserializeAttachment();
@@ -1992,7 +1994,7 @@ var OsmiumSignalingHub = class extends DurableObject {
       await this.env.DB.ensureSchema();
     }
     this.d1SchemaReady = true;
-    this._setKv("d1_schema_version", "8");
+    this._setKv("d1_schema_version", "9");
   }
   async _execD1(tracker, fn) {
     await this._ensureD1Initialized(tracker, false);
@@ -2853,6 +2855,31 @@ var OsmiumSignalingHub = class extends DurableObject {
     if (restricted) return restricted;
     const { pathname, method, clientIp, cfg, keys, now } = context;
     if (pathname.startsWith("/api/account/")) {
+      if (pathname === "/api/account/web-shortcuts" && (method === "GET" || method === "POST")) {
+        const auth = this._authorizeAccountOperation(request, cfg, method === "GET" ? "acct_web_shortcuts_read" : "acct_web_shortcuts_write", clientIp);
+        const tracker = new D1UsageTracker();
+        try {
+          await this._ensureD1Initialized(tracker);
+          if (method === "GET") {
+            const row = await this._execD1(tracker, async () => tracker.recordResult(await this.env.DB.prepare("SELECT shortcuts_enc, revision FROM web_shortcuts WHERE user_id = ?").bind(auth.userId).first()));
+            return okJson(ERR.OK, { shortcuts: row ? JSON.parse(await decryptField(keys.dataAesKey, row.shortcuts_enc, auth.userId)) : [], revision: row ? Number(row.revision) : 0 });
+          }
+          const { parsed } = await readJsonBody(request, 16384);
+          validateAuthBody(parsed, ["shortcuts", "revision"]);
+          if (!Number.isSafeInteger(parsed.revision) || parsed.revision < 0 || !Array.isArray(parsed.shortcuts) || parsed.shortcuts.length > 64 ||
+              !parsed.shortcuts.every(item => item && typeof item === "object" && !Array.isArray(item) &&
+                Object.keys(item).every(k => ["name", "keys"].includes(k)) && typeof item.name === "string" && item.name.trim().length > 0 &&
+                Array.from(item.name).length <= 32 && !/[\u0000-\u001f\u007f]/u.test(item.name) && Array.isArray(item.keys) &&
+                item.keys.length >= 1 && item.keys.length <= 4 && item.keys.every(k => typeof k === "string" && /^[A-Za-z0-9]{1,24}$/.test(k)))) return errJson(400, ERR.INVALID_INPUT);
+          const encrypted = await encryptField(keys.dataAesKey, JSON.stringify(parsed.shortcuts), auth.userId);
+          const statement = parsed.revision === 0
+            ? this.env.DB.prepare("INSERT OR IGNORE INTO web_shortcuts (user_id, shortcuts_enc, revision) VALUES (?, ?, 1)").bind(auth.userId, encrypted)
+            : this.env.DB.prepare("UPDATE web_shortcuts SET shortcuts_enc = ?, revision = revision + 1 WHERE user_id = ? AND revision = ?").bind(encrypted, auth.userId, parsed.revision);
+          const result = await this._execD1(tracker, async () => tracker.recordResult(await statement.run()));
+          if (!Number(result?.meta?.changes ?? result?.changes ?? 0)) return errJson(409, ERR.INVALID_INPUT);
+          return okJson(ERR.OK, { revision: parsed.revision + 1 });
+        } finally { this._recordTracker(tracker); }
+      }
       const store = this.env.ACCOUNT_STORAGE;
       const readOperation = method === "GET" ? accountStorageReads.get(pathname) : null;
       let readAuth;
@@ -4992,7 +5019,7 @@ var OsmiumSignalingHub = class extends DurableObject {
           }
           const webController = isWebWsSession || authUser?.tokenScope === "web";
           const webrtcRequested = msg.webrtc === true;
-          const relayOnly = webController || !this.policy.direct || msg.relayOnly === true;
+          const relayOnly = (webController && !webrtcRequested) || !this.policy.direct || msg.relayOnly === true;
           if (relayOnly && (webrtcRequested || !this.policy.relay)) {
             sendJson(ws, { type: "connect_reject", sessionId: msg.sessionId, code: ERR.FORBIDDEN });
             return;
