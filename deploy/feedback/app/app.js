@@ -23,6 +23,24 @@ const main = $('main');
 let session = {};
 let toastTimer;
 
+function setTheme(value) {
+    document.documentElement.dataset.theme = value;
+    $('theme').title = value === 'dark' ? '切换浅色主题' : '切换深色主题';
+}
+const systemTheme = matchMedia('(prefers-color-scheme: dark)');
+let preference;
+try { preference = localStorage.getItem('feedbackTheme'); } catch {}
+if (!['light', 'dark'].includes(preference)) preference = null;
+setTheme(preference || (systemTheme.matches ? 'dark' : 'light'));
+systemTheme.addEventListener('change', event => {
+    if (!preference) setTheme(event.matches ? 'dark' : 'light');
+});
+$('theme').onclick = () => {
+    preference = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark';
+    setTheme(preference);
+    try { localStorage.setItem('feedbackTheme', preference); } catch {}
+};
+
 function el(tag, cls, ...children) {
     const node = document.createElement(tag);
     if (cls) node.className = cls;
@@ -138,7 +156,9 @@ function pagination(current, more) {
 }
 function guide() {
     const step = (title, info) => el('li', '', el('strong', '', title), el('p', '', info));
-    return el('aside', 'panel guide', el('h2', '', '如何提交有效反馈'),
+    const avatar = el('img', 'guide-icon');
+    Object.assign(avatar, { src: '/guide.webp', width: 46, height: 46, alt: '' });
+    return el('aside', 'panel guide', el('div', 'line', avatar, el('h2', '', '如何提交有效反馈')),
         el('ol', '', step('写清使用环境', '注明主控端与被控端的系统、软件版本和连接方式。'),
             step('列出复现步骤', '按操作顺序描述现象，并说明你期望看到的结果。'),
             step('选择对应的远控记录', '在发生问题的设备上打开Osmium的反馈入口，选择本地日志后再提交。')),
@@ -162,16 +182,20 @@ async function list() {
     const filter = path === '/' ? 'all' : path.slice(1);
     const qs = new URLSearchParams({ filter, page, q: search.value, state: state.value, platform: platform.value });
     const { items, more } = await request('topics?' + qs);
-    const heading = el('div', 'heading', el('div', '', el('h1', '', title),
-        el('p', 'muted', '报告问题，查看处理进度。')), link('/new', '＋ 提交反馈', 'btn primary'));
+    const subtitle = path === '/mine' ? '查看处理进度，补充说明或本地日志。' :
+        path === '/following' ? '查看你关注的问题和最新回复。' : '搜索已有问题，或向我们反馈使用中遇到的困难。';
+    const heading = el('section', 'skyline', el('h1', '', title), el('p', '', subtitle),
+        link('/new', '提交反馈', 'btn primary compose'));
     const rows = items.map(row => {
         const a = link('/d/' + row.topic, '', 'row');
+        const initial = el('div', 'initial', Array.from(row.author || 'O')[0].toUpperCase());
+        initial.setAttribute('aria-hidden', 'true');
         const tags = el('div', 'details', el('span', '', '#' + row.topic), el('span', '', platforms[row.platform]),
             el('span', '', row.author), el('span', '', Math.max(0, row.count - 1) + '条回复'), time(row.updated));
-        a.append(el('div', 'tile', el('h3', '', row.title), tags), stateTag(row.state));
+        a.append(initial, el('div', 'tile', el('h3', '', row.title), tags), stateTag(row.state));
         return a;
     });
-    if (!rows.length) rows.push(el('div', 'empty', el('h2', '', '暂时没有反馈'),
+    if (!rows.length) rows.push(el('div', 'empty', el('div', 'empty-icon'), el('h2', '', '暂时没有反馈'),
         el('p', '', search.value || state.value || platform.value ? '试试其他关键词或筛选条件。' :
             path === '/following' ? '在反馈详情中选择关注，即可在这里追踪进度。' : '遇到了问题？可以在这里提交反馈。')));
     main.replaceChildren(heading, el('div', 'layout', el('div', 'stack', controls, el('section', 'panel list', ...rows), pagination(page, more)), guide()));
@@ -308,7 +332,7 @@ function editor() {
         log.ui,
         el('div', 'actions rule', el('small', 'hint', '正文将公开。请先检查并移除个人信息。'), link('/', '取消', 'btn'), submit('发布反馈')));
     enablePublish(form, 'create', () => ({ ...Object.fromEntries(new FormData(form)), ...log.fields() }));
-    main.replaceChildren(link('/', '← 返回反馈列表', 'back'), el('div', 'heading', el('h1', '', '提交反馈'), link('/mine', '补充已有反馈', 'btn')),
+    main.replaceChildren(link('/', '← 返回反馈列表', 'back'), el('div', 'heading skyline compact', el('h1', '', '提交反馈'), link('/mine', '补充已有反馈', 'btn')),
         el('div', 'layout', form, guide()));
 }
 function formattedBody(value) {

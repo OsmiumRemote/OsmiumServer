@@ -24,6 +24,23 @@ $path = explode('?', $_SERVER['REQUEST_URI'], 2)[0];
 
 if (in_array($method, ['HEAD','GET'], true)) {
     $files = ['/app.js' => 'application/javascript', '/style.css' => 'text/css', '/logo.png' => 'image/png', '/challenge.js' => 'application/javascript'];
+    $theme = [
+        '/triangles.svg' => 'image/svg+xml', '/triangles-dark.svg' => 'image/svg+xml',
+        '/sky.webp' => 'image/webp', '/sky-dark.webp' => 'image/webp', '/guide.webp' => 'image/webp',
+        '/blueaka.css' => 'text/css', '/THEME-LICENSES' => 'text/plain'
+    ];
+    if (preg_match('~^/Blueaka_Bold-[a-f0-9]{16}\.woff2$~D', $path) && is_file(__DIR__.$path)) {
+        $theme[$path] = 'font/woff2';
+    }
+    if (isset($theme[$path])) {
+        header('Cache-Control: public, max-age=86400');
+        header('Content-Type: '.$theme[$path]);
+        if ($theme[$path] === 'image/svg+xml') {
+            header("Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; sandbox");
+        }
+        readfile(__DIR__.$path);
+        exit;
+    }
     if (isset($files[$path])) {
         header('Content-Type: '.$files[$path]);
         readfile(__DIR__.$path);

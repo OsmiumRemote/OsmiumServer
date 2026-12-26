@@ -7,6 +7,7 @@
 <meta name="referrer" content="no-referrer">
 <title>Osmium反馈社区</title>
 <link rel="icon" href="/logo.png">
+<link rel="stylesheet" href="/blueaka.css">
 <link rel="stylesheet" href="/style.css">
 <script defer src="/app.js"></script>
 </head>
@@ -17,11 +18,17 @@
     <nav aria-label="反馈视图">
       <a href="/">全部反馈</a><a href="/mine">我的反馈</a><a href="/following">我关注的</a>
     </nav>
-    <div id="account"></div>
+    <div class="account-tools">
+      <button type="button" id="theme" aria-label="切换亮暗主题">
+        <svg class="sun" width="19" height="19" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m7.07.93-1.42 1.42M22 12h-2m-.93 7.07-1.42-1.42M12 22v-2m-7.07-.93 1.42-1.42M2 12h2m.93-7.07 1.42 1.42"/></svg>
+        <svg class="moon" width="19" height="19" viewBox="0 0 24 24" aria-hidden="true"><path d="M20.7 13A8.8 8.8 0 0 1 11 3.3 8.8 8.8 0 1 0 20.7 13Z"/></svg>
+      </button>
+      <div id="account"></div>
+    </div>
   </div>
 </header>
 <main id="main" aria-live="polite"><div class="wait">正在加载反馈…</div></main>
-<footer><span>Osmium反馈社区</span><span>Powered by Flarum</span></footer>
+<footer><a href="/THEME-LICENSES">Blue Archive / OXO</a><span>Powered by Flarum</span></footer>
 <div id="toast" role="alert" hidden></div>
 <dialog id="verify"><div class="heading"><h2>发布前请完成人机验证</h2><button type="button" id="cancel-check" aria-label="关闭验证">取消</button></div><div id="challenge"></div></dialog>
 <dialog id="private"><div class="heading"><h2>脱敏日志</h2><button type="button" id="close-logs">关闭</button></div><div id="log-body"></div></dialog>
