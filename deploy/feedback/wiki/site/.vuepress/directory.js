@@ -1,7 +1,7 @@
 import { api } from './client-api.js';
 
 const categories = [
-    { id: 'guide', title: '使用指南', slugs: ['getting-started', 'feedback-logs'] },
+    { id: 'guide', title: '使用指南', slugs: ['guide'] },
     { id: 'community', title: '社区协作', slugs: ['community', 'contributing'] }
 ];
 

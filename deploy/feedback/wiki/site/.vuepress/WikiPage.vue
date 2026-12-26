@@ -39,8 +39,6 @@ const neighbors = computed(() => {
     return index === -1 ? {} : { previous: items[index - 1], next: items[index + 1] };
 });
 const hints = new Map([
-    ['getting-started', '准备被控设备，连接自己的电脑或协助他人。'],
-    ['feedback-logs', '找到对应的连接日志，补充复现步骤和诊断信息。'],
     ['community', '在反馈中引用指南、提及参与者并跟踪问题进度。'],
     ['contributing', '在本站或通过GitHub提交修改，查看版本和审核进度。']
 ]);
@@ -55,7 +53,7 @@ const time = value => new Date(value * 1000).toLocaleString('zh-CN', { dateStyle
 const label = { home:'文档中心', create:'新建文档', edit:'编辑文档', review:'审核文档', changes:'我的修改', history:'版本历史' };
 const states = { pending:'待审核', queued:'待同步', publishing:'正在同步', published:'已发布', rejected:'未通过', conflict:'存在冲突', cancelled:'已撤回' };
 const title = computed(() => documentData.value?.title || label[view] || '文档中心');
-const html = computed(() => render((documentData.value?.markdown || '').replace(/^# [^\n]*\n/, '')));
+const html = computed(() => render((documentData.value?.markdown || '').replace(/^# [^\n]*(?:\n|$)/, '').trimEnd()));
 const proposalPath = 'docs/changes?review=' + (review ? '1' : '0');
 const changeURL = id => '/docs/?view=' + view + '&change=' + id;
 const validSlug = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
@@ -150,8 +148,8 @@ onMounted(async () => {
         </nav>
         <h1>{{ documentData.title }}</h1>
         <div class="wiki-meta">
-          <small>更新于{{ time(documentData.created) }}</small>
-          <RouterLink :to="docRoute(slug, { view: 'history' })" :aria-current="null"><WikiIcon name="history" />版本历史</RouterLink>
+          <small v-if="html">更新于{{ time(documentData.created) }}</small>
+          <RouterLink v-if="html" :to="docRoute(slug, { view: 'history' })" :aria-current="null"><WikiIcon name="history" />版本历史</RouterLink>
           <RouterLink v-if="documentData.current === documentData.revision" :to="docRoute(slug, { view: 'edit' })" :aria-current="null">
             <WikiIcon name="edit" />编辑此页
           </RouterLink>
@@ -160,9 +158,9 @@ onMounted(async () => {
           你正在查看历史版本。<RouterLink :to="docRoute(slug)" :aria-current="null">返回最新版</RouterLink>
           <RouterLink :to="docRoute(slug, { view: 'edit', revision: documentData.revision })" :aria-current="null">基于此版本修改</RouterLink>
         </div>
-        <article class="wiki-text" v-html="html"></article>
-        <WikiPeople :slug="slug" />
-        <nav v-if="neighbors.previous || neighbors.next" class="wiki-neighbors" aria-label="相邻文档">
+        <article v-if="html" class="wiki-text" v-html="html"></article>
+        <WikiPeople v-if="html" :slug="slug" />
+        <nav v-if="html && (neighbors.previous || neighbors.next)" class="wiki-neighbors" aria-label="相邻文档">
           <RouterLink v-if="neighbors.previous" :to="docRoute(neighbors.previous.slug)" :aria-current="null">
             <small>上一篇</small>{{ neighbors.previous.title }}
           </RouterLink>
