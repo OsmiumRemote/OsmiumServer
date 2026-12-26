@@ -31,9 +31,9 @@ final class WikiStore
     {
         if (strlen($markdown) > self::MAX_BYTES || !mb_check_encoding($markdown, 'UTF-8') ||
             preg_match('/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\x{202a}-\x{202e}\x{2066}-\x{2069}]/u', $markdown) ||
-            !preg_match('/\A# ([^\r\n]{1,100})\r?\n\s*\S/u', $markdown, $matches)) return null;
+            !preg_match('/\A# ([^\r\n]{1,100})(?:\r?\n|\z)/u', $markdown, $matches)) return null;
         $title = trim($matches[1]);
-        return $title !== '' ? $title : null;
+        return preg_match('/[^\p{Z}\p{C}]/u', $title) ? $title : null;
     }
 
     public function run(string $sql, array $values = []): PDOStatement

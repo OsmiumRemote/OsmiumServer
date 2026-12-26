@@ -58,8 +58,9 @@ async function propose() {
         note.value = '请用小写英文字母、数字和单连字符填写文档标识。';
         return;
     }
-    if (!/^# [^\n]{1,100}\n\s*\S/u.test(value.value.trim()) || bytes.value > 32768) {
-        note.value = '第一行请写“# 标题”，下一行起填写正文，全文不超过32KiB。';
+    const title = /^# ([^\r\n]{1,100})(?:\r?\n|$)/u.exec(value.value.trim());
+    if (!title || !/[^\p{Z}\p{C}]/u.test(title[1]) || bytes.value > 32768) {
+        note.value = '第一行请写“# 标题”，标题不超过100个字符，全文不超过32KiB。';
         return;
     }
     if (Array.from(summary.value.replace(/\s/g, '')).length < 2) {

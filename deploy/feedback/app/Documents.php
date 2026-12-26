@@ -28,7 +28,7 @@ trait Documents
         $items = $docs->rows("SELECT p.slug,r.title,r.created,r.revision FROM wiki_pages p
             JOIN wiki_revisions r ON p.current=r.seq
             WHERE ?='' OR instr(lower(r.title),lower(?))>0 OR instr(p.slug,lower(?))>0 OR instr(lower(r.markdown),lower(?))>0
-            ORDER BY p.slug='getting-started' DESC,r.created DESC,p.slug LIMIT 31 OFFSET ?",
+            ORDER BY p.slug='guide' DESC,r.created DESC,p.slug LIMIT 31 OFFSET ?",
             [$query,$query,$query,$query,($page-1)*30]);
         return ['items' => array_slice($items, 0, 30), 'more' => count($items) > 30];
     }
@@ -146,7 +146,7 @@ trait Documents
         $this->rate('wiki-edit', 10, 600);
         $this->rate('wiki-daily', 50, 86400);
         $slug = $this->documentSlug($input['slug'] ?? '');
-        $markdown = $this->field($input, 'markdown', 5, WikiStore::MAX_BYTES)."\n";
+        $markdown = $this->field($input, 'markdown', 2, WikiStore::MAX_BYTES)."\n";
         $title = WikiStore::title($markdown);
         $summary = $this->field($input, 'summary', 2, 160, false);
         if (!$title || str_contains($markdown, "\u{00b7}") ||
