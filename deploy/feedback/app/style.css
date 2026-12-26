@@ -42,10 +42,15 @@ button:hover,.btn:hover {background:var(--soft);border-color:var(--muted)}
 header {position:sticky;top:0;z-index:4;flex:none;background:var(--glass);box-shadow:0 2px 16px #2887c81a;backdrop-filter:blur(15px)}
 .brand,nav,.skyline h1,.guide h2,.compose {font-family:var(--display);color:var(--primary);font-weight:700}
 .account-tools {display:flex;align-items:center;gap:10px;margin-left:auto;min-width:0}
-.bar-toggle {padding:0;width:38px;min-height:38px;border:0;color:var(--primary);background:var(--soft);flex:none}
+.bar-toggle {padding:0;width:38px;min-height:38px;aspect-ratio:1;border:0;border-radius:50%;color:var(--primary);background:var(--soft);flex:none}
 .bar-toggle svg {fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
 .bar-toggle:hover,#pointer-effects[aria-pressed=true] {background:var(--wash);color:var(--blue)}
 #pointer-effects[aria-pressed=true] .off,#pointer-effects[aria-pressed=false] .spark {display:none}
+#pointer-effects .glow {stroke-width:1.65}
+#pointer-effects[aria-pressed=true] .glow {fill:currentColor;fill-opacity:.16}
+#pointer-effects .spark {fill:currentColor;stroke-width:1.4}
+#pointer-effects .off {stroke:var(--muted);stroke-width:2}
+#pointer-effects[aria-pressed=false] .glow {opacity:.54}
 [data-theme=dark] .moon,:root:not([data-theme=dark]) .sun {display:none}
 .bar,main,footer {width:min(1160px,calc(100% - 56px));margin:0 auto}
 .bar,.brand,nav,#account,.heading,.line,.row,.actions,.details,.pages,.avatarline,.tags,.split,.tools {display:flex;align-items:center;gap:12px}
