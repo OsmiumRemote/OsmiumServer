@@ -1,8 +1,8 @@
 import { defineClientConfig } from 'vuepress/client';
-import WikiPage from './WikiPage.vue';
+import WikiLayout from './WikiLayout.vue';
 
 export default defineClientConfig({
     enhance({ app }) {
-        app.component('WikiPage', WikiPage);
+        app.component('WikiLayout', WikiLayout);
     }
 });

@@ -40,7 +40,7 @@ onMounted(() => {
 
 <template>
   <aside class="wiki-related">
-    <h2>引用这篇文档</h2>
+    <h2 id="wiki-references">引用这篇文档</h2>
     <div class="wiki-actions">
       <code id="reference-text">[[doc:{{ slug }}]]</code>
       <button @click="copy">{{ copied ? '已复制' : '复制引用' }}</button>
@@ -50,7 +50,7 @@ onMounted(() => {
     <div v-if="references.loading" class="wiki-placeholder" aria-busy="true"><i></i><i></i></div>
     <button v-else-if="references.more || references.error" @click="load(references,'references')">{{ references.error ? '重试' : '更多相关反馈' }}</button>
     <p v-else-if="!references.items.length" class="wiki-muted">暂时没有引用这篇文档的反馈。</p>
-    <h2>文档编写者</h2>
+    <h2 id="wiki-credits">文档编写者</h2>
     <div class="wiki-authors">
       <component :is="person.url ? 'a' : 'span'" v-for="person in credits.items"
         :key="person.source + ':' + person.name + ':' + person.avatar" :href="person.url"

@@ -8,4 +8,4 @@ prev: false
 next: false
 ---
 
-<WikiPage :key="$route.fullPath.split('#')[0]" />
+<WikiLayout />

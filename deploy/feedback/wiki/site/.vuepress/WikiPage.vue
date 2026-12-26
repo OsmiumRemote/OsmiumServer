@@ -1,49 +1,73 @@
 <script setup>
-import { computed, onMounted, ref } from 'vue';
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
+import { useRoute } from 'vuepress/client';
 import { api, login, repository } from './client-api.js';
+import { docRoute, groupDocuments, listDocuments } from './directory.js';
 import { render } from './markdown.js';
 import WikiEditor from './WikiEditor.vue';
+import WikiIcon from './WikiIcon.vue';
+import WikiOutline from './WikiOutline.vue';
 import WikiPeople from './WikiPeople.vue';
 
-const query = typeof window === 'undefined' ? new URLSearchParams() : new URLSearchParams(location.search);
-const slug = query.get('doc') || '';
-const view = query.get('view') || (slug ? 'article' : 'home');
+const props = defineProps({
+    view: String, slug: String, directory: Object, groups: Array, session: Object, sessionError: String
+});
+const emit = defineEmits(['opened', 'load']);
+const { view, slug } = props;
+const query = new URLSearchParams(useRoute().fullPath.split('#')[0].split('?')[1]);
 const revision = query.get('revision') || '';
 const proposal = query.get('change') || '';
 const currentPage = Math.max(1, Math.min(10000, Number.parseInt(query.get('page'), 10) || 1));
 const review = view === 'review';
-const session = ref({});
+const content = ref();
 const loading = ref(true);
 const error = ref('');
 const documentData = ref(null);
 const rows = ref([]);
 const more = ref(false);
-const search = ref(query.get('q') || '');
+const search = (query.get('q') || '').trim();
+const overview = view === 'home' && !search && currentPage === 1;
+const listing = computed(() => overview ? props.groups : groupDocuments(rows.value));
+const pending = computed(() => loading.value || (overview && !props.directory.page && props.directory.loading));
+const problem = computed(() => error.value || (overview && !props.directory.page && props.directory.error));
+const reading = computed(() => !problem.value && !pending.value && (view === 'article' || view === 'home'));
+const group = computed(() => props.groups.find(group => group.pages.some(item => item.slug === slug)));
+const neighbors = computed(() => {
+    const items = props.groups.flatMap(group => group.pages);
+    const index = items.findIndex(item => item.slug === slug);
+    return index === -1 ? {} : { previous: items[index - 1], next: items[index + 1] };
+});
+const hints = new Map([
+    ['getting-started', '准备被控设备，连接自己的电脑或协助他人。'],
+    ['feedback-logs', '找到对应的连接日志，补充复现步骤和诊断信息。'],
+    ['community', '在反馈中引用指南、提及参与者并跟踪问题进度。'],
+    ['contributing', '在本站或通过GitHub提交修改，查看版本和审核进度。']
+]);
 const selected = ref(null);
 const privateView = ['edit', 'create', 'review', 'changes'].includes(view);
-const uri = code => '/docs/?doc=' + encodeURIComponent(code);
 const pages = delta => {
     const params = new URLSearchParams(query);
     params.set('page', currentPage + delta);
-    return '/docs/?' + params;
+    return { path: '/', query: Object.fromEntries(params) };
 };
 const time = value => new Date(value * 1000).toLocaleString('zh-CN', { dateStyle: 'medium', timeStyle: 'short' });
 const label = { home:'文档中心', create:'新建文档', edit:'编辑文档', review:'审核文档', changes:'我的修改', history:'版本历史' };
 const states = { pending:'待审核', queued:'待同步', publishing:'正在同步', published:'已发布', rejected:'未通过', conflict:'存在冲突', cancelled:'已撤回' };
-const title = computed(() => view === 'article' && documentData.value ? documentData.value.title : label[view] || '文档中心');
+const title = computed(() => documentData.value?.title || label[view] || '文档中心');
 const html = computed(() => render((documentData.value?.markdown || '').replace(/^# [^\n]*\n/, '')));
 const proposalPath = 'docs/changes?review=' + (review ? '1' : '0');
 const changeURL = id => '/docs/?view=' + view + '&change=' + id;
 const validSlug = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
-const report = () => { location.href = '/new?doc=' + slug; };
+let disposed = false;
+onBeforeUnmount(() => { disposed = true; });
 
 onMounted(async () => {
     try {
         if (slug && (!validSlug.test(slug) || slug.length > 64)) throw new Error('文档标识无效。');
         if (revision && !/^[a-f0-9]{40}$/.test(revision)) throw new Error('版本标识无效。');
-        session.value = await api('session');
-        if (privateView && !session.value.user) return;
-        if (review && !session.value.user.admin) throw new Error('仅管理员可以审核文档。');
+        if (privateView && props.sessionError) throw new Error(props.sessionError);
+        if (privateView && !props.session.user) return;
+        if (review && !props.session.user.admin) throw new Error('仅管理员可以审核文档。');
         if (proposal) {
             if (!['changes','review','edit'].includes(view) || !/^[a-f0-9]{32}$/.test(proposal)) throw new Error('修改记录无效。');
             selected.value = await api(proposalPath + '&id=' + proposal);
@@ -59,16 +83,17 @@ onMounted(async () => {
                 documentData.value.latestMarkdown = latest.markdown;
                 documentData.value.current = latest.revision;
             }
-        } else if (view !== 'create') {
+        } else if (view !== 'create' && !overview) {
             let endpoint;
-            if (view === 'home') endpoint = 'docs?q=' + encodeURIComponent(search.value);
-            else if (view === 'history' && slug) endpoint = 'docs/page/' + slug + '/history?all=1';
+            if (view === 'history' && slug) endpoint = 'docs/page/' + slug + '/history?all=1';
             else if (view === 'changes' || review) endpoint = proposalPath;
-            else throw new Error('找不到这个页面。');
-            const list = await api(endpoint + '&page=' + currentPage);
+            else if (view !== 'home') throw new Error('找不到这个页面。');
+            const list = view === 'home' ? await listDocuments(search, currentPage) : await api(endpoint + '&page=' + currentPage);
             rows.value = list.items;
             more.value = list.more;
         }
+        if (disposed) return;
+        if (documentData.value) emit('opened', { slug, title: documentData.value.title });
         document.title = title.value + ' - Osmium文档';
     } catch (reason) {
         error.value = reason.message;
@@ -79,88 +104,99 @@ onMounted(async () => {
 </script>
 
 <template>
-  <div class="wiki">
-    <div v-if="loading" class="wiki-placeholder" aria-label="正在加载文档" aria-busy="true">
+  <div ref="content" class="wiki-content">
+    <div v-if="pending" class="wiki-placeholder" aria-label="正在加载文档" aria-busy="true">
       <i v-for="i in 7" :key="i"></i>
     </div>
     <template v-else>
-      <div class="wiki-toolbar">
-        <a class="wiki-root" href="/docs/">文档中心</a>
-        <a href="/docs/?view=create">新建文档</a>
-        <a v-if="session.user" href="/docs/?view=changes">我的修改</a>
-        <a v-if="session.user?.admin" href="/docs/?view=review">审核文档</a>
-        <span v-if="session.user" class="wiki-account">{{ session.user.name }}</span>
-        <button v-else class="wiki-login" @click="login">登录</button>
-      </div>
-      <section v-if="error" class="wiki-card" role="alert">
-        <h1>暂时无法打开</h1><p>{{ error }}</p><a href="/docs/">返回文档中心</a>
+      <section v-if="problem" class="wiki-card" role="alert">
+        <h1>暂时无法打开</h1><p>{{ problem }}</p><a href="/docs/">返回文档中心</a>
       </section>
       <section v-else-if="privateView && !session.user" class="wiki-card">
         <h1>参与文档协作</h1><p>使用与反馈社区相同的Osmium账户登录后，可以创建文档和提交修改。</p>
         <button class="wiki-primary" @click="login">使用Osmium登录</button>
       </section>
-      <section v-else-if="view === 'home'">
-        <div class="wiki-hero">
+      <section v-else-if="view === 'home'" class="wiki-index">
+        <template v-if="search">
+          <RouterLink to="/" class="wiki-back">返回文档概览</RouterLink>
+          <h1>搜索结果</h1>
+          <p class="wiki-muted">在文档标题、标识和正文中搜索“{{ search }}”</p>
+        </template>
+        <template v-else>
           <h1>Osmium使用指南</h1>
-          <p>查找远控步骤、排查连接问题，和社区一起完善文档。</p>
-          <form action="/docs/" method="get" class="wiki-search">
-            <input v-model="search" type="search" name="q" maxlength="64" aria-label="搜索文档" placeholder="搜索标题、正文或文档标识">
-            <button class="wiki-primary">搜索</button>
-          </form>
-        </div>
-        <div class="wiki-grid">
-          <a v-for="item in rows" :key="item.slug" class="wiki-card wiki-overview" :href="uri(item.slug)">
-            <span class="wiki-book" aria-hidden="true">
-              <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-                <path d="M5 18a3 3 0 0 1 3-3h11V4a1 1 0 0 0-1-1H8a3 3 0 0 0-3 3v12a3 3 0 0 0 3 3h11M18 16v4M9 7h6M9 10h4"/>
-              </svg>
-            </span>
-            <strong>{{ item.title }}</strong>
-            <small>{{ item.slug }} - {{ time(item.created) }}</small>
-          </a>
-        </div>
-        <p v-if="!rows.length" class="wiki-muted">暂时没有符合条件的文档。</p>
+          <p>了解如何连接远程设备、排查问题，以及和社区一起完善文档。</p>
+        </template>
+        <section v-for="category in listing" :key="category.id">
+          <h2 :id="'group-' + category.id">{{ category.title }}</h2>
+          <RouterLink v-for="item in category.pages" :key="item.slug" class="wiki-entry" :to="docRoute(item.slug)">
+            <div>
+              <strong>{{ item.title }}</strong>
+              <small>{{ hints.get(item.slug) || '更新于' + time(item.created) }}</small>
+            </div>
+            <WikiIcon name="arrow" />
+          </RouterLink>
+        </section>
+        <p v-if="!listing.length" class="wiki-muted">{{ search ? '没有找到相关文档，请换一个关键词。' : '暂无公开文档。' }}</p>
+        <button v-if="overview && (directory.more || directory.error)" :disabled="directory.loading" class="wiki-load" @click="$emit('load')">
+          {{ directory.error ? '重新加载' : directory.loading ? '加载中…' : '加载更多文档' }}
+        </button>
       </section>
       <section v-else-if="view === 'article' && documentData">
+        <nav class="wiki-crumb" aria-label="当前位置">
+          <RouterLink to="/">文档概览</RouterLink>
+          <WikiIcon name="chevron" />
+          <span>{{ group?.title || '更多文档' }}</span>
+        </nav>
         <h1>{{ documentData.title }}</h1>
-        <div class="wiki-tools">
-          <small>{{ time(documentData.created) }}</small>
-          <a :href="uri(slug)+'&view=history'">版本历史</a>
-          <a :href="repository+'/edit/main/articles/'+slug+'.md'" target="_blank" rel="noopener noreferrer">GitHub编辑</a>
-          <a v-if="documentData.current === documentData.revision" :href="uri(slug)+'&view=edit'" class="wiki-primary">编辑此页</a>
+        <div class="wiki-meta">
+          <small>更新于{{ time(documentData.created) }}</small>
+          <RouterLink :to="docRoute(slug, { view: 'history' })"><WikiIcon name="history" />版本历史</RouterLink>
+          <RouterLink v-if="documentData.current === documentData.revision" :to="docRoute(slug, { view: 'edit' })">
+            <WikiIcon name="edit" />编辑此页
+          </RouterLink>
         </div>
         <div v-if="documentData.current !== documentData.revision" class="wiki-status">
-          你正在查看历史版本。<a :href="uri(slug)">返回最新版</a>
-          <a :href="uri(slug)+'&view=edit&revision='+documentData.revision">基于此版本修改</a>
+          你正在查看历史版本。<RouterLink :to="docRoute(slug)">返回最新版</RouterLink>
+          <RouterLink :to="docRoute(slug, { view: 'edit', revision: documentData.revision })">基于此版本修改</RouterLink>
         </div>
         <article class="wiki-text" v-html="html"></article>
-        <div class="wiki-actions">
-          <a class="wiki-action" :href="uri(slug)+'&view=edit'">提出修改</a>
-          <button @click="report">反馈相关问题</button>
-        </div>
         <WikiPeople :slug="slug" />
+        <nav v-if="neighbors.previous || neighbors.next" class="wiki-neighbors" aria-label="相邻文档">
+          <RouterLink v-if="neighbors.previous" :to="docRoute(neighbors.previous.slug)">
+            <small>上一篇</small>{{ neighbors.previous.title }}
+          </RouterLink>
+          <RouterLink v-if="neighbors.next" class="wiki-next" :to="docRoute(neighbors.next.slug)">
+            <small>下一篇</small>{{ neighbors.next.title }}
+          </RouterLink>
+        </nav>
       </section>
       <WikiEditor v-else-if="view === 'edit' || view === 'create' || selected"
         :session="session" :article="documentData" :change="selected" :review="review" :view="view" />
       <section v-else>
         <h1>{{ title }}</h1>
-        <p v-if="view === 'history'"><a :href="uri(slug)">查看最新文档</a></p>
+        <p v-if="view === 'history'"><RouterLink :to="docRoute(slug)">查看最新文档</RouterLink></p>
         <p v-if="!rows.length" class="wiki-muted">暂无记录。</p>
         <a v-for="row in rows" :key="row.id || row.revision" class="wiki-card wiki-record"
-          :href="row.id ? changeURL(row.id) : uri(slug)+'&revision='+row.revision">
+          :href="row.id ? changeURL(row.id) : '/docs/?doc='+slug+'&revision='+row.revision">
           <strong>{{ row.title || row.summary || row.revision.slice(0,7) }}</strong>
           <span v-if="row.status" class="wiki-state">{{ states[row.status] }}</span>
           <p v-if="row.id">{{ row.summary }}</p>
           <small>{{ row.author || row.authors?.join(' / ') }} - {{ time(row.created) }}</small>
         </a>
       </section>
-      <div v-if="!selected && (currentPage > 1 || more)" class="wiki-actions">
-        <a v-if="currentPage > 1" :href="pages(-1)">上一页</a>
+      <div v-if="!selected && !problem && (currentPage > 1 || more)" class="wiki-actions">
+        <RouterLink v-if="currentPage > 1" :to="pages(-1)">上一页</RouterLink>
         <span>第{{ currentPage }}页</span>
-        <a v-if="more" :href="pages(1)">下一页</a>
+        <RouterLink v-if="more" :to="pages(1)">下一页</RouterLink>
       </div>
     </template>
   </div>
+  <WikiOutline v-if="reading && content" :key="listing.length" :content="content">
+    <div class="wiki-resources">
+      <a v-if="view === 'article'" :href="'/new?doc=' + slug"><WikiIcon name="community" />反馈相关问题</a>
+      <a v-else href="/"><WikiIcon name="community" />反馈社区</a>
+      <a :href="view === 'article' ? repository + '/edit/main/articles/' + slug + '.md' : repository"
+        target="_blank" rel="noopener noreferrer"><WikiIcon name="external" />{{ view === 'article' ? '在GitHub上编辑' : 'GitHub文档仓库' }}</a>
+    </div>
+  </WikiOutline>
 </template>
-
-<style src="./wiki.css"></style>

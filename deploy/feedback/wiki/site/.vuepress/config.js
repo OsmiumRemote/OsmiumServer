@@ -12,6 +12,7 @@ export default defineUserConfig({
     theme: hopeTheme({
         hostname: 'https://feedback.osmium.org.cn',
         logo: '/logo.png',
+        navbarAutoHide: 'none',
         navbar: [
             { text: '文档首页', link: '/' },
             { text: '反馈社区', link: 'https://feedback.osmium.org.cn/', target: '_self' },
