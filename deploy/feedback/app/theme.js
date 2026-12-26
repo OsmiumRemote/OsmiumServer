@@ -5,6 +5,7 @@
     const system = window.matchMedia('(prefers-color-scheme: dark)');
     const root = document.documentElement;
     let toggle;
+    let transition;
 
     function read(storage) {
         try {
@@ -25,9 +26,31 @@
         }
     }
 
-    function switchTheme() {
+    function switchTheme(event) {
+        if (transition) return;
         preference = root.dataset.theme === 'dark' ? 'light' : 'dark';
-        apply();
+        if (document.startViewTransition && !matchMedia('(prefers-reduced-motion: reduce)').matches) {
+            const box = toggle.getBoundingClientRect();
+            const x = event.detail ? event.clientX : box.left + box.width / 2;
+            const y = event.detail ? event.clientY : box.top + box.height / 2;
+            const radius = Math.ceil(Math.hypot(Math.max(x, innerWidth - x), Math.max(y, innerHeight - y))) + 2;
+            root.style.setProperty('--theme-center', x + 'px ' + y + 'px');
+            root.style.setProperty('--theme-radius', radius + 'px');
+            root.classList.add('theme-switching');
+            const finish = () => {
+                root.classList.remove('theme-switching');
+                root.style.removeProperty('--theme-center');
+                root.style.removeProperty('--theme-radius');
+                transition = null;
+            };
+            try {
+                transition = document.startViewTransition(apply);
+                transition.finished.then(finish, () => { apply(); finish(); });
+            } catch {
+                finish();
+                apply();
+            }
+        } else apply();
         try {
             localStorage.setItem(key, preference);
         } catch {

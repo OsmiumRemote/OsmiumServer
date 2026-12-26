@@ -9,6 +9,26 @@ export function link(url, label, cls = '') {
     node.href = url;
     return node;
 }
+export function reveal(host, ...children) {
+    const leaving = [...host.children].filter(node => node.matches('.sk-page,.sk-login,#results-loading,.sk-log,.sk-lines') ||
+        node.matches('.line') && node.querySelector('.skeleton'));
+    if (!leaving.length || !host.isConnected || !host.animate || matchMedia('(prefers-reduced-motion: reduce)').matches) {
+        host.replaceChildren(...children);
+        return;
+    }
+    const layer = el('div', 'sk-leaving', ...leaving);
+    layer.inert = true;
+    layer.setAttribute('aria-hidden', 'true');
+    layer.querySelectorAll('[id]').forEach(node => node.removeAttribute('id'));
+    host.replaceChildren(...children);
+    for (const node of host.children) {
+        node.animate([{ opacity: 0, translate: '0 5px' }, { opacity: 1, translate: '0 0' }],
+            { duration: 310, easing: 'cubic-bezier(.22,.7,.32,1)' });
+    }
+    host.append(layer);
+    const remove = () => layer.remove();
+    layer.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 190, easing: 'ease-out', fill: 'forwards' }).finished.then(remove, remove);
+}
 export function imageLoading(image, host = image, onError = () => image.remove()) {
     host.setAttribute('aria-busy', 'true');
     if (host === image) host.classList.add('skeleton');

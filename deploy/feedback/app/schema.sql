@@ -78,6 +78,23 @@ CREATE TABLE IF NOT EXISTS feedback_supplements (
     purge_at INTEGER
 );
 CREATE INDEX IF NOT EXISTS feedback_supplement_expiry ON feedback_supplements(purge_at);
+CREATE TABLE IF NOT EXISTS feedback_reply_links (
+    post INTEGER PRIMARY KEY REFERENCES posts(id) ON DELETE CASCADE,
+    topic INTEGER NOT NULL REFERENCES feedback_topics(topic) ON DELETE CASCADE,
+    parent INTEGER NOT NULL REFERENCES posts(id) ON DELETE CASCADE,
+    CHECK (parent < post)
+);
+CREATE INDEX IF NOT EXISTS feedback_reply_children ON feedback_reply_links(parent,topic,post);
+CREATE INDEX IF NOT EXISTS feedback_reply_topic ON feedback_reply_links(topic);
+CREATE TABLE IF NOT EXISTS feedback_reactions (
+    post INTEGER NOT NULL REFERENCES posts(id) ON DELETE CASCADE,
+    topic INTEGER NOT NULL REFERENCES feedback_topics(topic) ON DELETE CASCADE,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    kind TEXT NOT NULL CHECK(kind IN ('like','dislike','laugh','celebrate','confused','heart','rocket','eyes','clown')),
+    PRIMARY KEY (post,kind,user_id)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS feedback_reaction_users ON feedback_reactions(user_id);
+CREATE INDEX IF NOT EXISTS feedback_reaction_topic ON feedback_reactions(topic,post,kind);
 CREATE TABLE IF NOT EXISTS feedback_staff_posts (
     post INTEGER PRIMARY KEY REFERENCES posts(id) ON DELETE CASCADE
 );

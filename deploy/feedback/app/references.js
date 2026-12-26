@@ -1,4 +1,4 @@
-import { el, link } from './elements.js';
+import { el, link, reveal } from './elements.js';
 
 const slug = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 
@@ -43,8 +43,8 @@ export function referencePicker(form, request) {
             try {
                 const { items, more } = await request('docs?' + new URLSearchParams({ q: search.value.trim(), page }));
                 if (generation !== version) return;
-                entries.replaceChildren();
-                if (!items.length) entries.append(el('p', 'hint', '没有找到符合条件的文档。'));
+                const choices = [];
+                if (!items.length) choices.push(el('p', 'hint', '没有找到符合条件的文档。'));
                 for (const item of items) {
                     const mark = '[[doc:' + item.slug + ']]';
                     const option = el('button', 'ref-choice', el('strong', '', item.title), el('small', '', mark));
@@ -59,7 +59,7 @@ export function referencePicker(form, request) {
                         popup.close();
                         target.focus();
                     };
-                    entries.append(option);
+                    choices.push(option);
                 }
                 if (page > 1 || more) {
                     const pages = el('div', 'line');
@@ -70,11 +70,12 @@ export function referencePicker(form, request) {
                         button.onclick = () => list(next);
                         pages.append(button);
                     }
-                    entries.append(pages);
+                    choices.push(pages);
                 }
+                reveal(entries, ...choices);
                 entries.scrollTop = 0;
             } catch {
-                if (generation === version) entries.replaceChildren(el('p', 'hint', '文档暂时无法加载，请重试。'));
+                if (generation === version) reveal(entries, el('p', 'hint', '文档暂时无法加载，请重试。'));
             }
         }, delay);
     }

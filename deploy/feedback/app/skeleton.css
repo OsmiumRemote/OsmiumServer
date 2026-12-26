@@ -9,6 +9,12 @@
 }
 @keyframes skeleton-wave {from {background-position:130% 0} to {background-position:-30% 0}}
 @keyframes show-loaded {from {opacity:0} to {opacity:1}}
+main:has(> .sk-leaving),#account:has(> .sk-leaving),.result-slot,#log-body,.reference-results,.people-results {position:relative}
+.sk-leaving {position:absolute;inset:0;pointer-events:none;user-select:none;overflow:clip}
+main > .sk-leaving {top:28px}
+.sk-leaving .sk-login {margin-left:auto}
+.result-slot {min-width:0}
+.sk-leaving > .sk-lines + .sk-lines {margin-top:12px}
 .skeleton,.image-state[data-review=pending],button[aria-busy=true],.sk-cover:after,#picture[aria-busy=true],.preview-photo[aria-busy=true]:after {
     background-image:var(--sk-sweep);
     background-size:250% 100%;
@@ -42,15 +48,20 @@
 .sk-filters .sk-input {flex:1}
 .sk-filters .sk-short {width:66px;height:42px}
 #results-loading .row {min-height:89px}
-.skyline.sk-cover {position:relative;isolation:isolate}
-.sk-cover:after {content:"";position:absolute;inset:0;z-index:-1;pointer-events:none}
+.skyline:not(.sk-banner) {position:relative;isolation:isolate}
+.skyline:not(.sk-banner):after {
+    content:"";position:absolute;inset:0;z-index:-1;pointer-events:none;opacity:0;
+    background-color:var(--sk-base);transition:opacity .32s ease;
+}
+.skyline.sk-cover:not(.sk-banner):after {opacity:1}
 button[aria-busy=true] {--sk-light:#ffffff40;cursor:progress}
 button[aria-busy=true].ghost {--sk-light:var(--sk-base)}
 .image-state[data-review=pending] {min-height:66px;justify-content:center}
 .photo[aria-busy=true],.photo:only-child[aria-busy=true] {aspect-ratio:4/3;background-color:var(--sk-base);--sk-light:var(--paper)}
 .photo[aria-busy=true] img,#picture[aria-busy=true] img {visibility:hidden}
-.photo img,#picture img,.author-avatar:not(.skeleton),.account-avatar:not(.skeleton),.github-art img {
-    animation:show-loaded .18s ease-out;
+.photo:not([aria-busy]) img,#picture:not([aria-busy]) img,.author-avatar:not(.skeleton),.account-avatar:not(.skeleton),
+.github-art img,#challenge:not([aria-busy]) iframe,.preview-photo:not([aria-busy]),.brand img:not(.skeleton) {
+    animation:show-loaded .28s ease-out;
 }
 .skeleton.sk-compress {width:106px;aspect-ratio:4/3;border-radius:15px}
 #picture[aria-busy=true] {width:min(88vw,920px);height:min(72dvh,620px)}
@@ -64,6 +75,7 @@ button[aria-busy=true].ghost {--sk-light:var(--sk-base)}
 .sk-log .line {display:grid;grid-template-columns:1fr 2fr 1fr;padding:12px 0;border-bottom:1px solid var(--rule)}
 .sk-log .line .skeleton {width:85%;height:14px}
 @media(max-width:720px) {
+    main > .sk-leaving {top:22px}
     .sk-login {width:48px;height:34px}
     .sk-title {height:25px}
     .sk-filters .sk-input {grid-column:1/3}

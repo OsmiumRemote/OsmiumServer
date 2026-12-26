@@ -112,7 +112,10 @@ trait Topics
             ->addSelect('s.post as supplement', 's.purge_at as expiry')
             ->orderBy('posts.id')->offset(($page-1)*25)->limit(26)->get();
         $visible = $rows->take(25);
-        $postIds = [$record->first_post_id, ...$visible->pluck('id')];
+        $replyIds = $visible->pluck('id')->all();
+        $postIds = [$record->first_post_id, ...$replyIds];
+        $threads = $this->replyLinks($id, $replyIds, count($rows) > 25);
+        $reactions = $this->reactions($id, $replyIds);
         $links = $this->publishedLinks($postIds);
         $mentions = $this->mentionedPeople($postIds);
         $images = $this->publishedImages($postIds);
@@ -124,6 +127,9 @@ trait Topics
                 'authorId' => $post->user_id, 'canDelete' => $this->canDeleteReply($record->owner, $post),
                 'github' => $links[$post->id] ?? [], 'mentions' => $mentions[$post->id] ?? [],
                 'images' => $images[$post->id] ?? [],
+                'parent' => $threads[$post->id]['parent'] ?? null,
+                'later' => $threads[$post->id]['later'] ?? null,
+                'reactions' => $reactions[$post->id] ?? [],
                 'supplement' => $post->supplement !== null,
                 'hasLogs' => ($this->admin || $this->actor?->id === $record->owner) && $post->expiry > time(),
                 'time' => $post->created_at->getTimestamp(), 'content' => $post->content];
@@ -196,6 +202,8 @@ trait Topics
         $known = $this->db->table('feedback_submissions')->where('nonce', $key)->value('result');
         if ($known) return json_decode($known, true, 8, JSON_THROW_ON_ERROR);
         $new = $path === '/feedback/create';
+        $parent = $input['parent'] ?? null;
+        if ($new && $parent !== null) throw new FeedbackError(422, 'invalid');
         $supplement = !$new && ($input['supplement'] ?? false) === true;
         $this->rate('publish', 20, 60);
         $images = $this->draftImages($input);
@@ -217,6 +225,7 @@ trait Topics
             $topic = 0;
         } else {
             $topic = $this->topicId($input);
+            if ($parent !== null) $this->requireReply($topic, $parent);
             $content = $images && ($input['content'] ?? '') === '' ? '[图片]' : $this->field($input, 'content', 1, 2500);
             $title = $version = $platform = '';
             if ($supplement && !$this->baseQuery()->where('f.topic', $topic)->where('d.user_id', $this->actor->id)->exists()) {
@@ -245,7 +254,7 @@ trait Topics
         $previews = $this->githubPreviews($links);
         $targets = $new ? [] : $this->resolveMentions($topic, $input, $content);
         $references = $this->documentLinks($content);
-        return $this->db->transaction(function () use ($key, $new, $supplement, $title, $platform, $version, $content, $topic, $logs, $previews, $images, $targets, $references) {
+        return $this->db->transaction(function () use ($key, $new, $parent, $supplement, $title, $platform, $version, $content, $topic, $logs, $previews, $images, $targets, $references) {
             $claimed = $this->db->table('feedback_submissions')->insertOrIgnore([
                 'nonce' => $key, 'user_id' => $this->actor->id, 'result' => '', 'expires' => time() + 86400
             ]);
@@ -264,8 +273,12 @@ trait Topics
                 $result = ['topic' => $topic];
             } else {
                 $this->topicId(['topic' => $topic]);
+                if ($parent !== null) $this->requireReply($topic, $parent);
                 $post = $this->publish('posts', ['attributes' => ['content' => $content],
                     'relationships' => ['discussion' => ['data' => ['type' => 'discussions', 'id' => (string) $topic]]]]);
+                if ($parent !== null) {
+                    $this->db->table('feedback_reply_links')->insert(['post' => $post, 'topic' => $topic, 'parent' => $parent]);
+                }
                 $this->db->table('feedback_topics')->where('topic', $topic)->update(['updated' => time()]);
                 $this->queueMentions($topic, $post, $targets);
                 if ($supplement) {

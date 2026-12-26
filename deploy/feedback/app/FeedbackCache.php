@@ -18,9 +18,15 @@ final class FeedbackCache
             !is_link(self::DIRECTORY);
     }
 
-    public static function invalidate(): void
+    private static function topicRevision(int $topic): string
+    {
+        return self::DIRECTORY.'/topic-'.($topic % self::SLOTS).'.rev';
+    }
+
+    public static function invalidate(?int $topic = null): void
     {
         $token = bin2hex(random_bytes(16));
+        if ($topic && self::ready() && @file_put_contents(self::topicRevision($topic), $token, LOCK_EX) === strlen($token)) return;
         if (@file_put_contents(self::REVISION, $token, LOCK_EX) !== strlen($token)) {
             error_log('Feedback cache invalidation failed');
         }
@@ -33,7 +39,9 @@ final class FeedbackCache
         if ($revision !== false && strlen($revision) !== 32) return;
         $params = array_intersect_key($params, array_flip(['filter', 'q', 'platform', 'state', 'page', 'post', 'history']));
         ksort($params);
-        $this->key = hash('sha256', serialize([$revision, $scope, $path, $params]));
+        $topicRevision = preg_match('~^/feedback/topics/([0-9]+)$~D', $path, $matches)
+            ? @file_get_contents(self::topicRevision((int) $matches[1])) : null;
+        $this->key = hash('sha256', serialize([$revision, $topicRevision, $scope, $path, $params]));
         $slot = hexdec(substr($this->key, 0, 6)) % self::SLOTS;
         $this->file = self::DIRECTORY.'/'.$slot;
         $this->lock = @fopen($this->file.'.lock', 'c');

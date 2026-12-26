@@ -9,6 +9,7 @@ use Illuminate\Database\ConnectionInterface;
 use Illuminate\Contracts\Events\Dispatcher;
 
 require_once __DIR__.'/Topics.php';
+require_once __DIR__.'/ReplyThreads.php';
 require_once __DIR__.'/FeedbackMedia.php';
 require_once __DIR__.'/FeedbackRemoval.php';
 require_once __DIR__.'/Diagnostics.php';
@@ -18,6 +19,7 @@ require_once __DIR__.'/Documents.php';
 final class Forum
 {
     use Topics;
+    use ReplyThreads;
     use FeedbackMedia;
     use FeedbackRemoval;
     use Diagnostics;
@@ -218,6 +220,7 @@ final class Forum
             return [];
         }
         if ($path === '/feedback/progress') return $this->progress($input);
+        if ($path === '/feedback/reaction') return $this->react($input);
         if ($path === '/feedback/feature') return $this->feature($input);
         if ($path === '/feedback/people') return $this->candidates($input);
         if ($path === '/feedback/block') return $this->blockPerson($input);

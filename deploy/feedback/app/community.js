@@ -1,4 +1,4 @@
-import { el, link, authorAvatar } from './elements.js';
+import { el, link, authorAvatar, reveal } from './elements.js';
 
 export function contributor(registry, id) {
     if (registry?.[id] !== true) return null;
@@ -101,11 +101,11 @@ export function mentionEditor(input, topic, request, notice) {
                     option.onclick = () => pick(person);
                     return option;
                 });
-                results.replaceChildren(...buttons);
-                if (!buttons.length) results.append(el('small', 'hint', name ?
+                if (!buttons.length) buttons.push(el('small', 'hint', name ?
                     '未找到可提及的用户，请核对完整用户名。' : '暂无可提及的本帖用户，可输入完整用户名查找。'));
+                reveal(results, ...buttons);
             } catch {
-                if (version === generation) results.replaceChildren(el('small', 'hint', '候选人加载失败，请稍后重试。'));
+                if (version === generation) reveal(results, el('small', 'hint', '候选人加载失败，请稍后重试。'));
             } finally {
                 if (version === generation) results.removeAttribute('aria-busy');
             }

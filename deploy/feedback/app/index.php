@@ -40,6 +40,7 @@ if (in_array($method, ['HEAD','GET'], true)) {
         require __DIR__.'/docs-static.php';
     }
     $files = ['/theme.js' => 'application/javascript', '/app.js' => 'application/javascript', '/style.css' => 'text/css',
+        '/replies.js' => 'application/javascript', '/replies.css' => 'text/css',
         '/skeleton.css' => 'text/css', '/community.js' => 'application/javascript', '/references.js' => 'application/javascript',
         '/effects.js' => 'application/javascript', '/elements.js' => 'application/javascript', '/media.js' => 'application/javascript', '/github.svg' => 'image/svg+xml',
         '/logo.png' => 'image/png', '/challenge.js' => 'application/javascript'];
@@ -145,6 +146,7 @@ try {
         respond(['ok' => true]);
     }
     $result = $forum->write($path, $payload);
+    if ($path === '/feedback/reaction') FeedbackCache::invalidate($payload['topic']);
     if (in_array($path, ['/feedback/create', '/feedback/reply', '/feedback/delete-topic', '/feedback/delete-reply',
         '/feedback/progress', '/feedback/follow', '/feedback/feature', '/feedback/suspend'], true)) FeedbackCache::invalidate();
     respond($result);

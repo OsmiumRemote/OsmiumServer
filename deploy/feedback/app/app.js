@@ -1,7 +1,8 @@
-import { el, link, authorAvatar, imageLoading } from './elements.js';
+import { el, link, authorAvatar, imageLoading, reveal } from './elements.js';
 import { githubURL, githubCards, githubLines, imageEditor, imageGallery } from './media.js';
 import { contributor, featuredTag, profileMenu, mentionEditor } from './community.js';
 import { markedText, referencePicker } from './references.js';
+import { replyTree } from './replies.js';
 
 const $ = id => document.getElementById(id);
 const header = document.querySelector('header');
@@ -15,7 +16,7 @@ else window.addEventListener('resize', syncHeaderHeight);
 
 const wallpaper = document.querySelector('.wallpaper');
 if (wallpaper) {
-    const ready = () => document.querySelector('.sk-wallpaper')?.remove();
+    const ready = () => fadeSkeleton(document.querySelector('.sk-wallpaper'));
     const load = () => new Promise(resolve => {
         let retried = false;
         wallpaper.onload = () => {
@@ -36,17 +37,39 @@ if (wallpaper) {
     if (navigator.locks) navigator.locks.request('osmium-feedback-background', load).catch(load);
     else load();
 }
-function loadBanner() {
+function fadeSkeleton(node) {
+    if (!node) return;
+    const remove = () => node.remove();
+    if (!node.animate || matchMedia('(prefers-reduced-motion: reduce)').matches) return remove();
+    node.animate([{ opacity: getComputedStyle(node).opacity }, { opacity: 0 }],
+        { duration: 240, fill: 'forwards' }).finished.then(remove, remove);
+}
+let bannerRequest = 0;
+const bannerImages = new Map();
+function prepareBanner(theme) {
+    if (bannerImages.has(theme)) return bannerImages.get(theme);
+    const image = new Image();
+    image.src = theme === 'dark' ? '/sky-dark.webp' : '/sky.webp';
+    const ready = image.decode().then(() => true, () => {
+        bannerImages.delete(theme);
+        return false;
+    });
+    bannerImages.set(theme, ready);
+    return ready;
+}
+async function loadBanner() {
     const banner = document.querySelector('main > .skyline');
     if (!banner) return;
-    const source = document.documentElement.dataset.theme === 'dark' ? '/sky-dark.webp' : '/sky.webp';
-    const image = new Image();
-    banner.classList.add('sk-cover');
-    banner.dataset.art = source;
-    image.onload = image.onerror = () => {
-        if (banner.dataset.art === source) banner.classList.remove('sk-cover');
-    };
-    image.src = source;
+    const id = ++bannerRequest;
+    const theme = document.documentElement.dataset.theme === 'dark' ? 'dark' : 'light';
+    if (banner.dataset.art === theme) return;
+    if (!banner.dataset.art) banner.classList.add('sk-cover');
+    const loaded = await prepareBanner(theme);
+    if (id !== bannerRequest) return;
+    if (loaded) banner.dataset.art = theme;
+    else if (!banner.dataset.art) banner.dataset.art = 'fallback';
+    banner.classList.remove('sk-cover');
+    if (!navigator.connection?.saveData) prepareBanner(theme === 'dark' ? 'light' : 'dark');
 }
 new MutationObserver(loadBanner).observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
 const address = new URL(location.href);
@@ -343,8 +366,8 @@ function navigation() {
         if (a.pathname === location.pathname) a.setAttribute('aria-current', 'page');
     }
     const user = session.user;
-    if (!user) return $('account').replaceChildren(loginButton('登录'));
-    $('account').replaceChildren(profileMenu(user, button('退出登录', 'ghost', async () => {
+    if (!user) return reveal($('account'), loginButton('登录'));
+    reveal($('account'), profileMenu(user, button('退出登录', 'ghost', async () => {
         await request('logout', {});
         location.replace('/');
     })));
@@ -397,7 +420,7 @@ function guide() {
 }
 async function list() {
     const path = location.pathname;
-    if (['/mine', '/following'].includes(path) && !session.user) return main.replaceChildren(loginPanel());
+    if (['/mine', '/following'].includes(path) && !session.user) return reveal(main, loginPanel());
     const params = address.searchParams;
     const featured = path === '/featured';
     const historyView = featured && params.get('history') === '1';
@@ -429,7 +452,7 @@ async function list() {
         path === '/following' ? '查看你关注的问题和最新回复。' : '搜索已有问题，或向我们反馈使用中遇到的困难。';
     const heading = el('section', 'skyline', el('h1', '', title), el('p', '', subtitle),
         link('/new', '提交反馈', 'btn primary compose'));
-    const results = $('results-loading') ?? el('section', 'panel list');
+    const results = el('div', 'result-slot', $('results-loading')?.cloneNode(true));
     const column = el('div', 'stack', controls, results);
     if (featured) {
         const tab = (label, history) => {
@@ -443,7 +466,7 @@ async function list() {
         };
         column.prepend(el('div', 'line feature-tabs', tab('当前精选', false), tab('历史精选', true)));
     }
-    main.replaceChildren(heading, el('div', 'layout', column, guide()));
+    reveal(main, heading, el('div', 'layout', column, guide()));
     loadBanner();
     const { items, more, avatars, contributors } = await request('topics?' + qs);
     const rows = items.map(row => {
@@ -461,7 +484,7 @@ async function list() {
         el('p', '', search.value || state.field.value || platform.field.value ? '试试其他关键词或筛选条件。' :
             featured ? '管理员精选的问题会展示在这里。' :
             path === '/following' ? '在反馈详情中选择关注，即可在这里追踪进度。' : '遇到了问题？可以在这里提交反馈。')));
-    results.replaceWith(el('section', 'panel list', ...rows));
+    reveal(results, el('section', 'panel list', ...rows));
     const pager = pagination(page, more);
     if (pager) column.append(pager);
 }
@@ -487,7 +510,7 @@ async function showLogs(source) {
             logs = (await request(source)).logs;
         } catch (error) {
             if (dialog.open && placeholder.parentNode === root) {
-                root.replaceChildren(el('p', 'hint', messages[error.message] || messages.unavailable),
+                reveal(root, el('p', 'hint', messages[error.message] || messages.unavailable),
                     button('重新加载', 'ghost', () => showLogs(source)));
             }
             return;
@@ -497,7 +520,7 @@ async function showLogs(source) {
         }
         if (!dialog.open || placeholder.parentNode !== root) return;
     }
-    root.replaceChildren(el('p', 'hint', '仅发帖人和管理员可见。页面只显示已脱敏的诊断事件。'));
+    const sections = [el('p', 'hint', '仅发帖人和管理员可见。页面只显示已脱敏的诊断事件。')];
     for (const log of logs) {
         const table = el('table');
         table.append(el('thead', '', el('tr', '', el('th', '', '开始后'), el('th', '', '事件'), el('th', '', '数值'))));
@@ -507,8 +530,9 @@ async function showLogs(source) {
             body.append(el('tr', '', el('td', '', offset + '秒'), el('td', '', metricNames[code]), el('td', '', metric)));
         }
         table.append(body);
-        root.append(logLabel(log), table);
+        sections.push(logLabel(log), table);
     }
+    reveal(root, ...sections);
 }
 function challenge() {
     if (!session.captcha) throw new Error('unavailable');
@@ -523,7 +547,7 @@ function challenge() {
         pending.setAttribute('aria-hidden', 'true');
         function ready() {
             clearTimeout(timeout);
-            pending.remove();
+            if (host.hasAttribute('aria-busy')) fadeSkeleton(pending);
             host.removeAttribute('aria-busy');
         }
         const timeout = setTimeout(ready, 21000);
@@ -644,7 +668,7 @@ function attachments(preselect) {
 }
 function editor() {
     document.title = '提交反馈 - Osmium反馈社区';
-    if (!session.user) return main.replaceChildren(loginPanel());
+    if (!session.user) return reveal(main, loginPanel());
     const log = attachments(true);
     const platform = picker('platform', platforms, session.draft?.platform, '选择平台', '出现问题的平台');
     platform.trigger.setAttribute('aria-required', 'true');
@@ -660,7 +684,7 @@ function editor() {
         log.ui,
         el('div', 'actions rule', el('small', 'hint', '正文将公开。请先检查并移除个人信息。'), link('/', '取消', 'btn'), submit('发布反馈')));
     enablePublish(form, 'create', () => ({ ...Object.fromEntries(new FormData(form)), ...log.fields() }));
-    main.replaceChildren(link('/', '← 返回反馈列表', 'back'), el('div', 'heading skyline compact', el('h1', '', '提交反馈'), link('/mine', '补充已有反馈', 'btn')),
+    reveal(main, link('/', '← 返回反馈列表', 'back'), el('div', 'heading skyline compact', el('h1', '', '提交反馈'), link('/mine', '补充已有反馈', 'btn')),
         el('div', 'layout', form, guide()));
     loadBanner();
 }
@@ -707,7 +731,7 @@ function personActions(actions, id, name, admin, owner) {
     }));
 }
 async function communityList(moderation) {
-    if (!session.user) return main.replaceChildren(loginPanel());
+    if (!session.user) return reveal(main, loginPanel());
     if (moderation && !session.user.admin) throw new Error('denied');
     const title = moderation ? '小黑屋' : '@我的';
     document.title = title + ' - Osmium反馈社区';
@@ -731,7 +755,7 @@ async function communityList(moderation) {
         return row;
     });
     if (!rows.length) rows.push(el('section', 'empty', el('h2', '', moderation ? '暂无受限用户' : '暂时没有人提到你')));
-    main.replaceChildren(link('/', '← 返回反馈列表', 'back'),
+    reveal(main, link('/', '← 返回反馈列表', 'back'),
         el('section', 'skyline compact heading', el('h1', '', title)),
         el('div', 'stack', el('section', 'panel list', ...rows), pagination(page, more)));
     loadBanner();
@@ -817,58 +841,77 @@ async function thread(topicId) {
         }), toggle, link('/moderation', '小黑屋', 'btn ghost')));
     }
     let currentPage = data.page;
+    let replyTo = null;
+    let selectReply;
     const threadReplies = el('div', 'stack');
-    function renderReplies(view) {
-        const replies = el('section', 'panel', el('h2', '', '留言与回复'));
-        if (!view.replies.length) replies.append(el('p', 'muted', '还没有留言。'));
-        for (const reply of view.replies) {
-            const name = el('strong', '', reply.name);
-            const item = el('article', 'reply', el('div', 'avatarline', name, contributor(view.contributors, reply.authorId),
-                reply.admin ? el('span', 'badge', '管理员') : null, reply.supplement ? el('span', 'badge', '作者补充') : null,
-                time(reply.time)), el('p', 'body', ...(reply.mentions ?? []).map(value => el('span', 'mentioned', '@' + value)),
-                    markedText(reply.content, view.documents)), githubCards(reply.github, reply.content),
-                imageGallery(reply.images, reply.id));
-            authorAvatar(view.avatars?.[reply.authorId], reply.name, name);
-            const actions = el('div', 'line');
-            if (reply.hasLogs) actions.append(button('查看补充日志', '', () => showLogs('topics/' + topicId + '/logs?post=' + reply.id)));
-            personActions(actions, reply.authorId, reply.name, reply.admin, t.owner);
-            if (reply.canDelete) actions.append(button('删除留言', 'ghost remove-action', async () => {
-                if (!await confirmRemoval(false)) return;
-                await request('delete-reply', { topic: topicId, post: reply.id });
-                const placeholder = el('div', 'reply sk-lines', el('span', 'skeleton sk-medium'), el('span', 'skeleton sk-long'));
-                placeholder.setAttribute('aria-hidden', 'true');
-                item.replaceWith(placeholder);
-                if (view.replies.length === 1 && !view.more) currentPage = Math.max(1, currentPage - 1);
-                history.replaceState(null, '', '/d/' + topicId + (currentPage > 1 ? '?page=' + currentPage : ''));
-                try {
-                    renderReplies(await request('topics/' + topicId + '?page=' + currentPage));
-                } finally {
-                    placeholder.remove();
-                }
-                notice('留言已删除。');
-            }));
-            if (actions.childElementCount) item.append(actions);
-            item.id = 'post-' + reply.id;
-            replies.append(item);
-        }
-        threadReplies.replaceChildren(replies);
-        const pages = pagination(view.page, view.more);
-        if (pages) threadReplies.append(pages);
-    }
-    renderReplies(data);
     const comments = el('div', 'comments stack', threadReplies);
     if (session.user) {
         const owner = session.user.id === t.owner;
         const log = owner ? attachments(false) : null;
-        const form = el('form', 'panel editor', textField('content', owner ? '补充信息' : '添加留言',
-            '请勿粘贴原始日志、凭据或个人信息。', 1, 2500, 4), log?.ui,
-            el('div', 'actions', session.user.admin && !owner ? el('span', 'hint', '管理员回复会通过邮件通知发帖人。') : null,
-                submit(owner ? '提交补充' : '发布留言')));
-        enablePublish(form, 'reply', () => ({ topic: t.topic, content: form.elements.content.value,
-            supplement: owner, ...log?.fields() }), t.topic);
+        const editor = textField('content', owner ? '补充信息' : '添加留言',
+            '请勿粘贴原始日志、凭据或个人信息。', 1, 2500, 4);
+        const target = el('div', 'reply-target');
+        target.hidden = true;
+        const send = submit(owner ? '提交补充' : '发布留言');
+        const form = el('form', 'panel editor', target, editor, log?.ui,
+            el('div', 'actions', session.user.admin && !owner ? el('span', 'hint', '管理员回复会通过邮件通知发帖人。') : null, send));
+        selectReply = (reply, focus = true) => {
+            if (send.disabled) return;
+            replyTo = reply;
+            target.hidden = !reply;
+            target.replaceChildren();
+            if (reply) target.append(el('strong', '', '回复 ' + reply.name),
+                button('取消回复', 'ghost', () => selectReply(null)));
+            editor.querySelector('label').textContent = reply ? '回复内容' : owner ? '补充信息' : '添加留言';
+            send.textContent = reply ? '发布回复' : owner ? '提交补充' : '发布留言';
+            if (focus) {
+                form.elements.content.focus({ preventScroll: true });
+                form.scrollIntoView({ block: 'start', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth' });
+            }
+        };
+        enablePublish(form, 'reply', () => {
+            const attachments = log?.fields();
+            return { topic: t.topic, parent: replyTo?.id, content: form.elements.content.value,
+                supplement: owner && (!replyTo || attachments.logs.length > 0), ...attachments };
+        }, t.topic);
         comments.append(form);
     } else comments.append(loginPanel());
-    main.replaceChildren(link('/', '← 返回反馈列表', 'back'), el('div', 'layout thread', details, aside, comments));
+
+    function renderReplies(view) {
+        const panel = el('section', 'panel', el('h2', '', '留言与回复'));
+        if (!view.replies.length) panel.append(el('p', 'muted', '还没有留言。'));
+        else panel.append(replyTree(view, {
+            failure,
+            react: session.user && ((post, kind, active) => request('reaction', { topic: topicId, post, kind, active })),
+            actions(actions, reply, item) {
+                if (selectReply) actions.append(button('回复', 'ghost reply-button', () => selectReply(reply)));
+                if (reply.hasLogs) actions.append(button('查看补充日志', 'ghost', () => showLogs('topics/' + topicId + '/logs?post=' + reply.id)));
+                personActions(actions, reply.authorId, reply.name, reply.admin, t.owner);
+                if (reply.canDelete) actions.append(button('删除留言', 'ghost remove-action', async () => {
+                    if (!await confirmRemoval(false)) return;
+                    await request('delete-reply', { topic: topicId, post: reply.id });
+                    if (replyTo?.id === reply.id) selectReply(null, false);
+                    const placeholder = el('div', 'reply sk-lines', el('span', 'skeleton sk-medium'), el('span', 'skeleton sk-long'));
+                    placeholder.setAttribute('aria-hidden', 'true');
+                    item.replaceWith(placeholder);
+                    if (view.replies.length === 1 && !view.more) currentPage = Math.max(1, currentPage - 1);
+                    const url = '/d/' + topicId + (currentPage > 1 ? '?page=' + currentPage : '');
+                    history.replaceState(null, '', url);
+                    try {
+                        renderReplies(await request('topics/' + topicId + '?page=' + currentPage));
+                        notice('留言已删除。');
+                    } catch {
+                        placeholder.replaceWith(link(url, '留言已删除，点击刷新回复列表', 'link'));
+                    }
+                }));
+            }
+        }));
+        threadReplies.replaceChildren(panel);
+        const pages = pagination(view.page, view.more);
+        if (pages) threadReplies.append(pages);
+    }
+    renderReplies(data);
+    reveal(main, link('/', '← 返回反馈列表', 'back'), el('div', 'layout thread', details, aside, comments));
     watchImages(topicId, () => currentPage);
     if (wanted && $('post-' + wanted)) {
         location.hash = 'post-' + wanted;
@@ -894,7 +937,7 @@ async function start() {
                 return;
             }
         } catch (error) {
-            main.replaceChildren(el('section', 'panel empty', el('h2', '', '快捷登录未完成'),
+            reveal(main, el('section', 'panel empty', el('h2', '', '快捷登录未完成'),
                 el('p', '', messages[error.message] || messages.login), loginButton('手动登录'), link('/', '返回社区', 'btn')));
             return;
         }
@@ -908,7 +951,7 @@ async function start() {
 }
 window.addEventListener('pageshow', e => { if (e.persisted) location.reload(); });
 start().catch(error => {
-    main.replaceChildren(el('div', 'panel empty', el('h2', '', messages[error.message] || messages.unavailable),
+    reveal(main, el('div', 'panel empty', el('h2', '', messages[error.message] || messages.unavailable),
         link('/', '返回反馈列表', 'btn')));
 }).finally(() => {
     main.removeAttribute('aria-busy');
