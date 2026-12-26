@@ -74,7 +74,10 @@ main {padding:28px 0 46px;flex:1}
 .tile {flex:1}
 .guide-icon {border-radius:50%;object-fit:cover;box-shadow:0 0 0 3px var(--wash)}
 footer a:hover {color:var(--blue)}
-footer {display:flex;justify-content:space-between;padding:12px 18px;margin-bottom:18px;font-size:13px;background:var(--glass);border-radius:22px}
+footer {display:grid;grid-template-columns:1fr auto 1fr;align-items:center;gap:6px 12px;padding:12px 18px;margin-bottom:18px;font-size:13px;background:var(--glass);border-radius:22px}
+footer a {justify-self:start}
+footer .filing {justify-self:center;white-space:nowrap}
+footer span {text-align:right}
 footer,.muted,small,.details,.hint,.back,time {color:var(--muted)}
 h1,h2,h3 {font-weight:650;line-height:1.4;overflow-wrap:anywhere}
 h1 {font-size:clamp(24px,3vw,32px);letter-spacing:-.6px}
@@ -244,6 +247,8 @@ td,th {text-align:left;padding:7px 10px;border-bottom:1px solid var(--rule);font
     #account button,#account .btn {min-height:34px;font-size:13px;padding:4px 10px}
     #account .who {max-width:25vw}
     .bar,main,footer {width:calc(100% - 28px)}
+    footer {grid-template-columns:1fr 1fr}
+    footer .filing {grid-column:1 / -1;grid-row:2}
     main {padding:22px 0}
     .heading {margin-bottom:17px}
     .heading .primary {min-height:40px;padding:7px 12px}
