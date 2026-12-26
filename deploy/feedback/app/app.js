@@ -402,7 +402,7 @@ async function list() {
     const title = pages[path];
     document.title = title + ' - Osmium反馈社区';
     const search = el('input');
-    Object.assign(search, { type: 'search', name: 'q', placeholder: '搜索标题、正文或反馈编号', maxLength: 64, value: (params.get('q') || '').slice(0,64) });
+    Object.assign(search, { type: 'search', name: 'q', placeholder: '搜索标题、正文或编号', maxLength: 64, value: (params.get('q') || '').slice(0,64) });
     search.setAttribute('aria-label', search.placeholder);
     const platform = picker('platform', platforms, params.get('platform'), '全部平台', '筛选平台');
     const state = picker('state', states, params.get('state'), '全部进度', '筛选进度');
@@ -422,7 +422,7 @@ async function list() {
         controls.append(saved);
         qs.set('history', '1');
     }
-    const subtitle = featured ? '查看管理员精选的问题和解决进展。' :
+    const subtitle = featured ? '查看精选问题和处理进度。' :
         path === '/mine' ? '查看处理进度，补充说明或本地日志。' :
         path === '/following' ? '查看你关注的问题和最新回复。' : '搜索已有问题，或向我们反馈使用中遇到的困难。';
     const heading = el('section', 'skyline', el('h1', '', title), el('p', '', subtitle),
