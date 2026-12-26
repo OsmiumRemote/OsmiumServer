@@ -16,6 +16,7 @@
 | 微信登录 | 微信登录、扫码授权或绑定账号时，微信开放平台返回授权结果、用户标识及经授权的昵称、头像，供运营方验证身份。 | 中国大陆微信服务由深圳市腾讯计算机系统有限公司提供。用户可撤销授权。详见[微信隐私保护指引](https://oper.my-qcloud.com/cgi-bin/readtemplate?lang=zh_CN&s=privacy&t=weixin_agreement)。 |
 | Google登录 | 登录或绑定时，Google处理授权请求、来源IP地址和浏览器环境，并返回用户标识及经授权的邮箱等资料。 | 用户可改用其他登录方式或在Google账号中撤销授权。详见[隐私权政策](https://policies.google.com/privacy?hl=zh-CN)及[隐私权帮助中心](https://support.google.com/policies/troubleshooter/7575787?hl=zh-Hans)。 |
 | GitHub登录 | 选择登录或绑定时，GitHub处理授权请求、来源IP地址和浏览器信息。Osmium使用GitHub用户ID识别账号，首次注册时使用公开用户名及头像，不申请仓库或私有邮箱权限。 | 用户可在[GitHub授权设置](https://github.com/settings/apps/authorizations)中撤销授权。详见[GitHub一般隐私声明](https://docs.github.com/zh/site-policy/privacy-policies/github-general-privacy-statement)。 |
+| Microsoft登录 | 选择登录或绑定时，Microsoft处理授权请求、来源IP地址和浏览器信息。Osmium接收个人微软账户的应用专属标识及显示名称，不申请邮件、通讯录或文件访问权限。 | 用户可在[Microsoft应用授权管理](https://account.live.com/consent/Manage)中撤销授权。详见[Microsoft隐私声明](https://privacy.microsoft.com/zh-cn/privacystatement)。 |
 | 极验行为验证 | 极验组件处理网络地址、设备及浏览器环境、交互特征和人机验证结果，用于识别自动化滥用行为。 | 武汉极意网络科技有限公司<br>[极验隐私政策](https://www.geetest.com/Private)<br>service@geetest.com |
 
 用户向登录平台提交的资料适用该平台的处理规则。用户撤销平台授权后，解除Osmium账号绑定或删除关联记录须另行申请。

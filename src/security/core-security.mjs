@@ -1,4 +1,5 @@
 import { readFileSync } from "node:fs";
+import { createPublicKey, verify as verifySignature } from "node:crypto";
 import { parseEnv } from "node:util";
 import { readServiceText, verificationState } from "../hot/shared.mjs";
 import { acceptedAgreements, consentActions, consentPaths, legalManifest, legalRevision } from "../legal.mjs";
@@ -8,8 +9,17 @@ import { REGISTRATION_LIMIT_MESSAGE } from "../registration-quota.mjs";
 import { passwordMatchesAccount } from "./password-policy.mjs";
 import { openLayoutModeration } from "../layout-exchange/moderation.mjs";
 
-const oauthLabels = new Map([["google", "Google"], ["github", "GitHub"], ["qq", "QQ"], ["wechat", "\u5FAE\u4FE1"]]);
+const oauthLabels = new Map([["google", "Google"], ["github", "GitHub"], ["microsoft", "Microsoft"], ["qq", "QQ"], ["wechat", "\u5FAE\u4FE1"]]);
 const oauthCallbacks = new Map([...oauthLabels.keys()].map(provider => [`/api/auth/oauth/${provider}/callback`, provider]));
+const microsoftTenant = "9188040d-6c67-4c5b-b112-36a304b66dad";
+const microsoftAuthority = "https://login.microsoftonline.com/consumers";
+const oidcIssuers = {
+  microsoft: {
+    issuer: "https://login.microsoftonline.com/" + microsoftTenant + "/v2.0",
+    keys: microsoftAuthority + "/discovery/v2.0/keys"
+  }
+};
+const oidcKeys = new Map();
 
 const legacyFlowPrefix = "legacy_";
 const currentFlowPrefix = legalRevision + "_";
@@ -1118,7 +1128,25 @@ ${isAndroidHint ? `<script nonce="${nonce}">
       [provider, getOAuthProviderRuntimeConfig(cfg, provider, origin, platform).configured]));
   }
 
-  function buildOAuthAuthorizeUrl(provider, provCfg, platform, state, codeChallenge = "") {
+  async function buildOAuthAuthorizeUrl(provider, provCfg, platform, state, codeVerifier) {
+    const codeChallenge = codeVerifier && ["google", "github", "microsoft"].includes(provider)
+      ? await computePkceChallenge(codeVerifier) : "";
+    if (provider === "microsoft") {
+      if (!codeChallenge) throw new AppError(400, ERR.OAUTH_FAILED);
+      const query = new URLSearchParams({
+        client_id: provCfg.clientId,
+        redirect_uri: provCfg.redirectUri,
+        response_type: "code",
+        response_mode: "query",
+        scope: "openid profile",
+        state,
+        nonce: await computePkceChallenge("microsoft:" + codeVerifier),
+        code_challenge: codeChallenge,
+        code_challenge_method: "S256",
+        prompt: "select_account"
+      });
+      return microsoftAuthority + "/oauth2/v2.0/authorize?" + query;
+    }
     if (provider === "github") {
       if (!codeChallenge) throw new AppError(400, ERR.OAUTH_FAILED);
       const query = new URLSearchParams({
@@ -1167,33 +1195,41 @@ ${isAndroidHint ? `<script nonce="${nonce}">
     return `${wxBase}?${qp.toString()}#wechat_redirect`;
   }
 
-  let githubFileCache;
+  const providerFiles = new Map();
 
-  function githubCredentials(settings) {
+  function oauthFile(file) {
+    if (!file) return {};
+    const cached = providerFiles.get(file);
+    const now = Date.now();
+    if (cached && cached.until > now) return cached.data;
+    let data = {};
+    try {
+      data = parseEnv(readFileSync(file, "utf8"));
+    } catch (error) {
+      if (error?.code !== "ENOENT") console.warn("[OAuth] Cannot load credentials");
+    }
+    providerFiles.set(file, { data, until: now + 15000 });
+    return data;
+  }
+
+  function clientCredentials(settings, prefix) {
     const { clientId, clientSecret, file } = settings;
     if (clientId || clientSecret || !file) return { clientId, clientSecret };
-    const now = Date.now();
-    if (githubFileCache?.file === file && githubFileCache.until > now) return githubFileCache.credentials;
-    let credentials = {};
-    try {
-      const data = parseEnv(readFileSync(file, "utf8"));
-      credentials = {
-        clientId: data.GITHUB_CLIENT_ID?.trim(),
-        clientSecret: data.GITHUB_CLIENT_SECRET?.trim()
-      };
-    } catch (error) {
-      if (error?.code !== "ENOENT") console.warn("[GitHubOAuth] Cannot load credentials");
-    }
-    githubFileCache = { file, credentials, until: now + 15000 };
-    return credentials;
+    const data = oauthFile(file);
+    return {
+      clientId: data[prefix + "_CLIENT_ID"]?.trim(),
+      clientSecret: data[prefix + "_CLIENT_SECRET"]?.trim()
+    };
   }
 
   function getOAuthProviderRuntimeConfig(cfg, provider, origin, platform) {
-    if (provider === "github") {
-      const { clientId, clientSecret } = githubCredentials(cfg.oauth.github);
-      const { redirectUri } = cfg.oauth.github;
+    if (provider === "github" || provider === "microsoft") {
+      const settings = cfg.oauth[provider];
+      const { clientId, clientSecret } = clientCredentials(settings, provider.toUpperCase());
+      const { redirectUri } = settings;
       const configured = Boolean(clientId && clientSecret && origin.startsWith("https://") &&
-        redirectUri === origin + "/api/auth/oauth/github/callback");
+        redirectUri === origin + "/api/auth/oauth/" + provider + "/callback" &&
+        (provider !== "microsoft" || /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i.test(clientId)));
       return { configured, clientId, clientSecret, redirectUri };
     }
     if (provider === "google") {
@@ -1258,7 +1294,80 @@ ${isAndroidHint ? `<script nonce="${nonce}">
     }
   }
 
+  async function oidcSigningKey(provider, kid) {
+    const source = oidcIssuers[provider];
+    const now = Date.now();
+    const cache = oidcKeys.get(provider) ?? { byId: new Map(), until: 0, retryAt: 0 };
+    if (now < cache.until && cache.byId.has(kid)) return cache.byId.get(kid);
+    if (!cache.pending && now >= cache.retryAt) {
+      cache.retryAt = now + 30000;
+      oidcKeys.set(provider, cache);
+      cache.pending = (async () => {
+        const jwks = await fetchOAuth(source.keys);
+        if (!Array.isArray(jwks?.keys) || jwks.keys.length > 100) throw new AppError(502, ERR.OAUTH_FAILED);
+        const byId = new Map();
+        for (const key of jwks.keys) {
+          if (key?.kty !== "RSA" || (key.use && key.use !== "sig") || (key.alg && key.alg !== "RS256") ||
+              typeof key.kid !== "string" || !key.n || !key.e || key.d) continue;
+          if (key.issuer && key.issuer.replace("{tenantid}", microsoftTenant) !== source.issuer) continue;
+          const publicKey = createPublicKey({ key, format: "jwk" });
+          if (publicKey.asymmetricKeyDetails.modulusLength >= 2048) byId.set(key.kid, publicKey);
+        }
+        if (!byId.size) throw new AppError(502, ERR.OAUTH_FAILED);
+        cache.byId = byId;
+        cache.until = Date.now() + 3600000;
+      })().finally(() => { cache.pending = null; });
+    }
+    if (cache.pending) await cache.pending;
+    if (Date.now() >= cache.until || !cache.byId.has(kid)) throw new AppError(502, ERR.OAUTH_FAILED);
+    return cache.byId.get(kid);
+  }
+
+  async function verifiedIdentity(provider, token, clientId, nonce) {
+    const failed = () => new AppError(502, ERR.OAUTH_FAILED);
+    if (typeof token !== "string" || token.length > 16384 || !nonce ||
+        !/^[\w-]+\.[\w-]+\.[\w-]+$/.test(token)) throw failed();
+    const [header, payload, signature] = token.split(".");
+    const metadata = JSON.parse(Buffer.from(header, "base64url").toString("utf8"));
+    if (metadata?.alg !== "RS256" || metadata.crit !== undefined || typeof metadata.kid !== "string" ||
+        !/^[\w-]{1,160}$/.test(metadata.kid)) throw failed();
+    const key = await oidcSigningKey(provider, metadata.kid);
+    if (!verifySignature("RSA-SHA256", Buffer.from(header + "." + payload), key,
+        Buffer.from(signature, "base64url"))) throw failed();
+    const claims = JSON.parse(Buffer.from(payload, "base64url").toString("utf8"));
+    const now = Math.floor(Date.now() / 1000);
+    if (claims?.iss !== oidcIssuers[provider].issuer || claims.aud !== clientId ||
+        (claims.azp !== undefined && claims.azp !== clientId) ||
+        !Number.isSafeInteger(claims.exp) || claims.exp <= now ||
+        !Number.isSafeInteger(claims.iat) || claims.iat > now + 60 || claims.iat < now - 1800 ||
+        (claims.nbf !== undefined && (!Number.isSafeInteger(claims.nbf) || claims.nbf > now + 60)) ||
+        typeof claims.sub !== "string" || !/^[\x21-\x7e]{1,255}$/.test(claims.sub) ||
+        typeof claims.nonce !== "string" || !timingSafeEqualStr(claims.nonce, nonce)) throw failed();
+    return claims;
+  }
+
   async function exchangeOAuthCodeForProfile(provider, code, provCfg, codeVerifier = "") {
+    if (provider === "microsoft") {
+      if (!/^[A-Za-z0-9_-]{43}$/.test(codeVerifier)) throw new AppError(400, ERR.OAUTH_FAILED);
+      const token = await fetchOAuth(microsoftAuthority + "/oauth2/v2.0/token", {
+        method: "POST",
+        headers: { "Content-Type": "application/x-www-form-urlencoded", Accept: "application/json" },
+        body: new URLSearchParams({
+          grant_type: "authorization_code",
+          client_id: provCfg.clientId,
+          client_secret: provCfg.clientSecret,
+          code,
+          redirect_uri: provCfg.redirectUri,
+          code_verifier: codeVerifier
+        }).toString()
+      });
+      if (token?.error) throw new AppError(502, ERR.OAUTH_FAILED);
+      const claims = await verifiedIdentity(provider, token?.id_token, provCfg.clientId,
+        await computePkceChallenge("microsoft:" + codeVerifier));
+      if (claims.tid !== microsoftTenant) throw new AppError(403, ERR.OAUTH_FAILED);
+      return { providerUid: claims.sub, username: typeof claims.name === "string" ? claims.name : "",
+        email: "", hasEmail: false, avatarUrl: "" };
+    }
     if (provider === "github") {
       if (!/^[A-Za-z0-9_-]{43}$/.test(codeVerifier)) throw new AppError(400, ERR.OAUTH_FAILED);
       const headers = { Accept: "application/json", "User-Agent": "OsmiumRemote" };
@@ -1912,6 +2021,12 @@ ${isAndroidHint ? `<script nonce="${nonce}">
         oauthLoginMs: parsePositiveInt(env.OAUTH_LOGIN_TTL_SECONDS, 300, 60, 900) * 1e3
       },
       oauth: {
+        microsoft: {
+          clientId: env.MICROSOFT_CLIENT_ID?.trim(),
+          clientSecret: stripTrailingCrLf(env.MICROSOFT_CLIENT_SECRET),
+          file: env.MICROSOFT_OAUTH_FILE?.trim() || (env.DOTENV_CONFIG_PATH ? env.DOTENV_CONFIG_PATH + ".microsoft" : ""),
+          redirectUri: readPublicOrigin(env) + "/api/auth/oauth/microsoft/callback"
+        },
         github: {
           clientId: env.GITHUB_CLIENT_ID?.trim(),
           clientSecret: env.GITHUB_CLIENT_SECRET?.trim(),
@@ -5813,8 +5928,7 @@ ${isAndroidHint ? `<script nonce="${nonce}">
           });
         }
         const pkceVerifier = String(sessRow.pkce_verifier || "");
-        const codeChallenge = (provider === "google" || provider === "github") && pkceVerifier ? await computePkceChallenge(pkceVerifier) : "";
-        const providerAuthUrl = buildOAuthAuthorizeUrl(provider, provCfg, platform, state, codeChallenge);
+        const providerAuthUrl = await buildOAuthAuthorizeUrl(provider, provCfg, platform, state, pkceVerifier);
         const remainingSec = Math.max(60, Math.floor((Number(sessRow.expires_at) - now) / 1e3));
         return new Response(null, {
           status: 302,
@@ -5835,7 +5949,7 @@ ${isAndroidHint ? `<script nonce="${nonce}">
         const state = (url.searchParams.get("state") || "").trim();
         const code = (url.searchParams.get("code") || "").trim();
         const oauthErr = (url.searchParams.get("error") || "").trim();
-        if (!OPAQUE_ID_RE.test(state) || code.length > 2048) {
+        if (!OPAQUE_ID_RE.test(state) || code.length > (cbProvider === "microsoft" ? 8192 : 2048)) {
           return renderOAuthResultPage({
             ok: false,
             provider: cbProvider,
