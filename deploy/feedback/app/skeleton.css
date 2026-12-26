@@ -1,0 +1,79 @@
+:root {
+    --sk-base:color-mix(in srgb,var(--primary,#425c8b) 12%,var(--paper,#fff));
+    --sk-light:color-mix(in srgb,var(--primary,#425c8b) 3%,var(--paper,#fff));
+    --sk-sweep:linear-gradient(105deg,transparent 35%,var(--sk-light) 50%,transparent 65%);
+}
+[data-theme=dark] {
+    --sk-base:color-mix(in srgb,var(--primary) 9%,var(--paper));
+    --sk-light:color-mix(in srgb,var(--primary) 19%,var(--paper));
+}
+@keyframes skeleton-wave {from {background-position:130% 0} to {background-position:-30% 0}}
+@keyframes show-loaded {from {opacity:0} to {opacity:1}}
+.skeleton,.image-state[data-review=pending],button[aria-busy=true],.sk-cover:after,#picture[aria-busy=true],.preview-photo[aria-busy=true]:after {
+    background-image:var(--sk-sweep);
+    background-size:250% 100%;
+    background-repeat:no-repeat;
+    animation:skeleton-wave 1.55s ease-in-out infinite;
+}
+.skeleton,.image-state[data-review=pending],.sk-cover:after {background-color:var(--sk-base)}
+.preview-photo[aria-busy=true]:after {content:"";position:absolute;inset:0;pointer-events:none;opacity:.7;border-radius:15px}
+.skeleton,.sk-page,#results-loading {pointer-events:none;user-select:none}
+.skeleton[class*="sk-"] {display:block;max-width:100%;border-radius:9px}
+.skeleton.sk-wallpaper {position:fixed;inset:0;z-index:-1;border-radius:0;opacity:.55;animation-duration:2.5s}
+.sk-page .skyline {background:var(--glass)}
+.sk-banner {display:grid;align-content:center;justify-items:start;gap:16px}
+.sk-page .panel,.sk-lines {align-content:start}
+.sk-lines {display:grid;min-width:0;gap:10px;flex:1}
+.sk-lines .skeleton {height:14px}
+.sk-page .sk-lines:nth-child(even) .sk-long,#results-loading .row:nth-child(even) .sk-medium {width:68%}
+.sk-page .field {gap:10px}
+.sk-title {width:min(56%,260px);height:32px}
+.sk-short {width:min(40%,105px);height:17px}
+.sk-medium {width:48%;height:18px}
+.sk-long {width:88%;height:15px}
+.skeleton.sk-avatar {flex:none;width:38px;height:38px;border-radius:50%}
+.skeleton.sk-pill,.skeleton.sk-back,.skeleton.sk-login,.skeleton.sk-tag {border-radius:24px}
+.sk-pill {width:116px;height:42px}
+.sk-login {width:68px;height:43px}
+.sk-tag {width:70px;height:28px}
+.sk-back {width:130px;height:36px;margin-bottom:17px}
+.sk-input,.sk-area {height:44px;width:100%}
+.skeleton.sk-area {height:116px;border-radius:15px}
+.sk-filters .sk-input {flex:1}
+.sk-filters .sk-short {width:66px;height:42px}
+#results-loading .row {min-height:89px}
+.skyline.sk-cover {position:relative;isolation:isolate}
+.sk-cover:after {content:"";position:absolute;inset:0;z-index:-1;pointer-events:none}
+button[aria-busy=true] {--sk-light:#ffffff40;cursor:progress}
+button[aria-busy=true].ghost {--sk-light:var(--sk-base)}
+.image-state[data-review=pending] {min-height:66px;justify-content:center}
+.photo[aria-busy=true],.photo:only-child[aria-busy=true] {aspect-ratio:4/3;background-color:var(--sk-base);--sk-light:var(--paper)}
+.photo[aria-busy=true] img,#picture[aria-busy=true] img {visibility:hidden}
+.photo img,#picture img,.author-avatar:not(.skeleton),.account-avatar:not(.skeleton),.github-art img {
+    animation:show-loaded .18s ease-out;
+}
+.skeleton.sk-compress {width:106px;aspect-ratio:4/3;border-radius:15px}
+#picture[aria-busy=true] {width:min(88vw,920px);height:min(72dvh,620px)}
+#picture[aria-busy=true] img {width:100%;height:100%}
+#picture .picture-error {padding:72px 28px 36px}
+#challenge {position:relative}
+#challenge[aria-busy=true] iframe {visibility:hidden}
+#challenge .sk-challenge {position:absolute;inset:0;display:grid;justify-items:center;align-content:center;gap:18px}
+.sk-challenge .sk-input {width:min(78%,300px)}
+.sk-log {display:grid;gap:12px;margin:20px 0}
+.sk-log .line {display:grid;grid-template-columns:1fr 2fr 1fr;padding:12px 0;border-bottom:1px solid var(--rule)}
+.sk-log .line .skeleton {width:85%;height:14px}
+@media(max-width:720px) {
+    .sk-login {width:48px;height:34px}
+    .sk-title {height:25px}
+    .sk-filters .sk-input {grid-column:1/3}
+    .sk-filters .sk-short {grid-area:1/3}
+    .sk-filters .sk-pill {width:100%}
+    .sk-filters .sk-pill:nth-child(3) {grid-column:2/4}
+    .skeleton.sk-avatar {width:29px;height:29px}
+    .sk-tag {width:56px;height:24px}
+    .skeleton.sk-compress {width:calc(50% - 5px)}
+}
+@media(prefers-reduced-motion:reduce) {
+    .skeleton,.image-state[data-review=pending],button[aria-busy=true],.sk-cover:after,#picture[aria-busy=true],.preview-photo[aria-busy=true]:after {animation:none;background-image:none}
+}

@@ -1,0 +1,197 @@
+<?php
+declare(strict_types=1);
+
+use Flarum\Group\Group;
+
+trait Community
+{
+    private function suspended(int $user): bool
+    {
+        return $this->db->table('feedback_suspensions')->where('user_id', $user)->exists();
+    }
+
+    private function visibleAuthors($query, string $column)
+    {
+        $query->whereNotIn($column, $this->db->table('feedback_suspensions')->select('user_id'));
+        if ($this->blocked) $query->whereIntegerNotInRaw($column, $this->blocked);
+        return $query;
+    }
+
+    private function moderator(int $user): bool
+    {
+        return $this->db->table('group_user')->where('user_id', $user)->where('group_id', Group::ADMINISTRATOR_ID)->exists();
+    }
+
+    private function communityPage(array $params): int
+    {
+        $page = filter_var($params['page'] ?? 1, FILTER_VALIDATE_INT);
+        if (!$page || $page < 1 || $page > 10000) throw new FeedbackError(422, 'invalid');
+        return $page;
+    }
+
+    private function personForAction(array $input): object
+    {
+        $id = $input['user'] ?? null;
+        if (!is_int($id) || $id < 1 || $id === $this->actor->id || $this->moderator($id)) {
+            throw new FeedbackError(403, 'denied');
+        }
+        $person = $this->db->table('feedback_people')->where('user_id', $id)->first();
+        if (!$person) throw new FeedbackError(404, 'missing');
+        return $person;
+    }
+
+    private function blockPerson(array $input): array
+    {
+        $this->rate('block', 20, 60);
+        $person = $this->personForAction($input);
+        $post = $this->visibleAuthors($this->baseQuery(), 'p.user_id')
+            ->join('posts as p', 'p.discussion_id', '=', 'f.topic')->where('p.user_id', $person->user_id)
+            ->where('p.type', 'comment')->whereNull('p.hidden_at')->where('p.is_private', 0)->exists();
+        if (!$post) throw new FeedbackError(404, 'missing');
+        $result = $this->bridge->call('block', ['grant' => $this->grant, 'target' => $person->uid]);
+        if (($result['blocked'] ?? false) !== true) throw new FeedbackError(403, 'denied');
+        return ['blocked' => true];
+    }
+
+    private function suspendPerson(array $input): array
+    {
+        if (!$this->admin) throw new FeedbackError(403, 'denied');
+        $suspend = $input['suspended'] ?? null;
+        if (!is_bool($suspend)) throw new FeedbackError(422, 'invalid');
+        $this->rate('suspend', 30, 60);
+        $person = $this->personForAction($input);
+        $allowed = $this->bridge->call('suspend', ['grant' => $this->grant, 'target' => $person->uid]);
+        if (($allowed['permitted'] ?? false) !== true) throw new FeedbackError(403, 'denied');
+        $id = $person->user_id;
+        $this->db->transaction(function () use ($suspend, $id, $person) {
+            if ($this->moderator($id)) throw new FeedbackError(403, 'denied');
+            if (!$suspend) {
+                $this->db->table('feedback_suspensions')->where('user_id', $id)->delete();
+                return;
+            }
+            $this->db->table('feedback_suspensions')->insertOrIgnore([
+                'user_id' => $id, 'actor' => $this->actor->id, 'created' => time()
+            ]);
+            $this->db->table('feedback_sessions')->where('user_id', $id)->delete();
+            $this->db->table('feedback_notifications')->where('recipient', $person->uid)->orWhere('author', $person->uid)->delete();
+            $this->db->table('feedback_mentions')->whereNotNull('due')->where(function ($query) use ($id) {
+                $query->where('recipient', $id)
+                    ->orWhereIn('post', $this->db->table('posts')->select('id')->where('user_id', $id))
+                    ->orWhereIn('topic', $this->db->table('discussions')->select('id')->where('user_id', $id));
+            })->update(['due' => null]);
+        }, 3);
+        return ['suspended' => $suspend];
+    }
+
+    public function suspensions(array $params): array
+    {
+        if (!$this->admin) throw new FeedbackError(403, 'denied');
+        $page = $this->communityPage($params);
+        $items = $this->db->table('feedback_suspensions as s')
+            ->join('feedback_people as p', 'p.user_id', '=', 's.user_id')->orderByDesc('s.created')->orderByDesc('s.user_id')
+            ->offset(($page - 1) * 20)->limit(21)->get(['s.user_id as id', 'p.display_name as name', 's.created']);
+        return ['items' => $items->take(20)->values(), 'more' => $items->count() > 20];
+    }
+
+    private function mentionProof(int $topic, array $person): string
+    {
+        return $this->bridge->csrf('mention:'.$this->session->sid.':'.$topic.':'.$person['uid'].':'.$person['name']);
+    }
+
+    private function candidates(array $input): array
+    {
+        $this->rate('people', 90, 60);
+        $topic = $this->topicId($input);
+        $name = $input['name'] ?? '';
+        if (!is_string($name) || mb_strlen($name) > 60) throw new FeedbackError(422, 'invalid');
+        $name = Normalizer::normalize(trim($name)) ?: trim($name);
+        $query = $this->visibleAuthors($this->db->table('posts as p'), 'p.user_id')
+            ->join('feedback_people as u', 'u.user_id', '=', 'p.user_id')->where('p.discussion_id', $topic)
+            ->whereNull('p.hidden_at')->where('p.is_private', 0)->where('p.type', 'comment')
+            ->where('p.user_id', '<>', $this->actor->id);
+        if ($name !== '') $query->whereRaw('instr(lower(u.display_name),lower(?))>0', [$name]);
+        $participants = $query->groupBy('u.uid')->orderByRaw('min(p.number)=1 DESC,max(p.id) DESC')
+            ->limit(40)->pluck('u.uid')->all();
+        $response = $this->bridge->call('people', ['grant' => $this->grant, 'ids' => $participants, 'name' => $name]);
+        $people = $response['people'] ?? [];
+        $known = $this->db->table('feedback_people')->whereIn('uid', array_column($people, 'uid'))->pluck('user_id', 'uid')->all();
+        $banned = $this->db->table('feedback_suspensions')->whereIn('user_id', array_values($known))->pluck('user_id')->all();
+        $result = [];
+        foreach ($people as $person) {
+            $uid = $person['uid'];
+            $participant = in_array($uid, $participants, true);
+            if (!$participant && ($name === '' || Normalizer::normalize($person['name']) !== $name)) continue;
+            $id = $known[$uid] ?? $this->db->transaction(fn () => $this->syncPerson($uid, $person['admin']), 3);
+            if ($id === $this->actor->id || in_array($id, $banned, true) || in_array($id, $this->blocked, true)) continue;
+            $label = $person['name'] ?: 'Osmium-'.$id;
+            if ($participant && $name !== '' && mb_stripos($label, $name) === false) continue;
+            $result[] = ['id' => $id, 'name' => $label, 'participant' => $participant,
+                'proof' => $this->mentionProof($topic, $person)];
+        }
+        return ['people' => $result];
+    }
+
+    private function resolveMentions(int $topic, array $input, string $content): array
+    {
+        $values = $input['mentions'] ?? [];
+        if (!is_array($values) || !array_is_list($values) || count($values) > 5) throw new FeedbackError(422, 'mention');
+        if (!$values) return [];
+        if ($content === '[图片]' || !preg_match('/[\p{L}\p{N}]/u', $content)) throw new FeedbackError(422, 'mentionText');
+        $proofs = [];
+        foreach ($values as $value) {
+            $id = $value['id'] ?? null;
+            if (!is_int($id) || $id < 1 || $id === $this->actor->id || isset($proofs[$id]) ||
+                !is_string($value['proof'] ?? null) || strlen($value['proof']) !== 64) throw new FeedbackError(422, 'mention');
+            $proofs[$id] = $value['proof'];
+        }
+        $ids = $this->visibleAuthors($this->db->table('feedback_people'), 'user_id')
+            ->whereIn('user_id', array_keys($proofs))->pluck('user_id', 'uid')->all();
+        if (count($ids) !== count($values)) throw new FeedbackError(422, 'mention');
+        $response = $this->bridge->call('people', ['grant' => $this->grant, 'ids' => array_keys($ids)]);
+        $targets = [];
+        foreach ($response['people'] ?? [] as $person) {
+            $id = $ids[$person['uid']] ?? null;
+            if (!$id || !hash_equals($this->mentionProof($topic, $person), $proofs[$id])) throw new FeedbackError(422, 'mention');
+            $targets[$id] = $person['name'] ?: 'Osmium-'.$id;
+        }
+        if (count($targets) !== count($proofs)) throw new FeedbackError(422, 'mention');
+        return $targets;
+    }
+
+    private function queueMentions(int $topic, int $post, array $targets): void
+    {
+        foreach ($targets as $id => $name) {
+            if ($this->suspended($id)) throw new FeedbackError(422, 'mention');
+            $this->db->table('feedback_people')->where('user_id', $id)->where('display_name', '<>', $name)
+                ->update(['display_name' => $name]);
+            $this->db->table('feedback_mentions')->insert([
+                'topic' => $topic, 'post' => $post, 'recipient' => $id, 'created' => time(), 'due' => time()
+            ]);
+        }
+    }
+
+    private function mentionedPeople(array $posts): array
+    {
+        $rows = $this->visibleAuthors($this->db->table('feedback_mentions as m'), 'm.recipient')
+            ->join('feedback_people as p', 'p.user_id', '=', 'm.recipient')
+            ->whereIn('m.post', $posts)->orderBy('m.rowid')->get(['m.post', 'p.display_name']);
+        $mentions = [];
+        foreach ($rows as $row) $mentions[$row->post][] = $row->display_name;
+        return $mentions;
+    }
+
+    public function mentionInbox(array $params): array
+    {
+        if (!$this->actor) throw new FeedbackError(401, 'login');
+        $page = $this->communityPage($params);
+        $items = $this->visibleAuthors($this->baseQuery(), 'p.user_id')
+            ->join('feedback_mentions as m', 'm.topic', '=', 'f.topic')
+            ->join('posts as p', 'p.id', '=', 'm.post')->join('feedback_people as u', 'u.user_id', '=', 'p.user_id')
+            ->where('m.recipient', $this->actor->id)->where('m.notified', 1)
+            ->whereNull('p.hidden_at')->where('p.is_private', 0)->where('p.type', 'comment')
+            ->orderByDesc('m.post')->offset(($page-1)*20)->limit(21)
+            ->get(['m.post', 'm.topic', 'm.created', 'd.title', 'u.display_name as author', 'u.user_id as owner']);
+        $visible = $items->take(20)->values();
+        return ['items' => $visible, 'more' => $items->count() > 20] + $this->authorProfiles($visible->pluck('owner')->all());
+    }
+}

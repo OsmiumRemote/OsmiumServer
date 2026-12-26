@@ -46,6 +46,19 @@ if (!is_file('/data/config.php')) {
 }
 require __DIR__.'/bootstrap.php';
 $db->getPdo()->exec(file_get_contents(__DIR__.'/schema.sql'));
+if (!$db->table('feedback_sync')->where('key', 'indexed')->exists()) {
+    $db->transaction(function () use ($db) {
+        $topics = $db->table('feedback_topics as f')->join('discussions as d', 'd.id', '=', 'f.topic')
+            ->select('f.topic', 'd.title', 'd.first_post_id')->orderBy('f.topic')->cursor();
+        foreach ($topics as $topic) {
+            $post = Flarum\Post\CommentPost::find($topic->first_post_id);
+            if ($post) $db->table('feedback_search')->insertOrIgnore([
+                'rowid' => $topic->topic, 'title' => $topic->title, 'body' => $post->content
+            ]);
+        }
+        $db->table('feedback_sync')->insert(['key' => 'indexed', 'value' => time()]);
+    }, 3);
+}
 $db->table('settings')->updateOrInsert(['key' => 'allow_sign_up'], ['value' => '0']);
 $db->table('users')->where('id', 1)->update(['password' => '']);
 $db->table('group_user')->where('user_id', 1)->delete();

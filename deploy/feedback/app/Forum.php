@@ -12,6 +12,7 @@ require_once __DIR__.'/Topics.php';
 require_once __DIR__.'/FeedbackMedia.php';
 require_once __DIR__.'/FeedbackRemoval.php';
 require_once __DIR__.'/Diagnostics.php';
+require_once __DIR__.'/Community.php';
 
 final class Forum
 {
@@ -19,6 +20,7 @@ final class Forum
     use FeedbackMedia;
     use FeedbackRemoval;
     use Diagnostics;
+    use Community;
     use DispatchEventsTrait;
 
     public const ORIGIN = 'https://feedback.osmium.org.cn';
@@ -30,6 +32,7 @@ final class Forum
     private ?array $identity = null;
     private string $grant = '';
     private bool $admin = false;
+    private array $blocked = [];
     private readonly Dispatcher $events;
 
     public function __construct(
@@ -107,6 +110,15 @@ final class Forum
             $this->discard();
             return;
         }
+        if ($this->suspended($person->user_id) && !$account['admin']) {
+            $this->discard();
+            throw new FeedbackError(403, 'suspended');
+        }
+        if (!is_array($account['blocked'] ?? null)) throw new FeedbackError(503, 'unavailable');
+        if ($account['blocked']) {
+            $this->blocked = $this->db->table('feedback_people')->whereRaw('uid IN (SELECT value FROM json_each(?))',
+                [json_encode($account['blocked'], JSON_THROW_ON_ERROR)])->orderBy('user_id')->pluck('user_id')->all();
+        }
         $this->actor = User::findOrFail($person->user_id);
         $this->identity = $account;
         $this->admin = $account['admin'] === true;
@@ -120,7 +132,7 @@ final class Forum
     public function viewScope(): string
     {
         if (!$this->actor) return 'guest';
-        return ($this->admin ? 'admin:' : 'user:').$this->actor->id;
+        return ($this->admin ? 'admin:' : 'user:').$this->actor->id.':'.hash('sha256', implode(',', $this->blocked));
     }
 
     public function redeem(array $input): void
@@ -137,6 +149,9 @@ final class Forum
         $expires = time() + 43200;
         $this->db->transaction(function () use ($sid, $grant, $profile, $draft, $expires) {
             $id = $this->syncPerson($profile['uid'], $profile['admin'] === true, $profile['name']);
+            if ($profile['admin']) {
+                $this->db->table('feedback_suspensions')->where('user_id', $id)->delete();
+            } elseif ($this->suspended($id)) throw new FeedbackError(403, 'suspended');
             if ($this->session) $this->db->table('feedback_sessions')->where('sid', $this->session->sid)->delete();
             $this->db->table('feedback_sessions')->insert([
                 'sid' => $sid, 'user_id' => $id, 'grant_data' => $this->bridge->seal('grant:'.$sid, $grant),
@@ -144,6 +159,7 @@ final class Forum
                 'draft_until' => time() + 1800, 'expires' => $expires
             ]);
         }, 3);
+        FeedbackCache::invalidate();
         $this->cookie($token, $expires);
     }
 
@@ -164,6 +180,7 @@ final class Forum
     {
         if (!$this->actor || !$this->session) throw new FeedbackError(401, 'login');
         if (!hash_equals($this->bridge->csrf($this->session->sid), $csrf)) throw new FeedbackError(403, 'csrf');
+        if ($this->suspended($this->actor->id)) throw new FeedbackError(403, 'suspended');
     }
 
     private function rate(string $action, int $limit, int $window): void
@@ -199,6 +216,10 @@ final class Forum
             return [];
         }
         if ($path === '/feedback/progress') return $this->progress($input);
+        if ($path === '/feedback/feature') return $this->feature($input);
+        if ($path === '/feedback/people') return $this->candidates($input);
+        if ($path === '/feedback/block') return $this->blockPerson($input);
+        if ($path === '/feedback/suspend') return $this->suspendPerson($input);
         if ($path === '/feedback/delete-reply') return $this->remove($input, false);
         if ($path === '/feedback/delete-topic') return $this->remove($input, true);
         if ($path === '/feedback/create' || $path === '/feedback/reply') return $this->post($path, $input);

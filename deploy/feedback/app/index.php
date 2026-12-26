@@ -33,6 +33,7 @@ $path = explode('?', $_SERVER['REQUEST_URI'], 2)[0];
 
 if (in_array($method, ['HEAD','GET'], true)) {
     $files = ['/theme.js' => 'application/javascript', '/app.js' => 'application/javascript', '/style.css' => 'text/css',
+        '/skeleton.css' => 'text/css', '/community.js' => 'application/javascript',
         '/effects.js' => 'application/javascript', '/elements.js' => 'application/javascript', '/media.js' => 'application/javascript', '/github.svg' => 'image/svg+xml',
         '/logo.png' => 'image/png', '/challenge.js' => 'application/javascript'];
     $theme = [
@@ -63,9 +64,11 @@ if (in_array($method, ['HEAD','GET'], true)) {
         readfile(__DIR__.'/challenge.html');
         exit;
     }
-    if (preg_match('~^/(?:new|mine|following|d/[1-9][0-9]{0,11})?$~D', $path)) {
+    if (preg_match('~^/(?:new|featured|mine|following|mentions|moderation|d/[1-9][0-9]{0,11})?$~D', $path)) {
         header('Content-Type: text/html; charset=utf-8');
-        echo str_replace('WALLPAPER_ID', bin2hex(random_bytes(8)), file_get_contents(__DIR__.'/index.html'));
+        require_once __DIR__.'/skeleton.php';
+        echo str_replace(['WALLPAPER_ID', 'PAGE_SKELETON'], [bin2hex(random_bytes(8)), feedbackSkeleton($path)],
+            file_get_contents(__DIR__.'/index.html'));
         exit;
     }
 }
@@ -89,13 +92,15 @@ try {
         $enabled = $db->table('settings')->where('key','allow_sign_up')->value('value');
         respond(['ok' => $enabled === '0'], $enabled === '0' ? 200 : 503);
     }
+    $forum->authenticate($method === 'GET' && $path === '/feedback/session');
     if ($method === 'GET' && preg_match('~^/feedback/images/([0-9a-f]{32})$~D', $path, $parts)) {
         $forum->serveImage($parts[1]);
     }
-    $forum->authenticate($method === 'GET' && $path === '/feedback/session');
     if ($upload) respond($forum->uploadImage($_SERVER['HTTP_X_CSRF_TOKEN'] ?? ''));
     if ($method === 'GET') {
         if ($path === '/feedback/session') respond($forum->sessionInfo());
+        if ($path === '/feedback/moderation') respond($forum->suspensions($_GET));
+        if ($path === '/feedback/mentions') respond($forum->mentionInbox($_GET));
         if ($view && !$cache) {
             $cache = new FeedbackCache($forum->viewScope(), $path, $_GET);
             if (($cached = $cache->read()) !== null) sendJson($cached);
@@ -124,7 +129,7 @@ try {
     }
     $result = $forum->write($path, $payload);
     if (in_array($path, ['/feedback/create', '/feedback/reply', '/feedback/delete-topic', '/feedback/delete-reply',
-        '/feedback/progress', '/feedback/follow'], true)) FeedbackCache::invalidate();
+        '/feedback/progress', '/feedback/follow', '/feedback/feature', '/feedback/suspend'], true)) FeedbackCache::invalidate();
     respond($result);
 } catch (FeedbackError $error) {
     respond(['error' => $error->getMessage()], $error->status);

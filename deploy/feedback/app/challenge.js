@@ -2,8 +2,12 @@
 const parentOrigin = 'https://feedback.osmium.org.cn';
 const note = document.getElementById('note');
 const captchaId = location.hash.slice(1);
+function ready() {
+    window.parent.postMessage({ type: 'feedback-captcha-ready' }, parentOrigin);
+}
 function failed() {
     note.textContent = '安全验证暂时无法加载，请关闭后重试。';
+    ready();
 }
 if (window.parent !== window && /^[a-zA-Z0-9_-]{16,80}$/.test(captchaId)) {
     const loader = document.createElement('script');
@@ -16,6 +20,7 @@ if (window.parent !== window && /^[a-zA-Z0-9_-]{16,80}$/.test(captchaId)) {
             captcha.onReady(() => {
                 clearTimeout(timer);
                 note.textContent = '';
+                ready();
             });
             captcha.onError(failed);
             captcha.onSuccess(() => {

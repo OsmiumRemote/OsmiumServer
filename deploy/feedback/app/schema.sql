@@ -23,6 +23,36 @@ CREATE TABLE IF NOT EXISTS feedback_topics (
     purge_at INTEGER
 );
 CREATE INDEX IF NOT EXISTS feedback_topics_order ON feedback_topics(updated DESC,topic DESC);
+CREATE TABLE IF NOT EXISTS feedback_featured (
+    topic INTEGER PRIMARY KEY REFERENCES feedback_topics(topic) ON DELETE CASCADE,
+    actor INTEGER NOT NULL REFERENCES users(id),
+    created INTEGER NOT NULL,
+    archived INTEGER
+);
+CREATE INDEX IF NOT EXISTS feedback_featured_order ON feedback_featured(created DESC,topic DESC);
+CREATE TABLE IF NOT EXISTS feedback_suspensions (
+    user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+    actor INTEGER NOT NULL REFERENCES users(id),
+    created INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS feedback_mentions (
+    post INTEGER NOT NULL REFERENCES posts(id) ON DELETE CASCADE,
+    topic INTEGER NOT NULL REFERENCES feedback_topics(topic) ON DELETE CASCADE,
+    recipient INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    created INTEGER NOT NULL,
+    due INTEGER,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    day INTEGER,
+    notified INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY(post,recipient)
+);
+CREATE INDEX IF NOT EXISTS feedback_mentions_recipient ON feedback_mentions(recipient,post DESC);
+CREATE INDEX IF NOT EXISTS feedback_mentions_due ON feedback_mentions(due) WHERE due IS NOT NULL;
+CREATE VIRTUAL TABLE IF NOT EXISTS feedback_search USING fts5(title,body,tokenize='trigram');
+CREATE TRIGGER IF NOT EXISTS feedback_search_removed AFTER DELETE ON feedback_topics
+BEGIN
+    DELETE FROM feedback_search WHERE rowid=OLD.topic;
+END;
 CREATE TABLE IF NOT EXISTS feedback_changes (
     id INTEGER PRIMARY KEY,
     topic INTEGER NOT NULL REFERENCES feedback_topics(topic) ON DELETE CASCADE,
@@ -51,6 +81,15 @@ CREATE TABLE IF NOT EXISTS feedback_github (
     title TEXT NOT NULL,
     description TEXT NOT NULL,
     thumbnail TEXT
+);
+CREATE TABLE IF NOT EXISTS feedback_github_links (
+    post INTEGER NOT NULL REFERENCES feedback_github(post) ON DELETE CASCADE,
+    position INTEGER NOT NULL CHECK(position BETWEEN 1 AND 4),
+    url TEXT NOT NULL,
+    title TEXT NOT NULL,
+    description TEXT NOT NULL,
+    thumbnail TEXT,
+    PRIMARY KEY(post,position)
 );
 CREATE TABLE IF NOT EXISTS feedback_images (
     id TEXT PRIMARY KEY,

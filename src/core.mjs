@@ -2691,7 +2691,8 @@ var OsmiumSignalingHub = class extends DurableObject {
     }
     const language = url.searchParams.get("loginAlerts");
     if (language !== null && language !== "zh" && language !== "en") return errJson(400, ERR.INVALID_INPUT);
-    const options = { language, securityOnly: url.searchParams.get("notices") === "security" };
+    const options = { language, securityOnly: url.searchParams.get("notices") === "security",
+      feedbackMentions: url.searchParams.get("feedbackMentions") === "1" };
     if (pathname === accountMessagePath) {
       const cursor = url.searchParams.get("cursor");
       if (cursor !== null && cursor.length > 33) return errJson(400, ERR.INVALID_INPUT);
@@ -2701,7 +2702,7 @@ var OsmiumSignalingHub = class extends DurableObject {
     const seq = parseMessageId(pathname.slice(accountMessagePath.length + 1));
     const share = seq && exchange.notification(auth.userId, seq, now, options);
     if (!share) return errJson(404, ERR.NOT_FOUND);
-    if (share.kind === "login_ip") return okJson(ERR.OK, share, 200, headers);
+    if (share.kind === "login_ip" || share.kind === "feedback_mention") return okJson(ERR.OK, share, 200, headers);
     if (share.kind === "avatar_rejected" || share.kind === "layout_icon_rejected") {
       return okJson(ERR.OK, { id: -seq, publishedAt: share.publishedAt, kind: share.kind, blocks: [] }, 200, headers);
     }
@@ -3089,6 +3090,7 @@ var OsmiumSignalingHub = class extends DurableObject {
               return errJson(503, ERR.SERVICE_QUOTA_EXCEEDED);
             }
             if (usernameChanged) {
+              this._indexFeedbackName(auth.userId, nextUsername);
               this._setDoActionCooldownAt(`username:${auth.userId}`, now);
             }
             if (avatarChanged) {

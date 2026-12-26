@@ -1,9 +1,14 @@
-import { el, link, loadedImage } from './elements.js';
+import { el, link, loadedImage, imageLoading } from './elements.js';
 
 const picture = document.getElementById('picture');
 const fullImage = picture.querySelector('img');
 document.getElementById('close-picture').onclick = () => picture.close();
-picture.onclose = () => fullImage.removeAttribute('src');
+picture.onclose = () => {
+    fullImage.onload = fullImage.onerror = null;
+    fullImage.removeAttribute('src');
+    picture.removeAttribute('aria-busy');
+    picture.querySelector('.picture-error')?.remove();
+};
 picture.onclick = event => { if (event.target === picture) picture.close(); };
 const maxImages = 4;
 const maxBytes = 5000000;
@@ -16,9 +21,26 @@ export function githubURL(raw) {
     return new URL(match[0]);
 }
 
-export function githubCard(item, text = '') {
-    const pasted = text.match(/https:\/\/github\.com\/[a-z0-9._+%/@~#-]+/i)?.[0].replace(/\.+$/, '');
-    const url = githubURL(item?.url || pasted);
+export function githubLines(value) {
+    return [...new Set(value.split(/\r?\n/).map(url => url.trim()).filter(Boolean))];
+}
+
+export function githubCards(links, text = '') {
+    const previews = new Map();
+    for (const item of Array.isArray(links) ? links : links ? [links] : []) {
+        if (githubURL(item?.url) && previews.size < 5) previews.set(item.url, item);
+    }
+    for (const match of text.matchAll(/https:\/\/github\.com\/[a-z0-9._+%/@~#:-]+/gi)) {
+        if (previews.size >= 5) break;
+        const url = match[0].replace(/\.+$/, '');
+        if (githubURL(url) && !previews.has(url)) previews.set(url, { url });
+    }
+    if (!previews.size) return null;
+    return el('div', 'github-cards', ...[...previews.values()].map(githubCard));
+}
+
+function githubCard(item) {
+    const url = githubURL(item.url);
     if (!url) return null;
     const [, owner, repo, kind, number] = url.pathname.split('/');
     const project = owner + '/' + repo;
@@ -29,7 +51,10 @@ export function githubCard(item, text = '') {
     const copy = el('span', 'github-copy', el('small', '', caption), el('strong', '', title),
         el('span', 'github-summary', item?.description || url.pathname.slice(1) + url.hash));
     const art = el('span', 'github-art');
-    loadedImage(item?.thumbnail, image => art.replaceChildren(image));
+    if (loadedImage(item?.thumbnail, image => {
+        art.replaceChildren(image);
+        art.classList.remove('skeleton');
+    }, () => art.classList.remove('skeleton'))) art.classList.add('skeleton');
     const card = link(url.href, copy, 'github-card');
     card.append(art);
     card.target = '_blank';
@@ -79,14 +104,19 @@ function pictureButton(src, label) {
     const open = el('button', 'photo', image);
     open.type = 'button';
     open.onclick = () => {
-        fullImage.src = src;
+        fullImage.hidden = false;
         fullImage.alt = label;
+        imageLoading(fullImage, picture, () => {
+            fullImage.hidden = true;
+            picture.append(el('p', 'picture-error', '图片加载失败，请关闭后重试。'));
+        });
+        fullImage.src = src;
         picture.showModal();
     };
-    image.onerror = () => {
+    imageLoading(image, open, () => {
         open.textContent = '重新加载';
         open.onclick = () => open.replaceWith(pictureButton(src, label));
-    };
+    });
     image.src = src;
     return open;
 }
@@ -123,13 +153,17 @@ export function imageEditor(form, notice) {
                     notice('每次最多添加4张图片。');
                     break;
                 }
+                const placeholder = el('div', 'skeleton sk-compress');
+                placeholder.setAttribute('aria-hidden', 'true');
+                list.append(placeholder);
                 try {
                     const blob = await compressImage(file);
-                    const entry = { blob, url: URL.createObjectURL(blob) };
+                    const entry = { blob, url: URL.createObjectURL(blob), tile: null };
                     const remove = el('button', 'remove-image', '×');
                     remove.type = 'button';
                     remove.setAttribute('aria-label', '移除这张图片');
                     const tile = el('div', 'preview-photo', pictureButton(entry.url, '待上传图片'), remove);
+                    entry.tile = tile;
                     remove.onclick = () => {
                         if (processing || sending) return;
                         URL.revokeObjectURL(entry.url);
@@ -138,9 +172,10 @@ export function imageEditor(form, notice) {
                         render();
                     };
                     files.push(entry);
-                    list.append(tile);
+                    placeholder.replaceWith(tile);
                     render();
                 } catch {
+                    placeholder.remove();
                     notice('图片压缩失败，请选择不超过48MB的PNG、JPEG或WebP图片。');
                 }
             }
@@ -172,7 +207,13 @@ export function imageEditor(form, notice) {
             for (const file of files) {
                 if (!file.id || Date.now() >= file.expires) {
                     send.textContent = '正在上传图片' + (ids.length + 1) + '/' + files.length + '…';
-                    const result = await request('images', file.blob);
+                    file.tile.setAttribute('aria-busy', 'true');
+                    let result;
+                    try {
+                        result = await request('images', file.blob);
+                    } finally {
+                        file.tile.removeAttribute('aria-busy');
+                    }
                     if (!/^[a-f0-9]{32}$/.test(result.id)) throw new Error('image');
                     file.id = result.id;
                     file.expires = Date.now() + 540000;

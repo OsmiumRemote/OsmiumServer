@@ -5,8 +5,10 @@ use Flarum\Api\Client;
 use Flarum\Post\CommentPost;
 
 require __DIR__.'/bootstrap.php';
+require __DIR__.'/MentionDelivery.php';
 $bridge = new Bridge();
 $forum = new Forum($db, $container->make(Client::class), $bridge);
+$mentions = new MentionDelivery($db, $bridge);
 
 function markState(string $key, int $value): void
 {
@@ -87,6 +89,7 @@ do {
         }
         $more = accountBatch();
         deliver();
+        $mentions->deliver();
         touch('/tmp/pulse');
         $failures = 0;
     } catch (Throwable $e) {

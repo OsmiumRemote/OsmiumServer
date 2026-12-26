@@ -76,7 +76,7 @@ final class Bridge
             CURLOPT_PROXY => '',
             CURLOPT_CONNECTTIMEOUT => 2,
             CURLOPT_TIMEOUT => match ($action) {
-                'notify' => 32,
+                'notify', 'mention' => 32,
                 'avatars' => 2,
                 'github' => 4,
                 'image-review' => 160,
@@ -104,7 +104,7 @@ final class Bridge
             'avatars' => 26 * 92160,
             'github' => 98304,
             'image-read' => 6668000,
-            'account' => ($params['includeAvatar'] ?? false) === true ? 98304 : 65536,
+            'account', 'redeem' => 2097152,
             default => 65536
         };
         if ($status !== 200 || !is_string($response) || strlen($response) > $limit) {

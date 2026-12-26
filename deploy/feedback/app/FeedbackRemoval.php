@@ -11,7 +11,7 @@ trait FeedbackRemoval
 {
     private function visibleReplies(int $topic, int $first)
     {
-        return CommentPost::where('posts.discussion_id', $topic)->whereNull('posts.hidden_at')
+        return $this->visibleAuthors(CommentPost::where('posts.discussion_id', $topic), 'posts.user_id')->whereNull('posts.hidden_at')
             ->where('posts.id', '<>', $first)->where('posts.number', '>', 1)
             ->where('posts.type', 'comment')->where('posts.is_private', 0)
             ->join('feedback_people as p', 'p.user_id', '=', 'posts.user_id')

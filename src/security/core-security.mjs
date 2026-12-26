@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { createConnection } from "node:net";
-import { createHash, createPrivateKey, createPublicKey, sign as signData, verify as verifySignature } from "node:crypto";
+import { createHash, createHmac, createPrivateKey, createPublicKey, randomBytes as secureRandom, sign as signData, verify as verifySignature } from "node:crypto";
 import { parseEnv } from "node:util";
 import { readServiceText, verificationState } from "../hot/shared.mjs";
 import { acceptedAgreements, consentActions, consentPaths, legalManifest, legalRevision } from "../legal.mjs";
@@ -2378,6 +2378,7 @@ ${isAndroidHint ? `<script nonce="${nonce}">
     await env.DB.prepare(`INSERT INTO users
     (id,email_hmac,email_enc,username_enc,password_enc,last_accessed_at,created_at,updated_at)
     VALUES(?,?,?,?,?,?,?,?)`).bind(id, emailHmac, emailEnc, usernameEnc, passwordEnc, now, now, now).run();
+    indexFeedbackName(id, feedbackName(username));
     return id;
   }
 
@@ -2461,6 +2462,9 @@ ${isAndroidHint ? `<script nonce="${nonce}">
   const feedbackNonces = new Map();
   const feedbackMail = new Map();
   const feedbackPreviews = new Map();
+  const contributorCache = { ids: new Set(), refreshAt: 0, validUntil: 0, pending: null };
+  const directory = { secret: secureRandom(32), byName: new Map(), byId: new Map(), after: 0, loading: null };
+  const feedbackUid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
   const feedbackImages = new Map();
   const feedbackReads = new Map();
   let feedbackImageBytes = 0, feedbackReviewer = 0, reviewingFeedback = false;
@@ -2644,17 +2648,147 @@ ${isAndroidHint ? `<script nonce="${nonce}">
     return validateAndCheckAvatarDataUri(avatar).value ?? null;
   }
 
+  function feedbackAdmin(row, settings) {
+    return Boolean(row && row.id === settings.admin && !row.locked && row.has_email &&
+      timingSafeEqualStr(settings.adminEmail, row.email_hmac));
+  }
+
+  function feedbackName(raw) {
+    if (typeof raw !== "string" || /[@\p{Cc}\p{Bidi_Control}]|(?:\d{1,3}\.){3}\d{1,3}/u.test(raw)) return "";
+    return raw.trim().slice(0, 60).toWellFormed();
+  }
+
+  function directoryKey(name) {
+    return createHmac("sha256", directory.secret).update(name.normalize("NFC")).digest("hex");
+  }
+
+  function indexFeedbackName(uid, name) {
+    const old = directory.byId.get(uid);
+    const key = name ? directoryKey(name) : null;
+    if (key === old) return;
+    if (old) {
+      const names = directory.byName.get(old);
+      names.delete(uid);
+      if (!names.size) directory.byName.delete(old);
+      directory.byId.delete(uid);
+    }
+    if (!key) return;
+    const users = directory.byName.get(key) ?? new Set();
+    users.add(uid);
+    directory.byName.set(key, users);
+    directory.byId.set(uid, key);
+  }
+
+  async function loadFeedbackNames(env, keys) {
+    for (;;) {
+      const { results } = await env.DB.prepare("SELECT rowid AS n,id,username_enc FROM users WHERE rowid>? ORDER BY rowid LIMIT 100")
+        .bind(directory.after).all();
+      await Promise.all(results.map(async row => {
+        if (directory.byId.has(row.id)) return;
+        const name = await decryptField(keys.dataAesKey, row.username_enc, row.id).catch(() => "");
+        if (!directory.byId.has(row.id)) indexFeedbackName(row.id, feedbackName(name));
+      }));
+      if (results.length) directory.after = results.at(-1).n;
+      if (results.length < 100) break;
+      await new Promise(resolve => setImmediate(resolve));
+    }
+  }
+
+  async function feedbackPeople(env, keys, settings, actor, ids, query = "") {
+    if (typeof query !== "string" || query.length > 60 || !Array.isArray(ids) || ids.length > 40 ||
+        ids.some(id => typeof id !== "string" || !feedbackUid.test(id))) return null;
+    const name = feedbackName(query);
+    const candidates = new Set(ids);
+    if (name) {
+      directory.loading ??= loadFeedbackNames(env, keys).finally(() => { directory.loading = null; });
+      await directory.loading;
+      for (const uid of directory.byName.get(directoryKey(name)) ?? []) {
+        if (candidates.size >= 80) break;
+        candidates.add(uid);
+      }
+    }
+    candidates.delete(actor);
+    if (!candidates.size) return [];
+    const slots = [...candidates].map(() => "?").join(",");
+    const { results } = await env.DB.prepare(`SELECT u.id,u.username_enc,u.email_hmac,u.has_email FROM users u
+      WHERE u.locked=0 AND u.id IN (${slots}) AND NOT EXISTS (
+        SELECT 1 FROM user_blacklist b WHERE (b.user_id=? AND b.blocked_user_id=u.id)
+          OR (b.user_id=u.id AND b.blocked_user_id=?))`).bind(...candidates, actor, actor).all();
+    const found = new Map(results.map(row => [row.id, row]));
+    const people = [];
+    for (const uid of candidates) {
+      const user = found.get(uid);
+      if (!user) continue;
+      const display = feedbackName(await decryptField(keys.dataAesKey, user.username_enc, uid).catch(() => ""));
+      if (!ids.includes(uid) && (!display || display.normalize("NFC") !== name.normalize("NFC"))) continue;
+      people.push({ uid, name: display, admin: feedbackAdmin(user, settings) });
+    }
+    return people;
+  }
+
+  async function blockFeedbackUser(env, keys, settings, actor, target, now) {
+    if (typeof target !== "string" || !feedbackUid.test(target) || target === actor || target === settings.admin) {
+      return okJson(ERR.OK, { blocked: false });
+    }
+    const user = await env.DB.prepare("SELECT username_enc FROM users WHERE id=?").bind(target).first();
+    if (!user) return okJson(ERR.OK, { blocked: false });
+    const name = feedbackName(await decryptField(keys.dataAesKey, user.username_enc, target)) || "Osmium User";
+    const encrypted = await encryptField(keys.dataAesKey, name, actor);
+    await env.DB.prepare(`INSERT INTO user_blacklist(user_id,blocked_user_id,blocked_username_enc,created_at)
+      VALUES(?,?,?,?) ON CONFLICT(user_id,blocked_user_id) DO NOTHING`).bind(actor, target, encrypted, now).run();
+    return okJson(ERR.OK, { blocked: true });
+  }
+
+  async function repositoryContributors() {
+    const ids = new Set();
+    const signal = AbortSignal.timeout(8000);
+    for (let page = 1; page <= 20; page++) {
+      const response = await fetch("https://api.github.com/repos/OsmiumRemote/Osmium/contributors?per_page=100&page=" + page, {
+        headers: { Accept: "application/vnd.github+json", "User-Agent": "OsmiumFeedback" },
+        redirect: "error", signal
+      });
+      const rows = JSON.parse(await readServiceText(response, 262144));
+      if (!Array.isArray(rows) || rows.length > 100) throw new Error("Invalid contributor list");
+      for (const user of rows) {
+        if (user?.type === "User" && Number.isSafeInteger(user.id) && user.id > 0 &&
+            Number.isSafeInteger(user.contributions) && user.contributions > 0) ids.add(String(user.id));
+      }
+      if (rows.length < 100) return ids;
+    }
+    throw new Error("Incomplete contributor list");
+  }
+
+  function refreshFeedbackContributors() {
+    if (contributorCache.pending || contributorCache.refreshAt > Date.now()) return contributorCache.pending;
+    contributorCache.pending = repositoryContributors().then(ids => {
+      contributorCache.ids = ids;
+      contributorCache.refreshAt = Date.now() + 30 * 60_000;
+      contributorCache.validUntil = Date.now() + 24 * 3600_000;
+    }).catch(() => {
+      contributorCache.refreshAt = Date.now() + 5 * 60_000;
+      console.warn("[Feedback] GitHub contributor refresh delayed");
+    }).finally(() => { contributorCache.pending = null; });
+    return contributorCache.pending;
+  }
+
   async function feedbackAvatars(env, keys, ids) {
     if (!Array.isArray(ids) || !ids.length || ids.length > 26 || new Set(ids).size !== ids.length ||
-        ids.some(id => typeof id !== "string" || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(id))) {
+        ids.some(id => typeof id !== "string" || !feedbackUid.test(id))) {
       return errJson(400, ERR.INVALID_INPUT);
     }
     const slots = ids.map(() => "?").join(",");
-    const rows = await env.DB.prepare("SELECT id,avatar_enc FROM users WHERE locked=0 AND avatar_enc IS NOT NULL AND id IN (" + slots + ")")
+    const rows = await env.DB.prepare("SELECT u.id,u.avatar_enc,g.provider_uid AS github_id FROM users u " +
+      "LEFT JOIN user_oauth_identities g ON g.user_id=u.id AND g.provider='github' WHERE u.locked=0 AND u.id IN (" + slots + ")")
       .bind(...ids).all();
     const byId = new Map(rows.results.map(row => [row.id, row]));
+    const pending = rows.results.some(row => row.github_id) && refreshFeedbackContributors();
     const avatars = await Promise.all(ids.map(id => publishedAvatar(byId.get(id), keys)));
-    return okJson(ERR.OK, { avatars }, 200, { "Cache-Control": "private, no-store" });
+    if (pending && contributorCache.validUntil <= Date.now()) {
+      await Promise.race([pending, new Promise(resolve => setTimeout(resolve, 800))]);
+    }
+    const active = contributorCache.validUntil > Date.now();
+    const contributors = ids.map(id => active && contributorCache.ids.has(String(byId.get(id)?.github_id)));
+    return okJson(ERR.OK, { avatars, contributors }, 200, { "Cache-Control": "private, no-store" });
   }
 
   async function githubThumbnail(id, signal) {
@@ -2777,6 +2911,47 @@ ${isAndroidHint ? `<script nonce="${nonce}">
     }
   }
 
+  async function feedbackMention(hub, cfg, keys, data, now) {
+    const { author, recipient, owner, topic, post, channel } = data;
+    if (![author, recipient, owner].every(uid => typeof uid === "string" && feedbackUid.test(uid)) ||
+        author === recipient || !Number.isSafeInteger(topic) || topic < 1 || !Number.isSafeInteger(post) || post < 1 ||
+        !["center", "mail"].includes(channel)) return errJson(400, ERR.INVALID_INPUT);
+    const day = Math.floor((now + 28800000) / 86400000);
+    if (data.day !== day) return errJson(409, ERR.INVALID_INPUT);
+    const { env } = hub;
+    const user = await env.DB.prepare(`SELECT u.email_enc,u.has_email FROM users u
+      JOIN users a ON a.id=? AND a.locked=0 JOIN users o ON o.id=? AND o.locked=0
+      WHERE u.id=? AND u.locked=0 AND NOT EXISTS (SELECT 1 FROM user_blacklist b WHERE
+        (b.user_id=u.id AND b.blocked_user_id IN (a.id,o.id)) OR (b.user_id=a.id AND b.blocked_user_id=u.id))`)
+      .bind(author, owner, recipient).first();
+    if (!user) return okJson(ERR.OK, { skipped: true });
+    if (channel === "center") {
+      if (!env.LAYOUT_EXCHANGE) return errJson(503, ERR.INTERNAL_ERROR);
+      if (env.LAYOUT_EXCHANGE.recordMention(recipient, topic, post, now)) hub.broadcastMessageCenterChanged(recipient);
+      return okJson(ERR.OK, { delivered: true, mail: Boolean(user.has_email && user.email_enc) });
+    }
+    if (!user.has_email || !user.email_enc) return okJson(ERR.OK, { skipped: true });
+    const id = "mention:" + recipient + ":" + day;
+    pruneFeedback(feedbackMail, now);
+    if (feedbackMail.has(id)) return okJson(ERR.OK, { skipped: true });
+    if (feedbackMail.size >= 10000) return errJson(429, ERR.RATE_LIMITED);
+    feedbackMail.set(id, { sending: true, expires: now + 86400000 });
+    try {
+      const to = validateEmail(await decryptField(keys.dataAesKey, user.email_enc, recipient));
+      const actionUrl = feedbackOrigin + "/d/" + topic + "?post=" + post;
+      const description = "有人在反馈#" + topic + "的回复中提到了你。打开反馈社区即可查看这条回复。";
+      const message = renderAccountEmail({ appName: "Osmium", email: to, headline: "有人在反馈社区提到了你",
+        subject: "Osmium反馈社区提及提醒", description, body: description + "\n\n" + actionUrl,
+        actionUrl, actionLabel: "查看回复", footer: "每天最多发送一封提及提醒，其他提及可在消息中心查看。" });
+      await sendViaConfiguredSmtp(env, cfg.smtp, { to, ...message });
+      feedbackMail.get(id).sending = false;
+      return okJson(ERR.OK, { delivered: true });
+    } catch {
+      feedbackMail.delete(id);
+      return errJson(503, ERR.SMTP_SEND_FAILED);
+    }
+  }
+
   async function feedbackBridge(hub, request) {
     const env = hub.env;
     const now = Date.now();
@@ -2800,11 +2975,11 @@ ${isAndroidHint ? `<script nonce="${nonce}">
     feedbackNonces.set(nonce, { expires: now + 65000 });
     if (data.action === "sync") {
       if (!Number.isSafeInteger(data.after) || data.after < 0) return denied();
+      refreshFeedbackContributors();
       const result = await env.DB.prepare("SELECT rowid AS n,id,email_hmac,locked,has_email FROM users WHERE rowid>? ORDER BY rowid LIMIT 100")
         .bind(data.after).all();
       return okJson(ERR.OK, { accounts: result.results.map(row => ({
-        n: row.n, id: row.id, admin: Boolean(row.id === settings.admin && !row.locked && row.has_email &&
-          timingSafeEqualStr(settings.adminEmail, row.email_hmac))
+        n: row.n, id: row.id, admin: feedbackAdmin(row, settings)
       })) });
     }
     const cfg = getConfig(env);
@@ -2812,6 +2987,7 @@ ${isAndroidHint ? `<script nonce="${nonce}">
     if (data.action === "avatars") return feedbackAvatars(env, keys, data.ids);
     if (["image-review", "image-read", "image-remove"].includes(data.action)) return feedbackImage(env, keys, data);
     if (data.action === "notify") return feedbackNotification(env, cfg, keys, settings, data, now);
+    if (data.action === "mention") return feedbackMention(hub, cfg, keys, data, now);
     let draft;
     if (data.action === "redeem") {
       if (typeof data.ticket !== "string" || !/^fb_[A-Za-z0-9_-]{43}$/.test(data.ticket)) return denied();
@@ -2824,13 +3000,26 @@ ${isAndroidHint ? `<script nonce="${nonce}">
     const row = await authorizeFeedback(env, keys, draft?.grant || data.grant, now, includeAvatar);
     if (!row) return denied();
     if (data.action === "account" || data.action === "redeem") {
-      let name = await decryptField(keys.dataAesKey, row.username_enc, row.id);
-      if (/[@\r\n]|(?:\d{1,3}\.){3}\d{1,3}/.test(name)) name = "";
-      return okJson(ERR.OK, { uid: row.id, name: name.slice(0, 60),
+      const name = feedbackName(await decryptField(keys.dataAesKey, row.username_enc, row.id));
+      const blocked = await env.DB.prepare("SELECT blocked_user_id AS uid FROM user_blacklist WHERE user_id=? AND blocked_user_id<>? ORDER BY blocked_user_id")
+        .bind(row.id, settings.admin || "").all();
+      return okJson(ERR.OK, { uid: row.id, name, blocked: blocked.results.map(item => item.uid),
         ...(includeAvatar && { avatar: await publishedAvatar(row, keys) }),
-        admin: Boolean(settings.admin && row.id === settings.admin &&
-          row.has_email && timingSafeEqualStr(settings.adminEmail, row.email_hmac)),
+        admin: feedbackAdmin(row, settings),
         captcha: cfg.geetestId, ...(draft && { draft }) });
+    }
+    if (data.action === "block") {
+      if (!hub._checkIpRate("forum-block:" + row.id, 30, 60000, now).ok) return errJson(429, ERR.RATE_LIMITED);
+      return blockFeedbackUser(env, keys, settings, row.id, data.target, now);
+    }
+    if (data.action === "people") {
+      if (!hub._checkIpRate("forum-people:" + row.id, 120, 60000, now).ok) return errJson(429, ERR.RATE_LIMITED);
+      const people = await feedbackPeople(env, keys, settings, row.id, data.ids, data.name);
+      return people ? okJson(ERR.OK, { people }) : errJson(400, ERR.INVALID_INPUT);
+    }
+    if (data.action === "suspend") {
+      return okJson(ERR.OK, { permitted: feedbackAdmin(row, settings) && typeof data.target === "string" &&
+        feedbackUid.test(data.target) && data.target !== settings.admin });
     }
     if (data.action === "captcha") {
       if (!hub._checkIpRate("forum-captcha:" + row.id, 30, 60000, now).ok) return errJson(429, ERR.RATE_LIMITED);
@@ -4410,6 +4599,7 @@ ${isAndroidHint ? `<script nonce="${nonce}">
               throw e;
             }
           });
+          indexFeedbackName(userId, feedbackName(username));
           const userRow = {
             id: userId,
             email_hmac: emailHmac,
@@ -5657,6 +5847,10 @@ ${isAndroidHint ? `<script nonce="${nonce}">
       return feedbackBridge(this, request);
     },
 
+    _indexFeedbackName(uid, name) {
+      indexFeedbackName(uid, feedbackName(name));
+    },
+
     async _prepareHttpApi(request, url) {
       const pathname = url.pathname;
       const method = request.method.toUpperCase();
@@ -6798,6 +6992,7 @@ ${isAndroidHint ? `<script nonce="${nonce}">
                 ])
               );
               registration = true;
+              indexFeedbackName(newUserId, feedbackName(cleanUsername));
               if (fetchedAvatar) this.env.IMAGE_REVIEWS?.enqueue(newUserId, "avatar", fetchedAvatar, now);
               userRow = {
                 id: newUserId,
@@ -9047,6 +9242,7 @@ ${isAndroidHint ? `<script nonce="${nonce}">
                   ], { durable: Boolean(this.env.ACCOUNT_STORAGE?.pool) })
                 )
               );
+              indexFeedbackName(user.id, "");
               await this._clearDeviceClaimOwner(tracker, user.id, null, now);
               this._detachAllUserSockets(user.id);
               await this._terminateSessionsForUser(user.id, { includeHost: true, now });

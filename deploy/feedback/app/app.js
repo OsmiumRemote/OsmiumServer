@@ -1,8 +1,10 @@
-import { el, link, authorAvatar } from './elements.js';
-import { githubURL, githubCard, imageEditor, imageGallery } from './media.js';
+import { el, link, authorAvatar, imageLoading } from './elements.js';
+import { githubURL, githubCards, githubLines, imageEditor, imageGallery } from './media.js';
+import { contributor, featuredTag, profileMenu, mentionEditor } from './community.js';
 
 const $ = id => document.getElementById(id);
 const header = document.querySelector('header');
+imageLoading(header.querySelector('.brand img'));
 function syncHeaderHeight() {
     document.documentElement.style.setProperty('--header-height', header.offsetHeight + 'px');
 }
@@ -12,14 +14,19 @@ else window.addEventListener('resize', syncHeaderHeight);
 
 const wallpaper = document.querySelector('.wallpaper');
 if (wallpaper) {
+    const ready = () => document.querySelector('.sk-wallpaper')?.remove();
     const load = () => new Promise(resolve => {
         let retried = false;
         wallpaper.onload = () => {
+            ready();
             wallpaper.classList.add('loaded');
             resolve();
         };
         wallpaper.onerror = () => {
-            if (retried) return resolve();
+            if (retried) {
+                ready();
+                return resolve();
+            }
             retried = true;
             setTimeout(() => { wallpaper.src = wallpaper.dataset.src + '&retry=1'; }, 1200);
         };
@@ -28,16 +35,32 @@ if (wallpaper) {
     if (navigator.locks) navigator.locks.request('osmium-feedback-background', load).catch(load);
     else load();
 }
+function loadBanner() {
+    const banner = document.querySelector('main > .skyline');
+    if (!banner) return;
+    const source = document.documentElement.dataset.theme === 'dark' ? '/sky-dark.webp' : '/sky.webp';
+    const image = new Image();
+    banner.classList.add('sk-cover');
+    banner.dataset.art = source;
+    image.onload = image.onerror = () => {
+        if (banner.dataset.art === source) banner.classList.remove('sk-cover');
+    };
+    image.src = source;
+}
+new MutationObserver(loadBanner).observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
 const address = new URL(location.href);
 const ticket = new URLSearchParams(address.hash.slice(1)).get('ticket');
 if (address.hash) history.replaceState(null, '', address.pathname + address.search);
-const pages = { '/': '全部反馈', '/mine': '我的反馈', '/following': '我关注的' };
+const pages = { '/': '全部反馈', '/featured': '精选问题', '/mine': '我的反馈', '/following': '我关注的' };
 const platforms = { windows: 'Windows', macos: 'macOS', linux: 'Linux', android: 'Android', ios: 'iOS', harmony: '鸿蒙', web: 'Web' };
 const states = { submitted: '已提交', reviewing: '排查中', need_info: '待补充', in_progress: '处理中', fixed: '已解决', closed: '已关闭' };
 const roles = { controller: '主控端', host: '被控端', unknown: '远控记录' };
 const messages = {
     platform: '请选择出现问题的平台。',
     github: '请输入完整的GitHub仓库链接，不要附带查询参数。',
+    githubLimit: '最多附带5个GitHub链接，每行一个。',
+    mention: '无法提及所选用户，请重新选择。', mentionText: '提及用户时，请写下具体的回复内容。',
+    suspended: '该账户已被限制登录反馈社区。',
     image: '图片无效，请选择能压缩到5MB以下的图片。',
     imageExpired: '图片暂存已过期，请重新提交。', processing: '正在压缩图片，请稍候。',
     login: '登录已过期，请重新使用Osmium账户登录。', csrf: '登录状态已变化，请刷新页面。',
@@ -59,7 +82,11 @@ function button(label, cls, action) {
     node.type = 'button';
     node.onclick = async () => {
         node.disabled = true;
-        try { await action(); } catch (error) { failure(error); } finally { node.disabled = false; }
+        node.setAttribute('aria-busy', 'true');
+        try { await action(); } catch (error) { failure(error); } finally {
+            node.disabled = false;
+            node.removeAttribute('aria-busy');
+        }
     };
     return node;
 }
@@ -230,7 +257,11 @@ function fieldError(input) {
     if (input.name === 'platform') return input.value ? '' : messages.platform;
     const value = input.value;
     if (!value) return input.required ? '请填写此项。' : '';
-    if (input.name === 'github') return githubURL(value) ? '' : messages.github;
+    if (input.name === 'github') {
+        const urls = githubLines(value);
+        if (urls.length > 5) return messages.githubLimit;
+        return urls.every(githubURL) ? '' : messages.github;
+    }
     if (/[\u0000-\u0008\u000b-\u001f\u007f\u202a-\u202e\u2066-\u2069]/u.test(value)) {
         return '请移除文本中的特殊控制字符。';
     }
@@ -305,17 +336,16 @@ function loginPanel() {
     return el('section', 'panel empty', el('h2', '', '使用Osmium账户登录'), el('p', '', '在Osmium Web完成登录后，即可继续反馈。'), loginButton('使用Osmium登录'));
 }
 function navigation() {
+    $('account').removeAttribute('aria-busy');
     for (const a of document.querySelectorAll('nav a')) {
         if (a.pathname === location.pathname) a.setAttribute('aria-current', 'page');
     }
     const user = session.user;
     if (!user) return $('account').replaceChildren(loginButton('登录'));
-    const name = el('span', 'who', user.name);
-    $('account').replaceChildren(name, button('退出', 'ghost', async () => {
+    $('account').replaceChildren(profileMenu(user, button('退出登录', 'ghost', async () => {
         await request('logout', {});
         location.replace('/');
-    }));
-    authorAvatar(user.avatar, user.name, name, 'account-avatar');
+    })));
 }
 async function request(path, data = null) {
     const headers = { Accept: 'application/json' };
@@ -356,6 +386,7 @@ function pagination(current, more) {
 function guide() {
     const step = (title, info) => el('li', '', el('strong', '', title), el('p', '', info));
     const avatar = el('img', 'guide-icon');
+    imageLoading(avatar);
     Object.assign(avatar, { src: '/guide.webp', width: 46, height: 46, alt: '' });
     return el('aside', 'panel guide', el('div', 'line', avatar, el('h2', '', '如何提交有效反馈')),
         el('ol', '', step('写清使用环境', '注明主控端与被控端的系统、软件版本和连接方式。'),
@@ -364,12 +395,14 @@ function guide() {
 }
 async function list() {
     const path = location.pathname;
-    if (path !== '/' && !session.user) return main.replaceChildren(loginPanel());
+    if (['/mine', '/following'].includes(path) && !session.user) return main.replaceChildren(loginPanel());
     const params = address.searchParams;
+    const featured = path === '/featured';
+    const historyView = featured && params.get('history') === '1';
     const title = pages[path];
     document.title = title + ' - Osmium反馈社区';
     const search = el('input');
-    Object.assign(search, { type: 'search', name: 'q', placeholder: '搜索标题或反馈编号', maxLength: 64, value: (params.get('q') || '').slice(0,64) });
+    Object.assign(search, { type: 'search', name: 'q', placeholder: '搜索标题、正文或反馈编号', maxLength: 64, value: (params.get('q') || '').slice(0,64) });
     search.setAttribute('aria-label', search.placeholder);
     const platform = picker('platform', platforms, params.get('platform'), '全部平台', '筛选平台');
     const state = picker('state', states, params.get('state'), '全部进度', '筛选进度');
@@ -377,37 +410,91 @@ async function list() {
     controls.noValidate = true;
     controls.action = path;
     controls.method = 'get';
+    controls.onsubmit = () => controls.querySelector('[type="submit"]').setAttribute('aria-busy', 'true');
     controls.onchange = event => {
         if (event.target !== search) controls.requestSubmit();
     };
     const filter = path === '/' ? 'all' : path.slice(1);
     const qs = new URLSearchParams({ filter, page, q: search.value, state: state.field.value, platform: platform.field.value });
-    const { items, more, avatars } = await request('topics?' + qs);
-    const subtitle = path === '/mine' ? '查看处理进度，补充说明或本地日志。' :
+    if (historyView) {
+        const saved = el('input');
+        Object.assign(saved, { type: 'hidden', name: 'history', value: '1' });
+        controls.append(saved);
+        qs.set('history', '1');
+    }
+    const subtitle = featured ? '查看管理员精选的问题和解决进展。' :
+        path === '/mine' ? '查看处理进度，补充说明或本地日志。' :
         path === '/following' ? '查看你关注的问题和最新回复。' : '搜索已有问题，或向我们反馈使用中遇到的困难。';
     const heading = el('section', 'skyline', el('h1', '', title), el('p', '', subtitle),
         link('/new', '提交反馈', 'btn primary compose'));
+    const results = $('results-loading') ?? el('section', 'panel list');
+    const column = el('div', 'stack', controls, results);
+    if (featured) {
+        const tab = (label, history) => {
+            const url = new URL(location.href);
+            url.searchParams.delete('page');
+            if (history) url.searchParams.set('history', '1');
+            else url.searchParams.delete('history');
+            const item = link(url.pathname + url.search, label, 'btn');
+            if (history === historyView) item.setAttribute('aria-current', 'page');
+            return item;
+        };
+        column.prepend(el('div', 'line feature-tabs', tab('当前精选', false), tab('历史精选', true)));
+    }
+    main.replaceChildren(heading, el('div', 'layout', column, guide()));
+    loadBanner();
+    const { items, more, avatars, contributors } = await request('topics?' + qs);
     const rows = items.map(row => {
         const a = link('/d/' + row.topic, '', 'row');
         const tags = el('div', 'details', el('span', '', '#' + row.topic), el('span', '', platforms[row.platform]),
-            el('span', '', row.author), el('span', '', Math.max(0, row.count - 1) + '条回复'), time(row.updated));
-        const tile = el('div', 'tile', el('h3', '', row.title), tags);
+            el('span', 'author-name', row.author, contributor(contributors, row.owner)),
+            el('span', '', Math.max(0, row.count - 1) + '条回复'), time(featured ? row.featuredAt : row.updated));
+        const badge = row.featured || historyView ? featuredTag(row.featured) : null;
+        const tile = el('div', 'tile', el('h3', '', badge, row.title), tags);
         a.append(tile, stateTag(row.state));
         authorAvatar(avatars?.[row.owner], row.author, tile);
         return a;
     });
-    if (!rows.length) rows.push(el('div', 'empty', el('div', 'empty-icon'), el('h2', '', '暂时没有反馈'),
+    if (!rows.length) rows.push(el('div', 'empty', el('div', 'empty-icon'), el('h2', '', featured ? '暂无精选问题' : '暂时没有反馈'),
         el('p', '', search.value || state.field.value || platform.field.value ? '试试其他关键词或筛选条件。' :
+            featured ? '管理员精选的问题会展示在这里。' :
             path === '/following' ? '在反馈详情中选择关注，即可在这里追踪进度。' : '遇到了问题？可以在这里提交反馈。')));
-    main.replaceChildren(heading, el('div', 'layout', el('div', 'stack', controls, el('section', 'panel list', ...rows), pagination(page, more)), guide()));
+    results.replaceWith(el('section', 'panel list', ...rows));
+    const pager = pagination(page, more);
+    if (pager) column.append(pager);
 }
 function logLabel(log) {
     return el('div', '', el('div', '', roles[log.role], ' - ', time(log.at)),
         el('small', '', (log.duration ? Math.floor(log.duration / 60) + '分' + (log.duration % 60) + '秒' : '时长未知'),
             ' / ', log.events.length + '条事件'));
 }
-function showLogs(logs) {
+async function showLogs(source) {
     const root = $('log-body');
+    const dialog = $('private');
+    if (!dialog.open) dialog.showModal();
+    let logs = source;
+    if (typeof source === 'string') {
+        const placeholder = el('div', 'sk-log', el('span', 'skeleton sk-medium'));
+        placeholder.setAttribute('aria-hidden', 'true');
+        for (let row = 0; row < 5; row++) {
+            placeholder.append(el('div', 'line', ...Array.from({ length: 3 }, () => el('span', 'skeleton'))));
+        }
+        root.setAttribute('aria-busy', 'true');
+        root.replaceChildren(placeholder);
+        try {
+            logs = (await request(source)).logs;
+        } catch (error) {
+            if (dialog.open && placeholder.parentNode === root) {
+                root.replaceChildren(el('p', 'hint', messages[error.message] || messages.unavailable),
+                    button('重新加载', 'ghost', () => showLogs(source)));
+            }
+            return;
+        } finally {
+            const current = root.querySelector('.sk-log');
+            if (!current || current === placeholder) root.removeAttribute('aria-busy');
+        }
+        if (!dialog.open || placeholder.parentNode !== root) return;
+    }
     root.replaceChildren(el('p', 'hint', '仅发帖人和管理员可见。页面只显示已脱敏的诊断事件。'));
     for (const log of logs) {
         const table = el('table');
@@ -420,7 +507,6 @@ function showLogs(logs) {
         table.append(body);
         root.append(logLabel(log), table);
     }
-    $('private').showModal();
 }
 function challenge() {
     if (!session.captcha) throw new Error('unavailable');
@@ -430,10 +516,20 @@ function challenge() {
         frame.setAttribute('sandbox', 'allow-scripts allow-forms');
         frame.title = '安全验证';
         frame.src = '/challenge#' + encodeURIComponent(session.captcha);
+        const host = $('challenge');
+        const pending = el('div', 'sk-challenge', el('span', 'skeleton sk-short'), el('span', 'skeleton sk-input'));
+        pending.setAttribute('aria-hidden', 'true');
+        function ready() {
+            clearTimeout(timeout);
+            pending.remove();
+            host.removeAttribute('aria-busy');
+        }
+        const timeout = setTimeout(ready, 21000);
         let done = false;
         const finish = result => {
             if (done) return;
             done = true;
+            ready();
             window.removeEventListener('message', receive);
             frame.remove();
             dialog.onclose = null;
@@ -442,29 +538,34 @@ function challenge() {
             else reject(new Error('cancelled'));
         };
         function receive(event) {
-            if (event.source !== frame.contentWindow || event.origin !== 'null' || event.data?.type !== 'feedback-captcha') return;
+            if (event.source !== frame.contentWindow || event.origin !== 'null') return;
+            if (event.data?.type === 'feedback-captcha-ready') return ready();
+            if (event.data?.type !== 'feedback-captcha') return;
             finish(event.data.validation);
         }
         dialog.onclose = () => finish(null);
         $('cancel-check').onclick = () => finish(null);
         window.addEventListener('message', receive);
-        $('challenge').replaceChildren(frame);
+        host.setAttribute('aria-busy', 'true');
+        host.replaceChildren(frame, pending);
         dialog.showModal();
     });
 }
-function enablePublish(form, route, fields) {
-    const github = textField('github', 'GitHub链接（可选）', 'https://github.com/OsmiumRemote/Osmium/issues/123', 0, 512);
-    const url = github.querySelector('input');
-    Object.assign(url, { type: 'url', spellcheck: false, autocomplete: 'off' });
+function enablePublish(form, route, fields, topic) {
+    const github = textField('github', 'GitHub链接（可选，每行一个，最多5个）',
+        'https://github.com/OsmiumRemote/Osmium/issues/123', 0, 2564, 2);
+    const url = github.querySelector('textarea');
+    Object.assign(url, { spellcheck: false, autocomplete: 'off' });
     const preview = el('div', 'link-preview');
     url.oninput = () => {
-        const card = githubCard({ url: url.value });
+        const card = githubCards(githubLines(url.value).map(url => ({ url })));
         preview.replaceChildren(...(card ? [card] : []));
     };
     github.append(preview);
     const images = imageEditor(form, notice);
     form.querySelector('.rule, .actions').before(github, images.root);
     const validate = publishValidator(form);
+    const recipients = topic ? mentionEditor(form.elements.content, topic, request, notice) : null;
     let nonce = '', previous = '';
     form.onsubmit = async event => {
         event.preventDefault();
@@ -473,9 +574,14 @@ function enablePublish(form, route, fields) {
         if (send.disabled || !validate()) return;
         const label = send.textContent;
         send.disabled = true;
+        send.setAttribute('aria-busy', 'true');
         images.lock(true);
         try {
-            const body = { ...fields(), github: url.value.trim() };
+            const body = { ...fields(), github: githubLines(url.value) };
+            if (recipients) {
+                body.mentions = recipients();
+                if (body.mentions.length && !/[\p{L}\p{N}]/u.test(body.content)) throw new Error('mentionText');
+            }
             const validation = await challenge();
             body.images = await images.upload(request, send);
             const current = JSON.stringify(body);
@@ -492,6 +598,7 @@ function enablePublish(form, route, fields) {
         } finally {
             images.lock(false);
             send.disabled = false;
+            send.removeAttribute('aria-busy');
             send.textContent = label;
         }
     };
@@ -552,6 +659,7 @@ function editor() {
     enablePublish(form, 'create', () => ({ ...Object.fromEntries(new FormData(form)), ...log.fields() }));
     main.replaceChildren(link('/', '← 返回反馈列表', 'back'), el('div', 'heading skyline compact', el('h1', '', '提交反馈'), link('/mine', '补充已有反馈', 'btn')),
         el('div', 'layout', form, guide()));
+    loadBanner();
 }
 function formattedBody(value) {
     const parts = value.match(/^系统环境\n([^\n]*)\n\n复现步骤\n([\s\S]*)\n\n期望结果\n([\s\S]*)\n\n实际情况\n([\s\S]*?)(?:\n\n补充信息\n([\s\S]*))?$/);
@@ -561,18 +669,68 @@ function formattedBody(value) {
     return el('div', '', ...titles.map((title, i) => el('section', 'topic-section', el('h3', '', title), el('p', 'body', parts[i + 1]))));
 }
 function confirmRemoval(wholeTopic) {
+    return confirmAction(wholeTopic ? '删除这条反馈？' : '删除这条留言？', wholeTopic ?
+        '反馈和全部回复将从社区移除，随附的图片和诊断日志也会删除。此操作无法撤销。' :
+        '留言及随附的图片和诊断日志将被删除。此操作无法撤销。', '确认删除');
+}
+function confirmAction(title, description, accept) {
     return new Promise(resolve => {
         const dialog = $('remove');
-        $('remove-title').textContent = wholeTopic ? '删除这条反馈？' : '删除这条留言？';
-        $('remove-description').textContent = wholeTopic ?
-            '反馈和全部回复将从社区移除，随附的图片和诊断日志也会删除。此操作无法撤销。' :
-            '留言及随附的图片和诊断日志将被删除。此操作无法撤销。';
+        $('remove-title').textContent = title;
+        $('remove-description').textContent = description;
+        $('accept-remove').textContent = accept;
         dialog.returnValue = '';
         $('cancel-remove').onclick = () => dialog.close('cancel');
-        $('accept-remove').onclick = () => dialog.close('delete');
-        dialog.onclose = () => resolve(dialog.returnValue === 'delete');
+        $('accept-remove').onclick = () => dialog.close('accept');
+        dialog.onclose = () => resolve(dialog.returnValue === 'accept');
         dialog.showModal();
     });
+}
+function personActions(actions, id, name, admin, owner) {
+    if (!session.user || session.user.id === id || admin) return;
+    const leave = () => id === owner ? location.replace('/') : location.reload();
+    actions.append(button('拉黑', 'ghost person-action', async () => {
+        if (!await confirmAction('拉黑' + name + '？',
+            '该用户的内容会在社区中隐藏，双方不能互相提及。此操作同步至远控账户黑名单，可在客户端解除。', '确认拉黑')) return;
+        await request('block', { user: id });
+        leave();
+    }));
+    if (session.user.admin) actions.append(button('加入小黑屋', 'ghost person-action', async () => {
+        if (!await confirmAction('将' + name + '加入小黑屋？',
+            '该用户将退出反馈社区，无法再次登录，所有帖子和回复都会隐藏。解除限制后可恢复展示。', '加入小黑屋')) return;
+        await request('suspend', { user: id, suspended: true });
+        leave();
+    }));
+}
+async function communityList(moderation) {
+    if (!session.user) return main.replaceChildren(loginPanel());
+    if (moderation && !session.user.admin) throw new Error('denied');
+    const title = moderation ? '小黑屋' : '@我的';
+    document.title = title + ' - Osmium反馈社区';
+    const { items, more, avatars, contributors } = await request((moderation ? 'moderation' : 'mentions') + '?page=' + page);
+    const rows = items.map(item => {
+        if (moderation) {
+            const identity = el('div', 'tile', el('h3', '', item.name), el('div', 'details',
+                el('span', '', '#' + item.id), time(item.created)));
+            const release = button('解除限制', '', async () => {
+                if (!await confirmAction('解除对' + item.name + '的限制？', '该用户可重新登录，原有帖子和回复将重新显示。', '解除限制')) return;
+                await request('suspend', { user: item.id, suspended: false });
+                if (items.length === 1 && page > 1) location.replace('/moderation?page=' + (page - 1));
+                else location.reload();
+            });
+            return el('div', 'row', identity, release);
+        }
+        const by = el('span', 'author-name', item.author, contributor(contributors, item.owner));
+        const tile = el('div', 'tile', el('h3', '', item.title), el('div', 'details', by, '在回复中提到了你', time(item.created)));
+        const row = link('/d/' + item.topic + '?post=' + item.post, tile, 'row');
+        authorAvatar(avatars?.[item.owner], item.author, tile);
+        return row;
+    });
+    if (!rows.length) rows.push(el('section', 'empty', el('h2', '', moderation ? '暂无受限用户' : '暂时没有人提到你')));
+    main.replaceChildren(link('/', '← 返回反馈列表', 'back'),
+        el('section', 'skyline compact heading', el('h1', '', title)),
+        el('div', 'stack', el('section', 'panel list', ...rows), pagination(page, more)));
+    loadBanner();
 }
 function watchImages(topicId, currentPage) {
     const pending = () => main.querySelector('[data-review="pending"]');
@@ -608,21 +766,25 @@ async function thread(topicId) {
     const t = data.topic;
     document.title = t.title + ' - Osmium反馈社区';
     const author = el('strong', '', t.author);
-    const meta = el('div', 'avatarline', author, time(t.created));
+    const meta = el('div', 'avatarline', author, contributor(data.contributors, t.owner),
+        t.admin ? el('span', 'badge', '管理员') : null, time(t.created));
+    const featured = featuredTag();
+    featured.hidden = !t.featured;
     const details = el('section', 'panel stack',
-        el('div', 'tags', stateTag(t.state), el('span', 'platform', platforms[t.platform] + ' ' + t.version), el('small', '', '#' + t.topic)),
+        el('div', 'tags', stateTag(t.state), featured, el('span', 'platform', platforms[t.platform] + ' ' + t.version), el('small', '', '#' + t.topic)),
         el('h1', 'topic-title', t.title), meta, formattedBody(t.body),
-        githubCard(t.github, t.body), imageGallery(t.images, t.first_post_id));
+        githubCards(t.github, t.body), imageGallery(t.images, t.first_post_id));
     authorAvatar(data.avatars?.[t.owner], t.author, author);
-    if (t.hasLogs || t.canDelete) {
+    if (session.user) {
         const actions = el('div', 'line rule');
-        if (t.hasLogs) actions.append(button('查看脱敏日志', '', async () => showLogs((await request('topics/' + topicId + '/logs')).logs)));
+        if (t.hasLogs) actions.append(button('查看脱敏日志', '', () => showLogs('topics/' + topicId + '/logs')));
+        personActions(actions, t.owner, t.author, t.admin, t.owner);
         if (t.canDelete) actions.append(button('删除帖子', 'ghost remove-action', async () => {
             if (!await confirmRemoval(true)) return;
             await request('delete-topic', { topic: topicId });
             location.replace('/');
         }));
-        details.append(actions);
+        if (actions.childElementCount) details.append(actions);
     }
     const follow = button(t.followed ? '取消关注' : '关注进度', 'ghost', async () => {
         await request('follow', { topic: t.topic, follow: !t.followed });
@@ -638,10 +800,17 @@ async function thread(topicId) {
         }))));
     if (session.user?.admin) {
         const state = picker('state', states, t.state, null, '选择处理进度');
+        const toggle = button(t.featured ? '取消精选' : '设为精选', '', async () => {
+            const updated = await request('feature', { topic: t.topic, featured: !t.featured });
+            t.featured = updated.featured;
+            featured.hidden = !t.featured;
+            toggle.textContent = t.featured ? '取消精选' : '设为精选';
+            notice(t.featured ? '已加入精选问题。' : '已取消精选，可在历史精选中查看。');
+        });
         aside.append(el('section', 'panel stack', el('h2', '', '管理员操作'), state.root, button('更新进度', 'primary', async () => {
             await request('progress', { topic: t.topic, state: state.field.value });
             location.reload();
-        })));
+        }), toggle, link('/moderation', '小黑屋', 'btn ghost')));
     }
     let currentPage = data.page;
     const threadReplies = el('div', 'stack');
@@ -650,21 +819,28 @@ async function thread(topicId) {
         if (!view.replies.length) replies.append(el('p', 'muted', '还没有留言。'));
         for (const reply of view.replies) {
             const name = el('strong', '', reply.name);
-            const item = el('article', 'reply', el('div', 'avatarline', name,
+            const item = el('article', 'reply', el('div', 'avatarline', name, contributor(view.contributors, reply.authorId),
                 reply.admin ? el('span', 'badge', '管理员') : null, reply.supplement ? el('span', 'badge', '作者补充') : null,
-                time(reply.time)), el('p', 'body', reply.content), githubCard(reply.github, reply.content),
+                time(reply.time)), el('p', 'body', ...(reply.mentions ?? []).map(value => el('span', 'mentioned', '@' + value)),
+                    reply.content), githubCards(reply.github, reply.content),
                 imageGallery(reply.images, reply.id));
             authorAvatar(view.avatars?.[reply.authorId], reply.name, name);
             const actions = el('div', 'line');
-            if (reply.hasLogs) actions.append(button('查看补充日志', '', async () =>
-                showLogs((await request('topics/' + topicId + '/logs?post=' + reply.id)).logs)));
+            if (reply.hasLogs) actions.append(button('查看补充日志', '', () => showLogs('topics/' + topicId + '/logs?post=' + reply.id)));
+            personActions(actions, reply.authorId, reply.name, reply.admin, t.owner);
             if (reply.canDelete) actions.append(button('删除留言', 'ghost remove-action', async () => {
                 if (!await confirmRemoval(false)) return;
                 await request('delete-reply', { topic: topicId, post: reply.id });
-                item.remove();
+                const placeholder = el('div', 'reply sk-lines', el('span', 'skeleton sk-medium'), el('span', 'skeleton sk-long'));
+                placeholder.setAttribute('aria-hidden', 'true');
+                item.replaceWith(placeholder);
                 if (view.replies.length === 1 && !view.more) currentPage = Math.max(1, currentPage - 1);
                 history.replaceState(null, '', '/d/' + topicId + (currentPage > 1 ? '?page=' + currentPage : ''));
-                renderReplies(await request('topics/' + topicId + '?page=' + currentPage));
+                try {
+                    renderReplies(await request('topics/' + topicId + '?page=' + currentPage));
+                } finally {
+                    placeholder.remove();
+                }
                 notice('留言已删除。');
             }));
             if (actions.childElementCount) item.append(actions);
@@ -685,7 +861,7 @@ async function thread(topicId) {
             el('div', 'actions', session.user.admin && !owner ? el('span', 'hint', '管理员回复会通过邮件通知发帖人。') : null,
                 submit(owner ? '提交补充' : '发布留言')));
         enablePublish(form, 'reply', () => ({ topic: t.topic, content: form.elements.content.value,
-            supplement: owner, ...log?.fields() }));
+            supplement: owner, ...log?.fields() }), t.topic);
         comments.append(form);
     } else comments.append(loginPanel());
     main.replaceChildren(link('/', '← 返回反馈列表', 'back'), el('div', 'layout thread', details, aside, comments));
@@ -697,7 +873,10 @@ async function thread(topicId) {
 }
 async function start() {
     $('close-logs').onclick = () => $('private').close();
-    $('private').onclose = () => $('log-body').replaceChildren();
+    $('private').onclose = () => {
+        $('log-body').removeAttribute('aria-busy');
+        $('log-body').replaceChildren();
+    };
     if (ticket && /^fb_[\w-]{43}$/.test(ticket)) {
         try {
             await request('session', { ticket });
@@ -706,7 +885,7 @@ async function start() {
                 target = sessionStorage.getItem('feedbackReturn');
                 sessionStorage.removeItem('feedbackReturn');
             } catch {}
-            if (address.pathname === '/' && /^\/(?:mine|new|following|d\/\d+)(?:\?[^#]*)?$/.test(target || '')) {
+            if (address.pathname === '/' && /^\/(?:mine|new|following|featured|mentions|moderation|d\/\d+)(?:\?[^#]*)?$/.test(target || '')) {
                 location.replace(target);
                 return;
             }
@@ -719,6 +898,7 @@ async function start() {
     session = await request('session');
     navigation();
     if (address.pathname === '/new') return editor();
+    if (address.pathname === '/mentions' || address.pathname === '/moderation') return communityList(address.pathname === '/moderation');
     if (address.pathname.startsWith('/d/')) return thread(Number(address.pathname.slice(3)));
     return list();
 }
@@ -726,4 +906,7 @@ window.addEventListener('pageshow', e => { if (e.persisted) location.reload(); }
 start().catch(error => {
     main.replaceChildren(el('div', 'panel empty', el('h2', '', messages[error.message] || messages.unavailable),
         link('/', '返回反馈列表', 'btn')));
+}).finally(() => {
+    main.removeAttribute('aria-busy');
+    if ($('account').hasAttribute('aria-busy')) navigation();
 });

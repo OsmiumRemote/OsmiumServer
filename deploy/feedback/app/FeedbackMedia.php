@@ -67,7 +67,7 @@ trait FeedbackMedia
 
     public function serveImage(string $id): never
     {
-        $visible = $this->baseQuery()->join('posts as p', 'p.discussion_id', '=', 'f.topic')
+        $visible = $this->visibleAuthors($this->baseQuery(), 'p.user_id')->join('posts as p', 'p.discussion_id', '=', 'f.topic')
             ->join('feedback_images as i', 'i.post', '=', 'p.id')->where('i.id', $id)->where('i.state', 'approved')
             ->whereNull('p.hidden_at')->where('p.is_private', 0)->where('p.type', 'comment')->exists();
         if (!$visible) throw new FeedbackError(404, 'missing');
@@ -111,37 +111,64 @@ trait FeedbackMedia
         return $result && strlen($result) <= 16384 ? 'data:image/webp;base64,'.base64_encode($result) : null;
     }
 
-    private function authorAvatars(array $authors): object
+    private function authorProfiles(array $authors): array
     {
-        $avatars = [];
-        if (!$authors) return (object) $avatars;
+        $profiles = ['avatars' => new stdClass(), 'contributors' => new stdClass()];
+        if (!$authors) return $profiles;
         $people = $this->db->table('feedback_people')->whereIn('user_id', array_unique($authors))
             ->limit(26)->pluck('uid', 'user_id')->all();
-        if (!$people) return (object) $avatars;
+        if (!$people) return $profiles;
         try {
             $batch = $this->bridge->call('avatars', ['ids' => array_values($people)]);
             foreach (array_keys($people) as $index => $person) {
+                if (($batch['contributors'][$index] ?? false) === true) $profiles['contributors']->{$person} = true;
                 $image = $this->thumbnail($batch['avatars'][$index] ?? null);
-                if ($image !== null) $avatars[$person] = $image;
+                if ($image !== null) $profiles['avatars']->{$person} = $image;
             }
         } catch (Throwable) {
-            error_log('Feedback avatars temporarily unavailable');
+            error_log('Feedback profiles temporarily unavailable');
         }
-        return (object) $avatars;
+        return $profiles;
     }
 
-    private function githubLink(array $input, string $text): ?array
+    private function publishedLinks(array $posts): array
     {
-        $url = $input['github'] ?? '';
-        if (!is_string($url) || strlen($url) > 512) throw new FeedbackError(422, 'github');
-        $url = trim($url);
-        $explicit = $url !== '';
-        if ($explicit && preg_match('~(?:github_pat_|gh[pousr]_|fb_|w?[ls]t_)[a-zA-Z0-9_-]{20,}~i', $url)) {
-            throw new FeedbackError(422, 'secret');
+        $links = [];
+        $first = $this->db->table('feedback_github')->whereIn('post', $posts)->get();
+        foreach ($first as $row) $links[$row->post][] = $row;
+        if ($links) {
+            $others = $this->db->table('feedback_github_links')->whereIn('post', array_keys($links))
+                ->orderBy('position')->get(['post', 'url', 'title', 'description', 'thumbnail']);
+            foreach ($others as $row) $links[$row->post][] = $row;
         }
-        if (!$explicit) {
-            if (!preg_match('!https://github\.com/[a-z0-9._+%/@~#-]+!i', $text, $match)) return null;
-            $url = rtrim($match[0], '.');
+        return $links;
+    }
+
+    private function githubLinks(array $input, string $text): array
+    {
+        $urls = $input['github'] ?? [];
+        if (is_string($urls)) $urls = trim($urls) === '' ? [] : [$urls];
+        if (!is_array($urls) || !array_is_list($urls) || count($urls) > 5) throw new FeedbackError(422, 'githubLimit');
+        $links = [];
+        foreach ($urls as $url) {
+            if (!is_string($url)) throw new FeedbackError(422, 'github');
+            $link = $this->githubLink($url, true);
+            $links[$link['url']] = $link;
+        }
+        preg_match_all('!https://github\.com/[a-z0-9._+%/@~#:-]+!i', $text, $matches);
+        foreach ($matches[0] as $url) {
+            if (count($links) >= 5) break;
+            $link = $this->githubLink(rtrim($url, '.'), false);
+            if ($link) $links[$link['url']] = $link;
+        }
+        return array_values($links);
+    }
+
+    private function githubLink(string $url, bool $explicit): ?array
+    {
+        $url = trim($url);
+        if (preg_match('~(?:github_pat_|gh[pousr]_|fb_|w?[ls]t_)[a-zA-Z0-9_-]{20,}~i', $url)) {
+            throw new FeedbackError(422, 'secret');
         }
         $pattern = '!^https://github\.com/([a-z0-9][a-z0-9-]{0,38})/([a-z0-9._-]{1,100})((?:/[a-z0-9._+%@~-]+)*/?)(?:#[a-z0-9._:-]+)?$!iD';
         if (strlen($url) > 512 || !preg_match($pattern, $url, $parts) || trim($parts[2], '.') === '' ||
@@ -153,18 +180,25 @@ trait FeedbackMedia
         return ['url' => $url, 'owner' => $parts[1], 'repo' => $parts[2], 'issue' => $issue];
     }
 
-    private function githubPreview(array $link): array
+    private function githubPreviews(array $links): array
     {
-        $result = ['url' => $link['url'], 'title' => '', 'description' => '', 'thumbnail' => null];
-        unset($link['url']);
-        try {
-            $details = $this->bridge->call('github', ['grant' => $this->grant] + $link);
-            $result['title'] = mb_substr((string) ($details['title'] ?? ''), 0, 120);
-            $result['description'] = mb_substr((string) ($details['description'] ?? ''), 0, 180);
-            $result['thumbnail'] = $this->thumbnail($details['thumbnail'] ?? null);
-        } catch (Throwable) {
-            error_log('GitHub preview temporarily unavailable');
+        $previews = [];
+        $deadline = hrtime(true) + 6000000000;
+        foreach ($links as $link) {
+            $result = ['url' => $link['url'], 'title' => '', 'description' => '', 'thumbnail' => null];
+            unset($link['url']);
+            if (hrtime(true) < $deadline) {
+                try {
+                    $details = $this->bridge->call('github', ['grant' => $this->grant] + $link);
+                    $result['title'] = mb_substr((string) ($details['title'] ?? ''), 0, 120);
+                    $result['description'] = mb_substr((string) ($details['description'] ?? ''), 0, 180);
+                    $result['thumbnail'] = $this->thumbnail($details['thumbnail'] ?? null);
+                } catch (Throwable) {
+                    error_log('GitHub preview temporarily unavailable');
+                }
+            }
+            $previews[] = $result;
         }
-        return $result;
+        return $previews;
     }
 }

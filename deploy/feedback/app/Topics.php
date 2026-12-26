@@ -30,7 +30,7 @@ trait Topics
 
     private function baseQuery()
     {
-        return $this->db->table('feedback_topics as f')
+        return $this->visibleAuthors($this->db->table('feedback_topics as f'), 'd.user_id')
             ->join('discussions as d', 'd.id', '=', 'f.topic')
             ->join('feedback_people as author', 'd.user_id', '=', 'author.user_id')
             ->whereNull('d.hidden_at')->where('d.is_private', 0);
@@ -38,18 +38,40 @@ trait Topics
 
     private function selectedTopics()
     {
-        return $this->baseQuery()->leftJoin('feedback_stars as stars', function ($join) {
-            $join->on('stars.topic', '=', 'f.topic')->where('stars.user_id', '=', $this->actor?->id ?? 0);
-        })->select('f.topic', 'f.platform', 'f.version', 'f.state', 'f.updated', 'author.display_name as author',
-            'd.title', 'd.comment_count as count', 'd.user_id as owner', 'stars.topic as followed');
+        $count = $this->visibleAuthors($this->db->table('posts as c'), 'c.user_id')
+            ->whereColumn('c.discussion_id', 'd.id')->where('c.type', 'comment')
+            ->whereNull('c.hidden_at')->where('c.is_private', 0)->selectRaw('count(*)');
+        return $this->baseQuery()->leftJoin('feedback_featured as featured', 'featured.topic', '=', 'f.topic')
+            ->leftJoin('feedback_stars as stars', function ($join) {
+                $join->on('stars.topic', '=', 'f.topic')->where('stars.user_id', '=', $this->actor?->id ?? 0);
+            })->select('f.topic', 'f.platform', 'f.version', 'f.state', 'f.updated', 'author.display_name as author',
+                'd.title', 'd.user_id as owner', 'stars.topic as followed', 'featured.created as featuredAt',
+                'featured.archived as archivedAt')->selectSub($count, 'count');
+    }
+
+    private function searchTopics($query, string $search): void
+    {
+        $query->where(function ($q) use ($search) {
+            if (mb_strlen($search) >= 3) {
+                $q->whereRaw('f.topic IN (SELECT rowid FROM feedback_search WHERE feedback_search MATCH ?)',
+                    ['"'.str_replace('"', '""', $search).'"']);
+            } else {
+                $q->whereRaw('f.topic IN (SELECT rowid FROM feedback_search WHERE instr(lower(title),lower(?))>0 OR instr(lower(body),lower(?))>0)',
+                    [$search, $search]);
+            }
+            if (preg_match('/^#?\d{1,12}$/D', $search)) $q->orWhere('f.topic', (int) ltrim($search, '#'));
+        });
     }
 
     public function listing(array $params): array
     {
-        $page = filter_var($params['page'] ?? 1, FILTER_VALIDATE_INT);
-        if (!$page || $page < 1 || $page > 10000) throw new FeedbackError(422, 'invalid');
+        $page = $this->communityPage($params);
         $query = $this->selectedTopics();
         $filter = $params['filter'] ?? 'all';
+        if ($filter === 'featured') {
+            $query->whereNotNull('featured.topic')->orderByDesc('featured.created');
+            if (($params['history'] ?? '') !== '1') $query->whereNull('featured.archived');
+        }
         if ($filter === 'mine' || $filter === 'following') {
             if (!$this->actor) throw new FeedbackError(401, 'login');
             if ($filter === 'mine') $query->where('d.user_id', $this->actor->id);
@@ -58,30 +80,31 @@ trait Topics
         if (in_array($params['platform'] ?? '', self::PLATFORMS, true)) $query->where('f.platform', $params['platform']);
         if (in_array($params['state'] ?? '', self::STATES, true)) $query->where('f.state', $params['state']);
         if (isset($params['q']) && is_string($params['q']) && trim($params['q']) !== '') {
-            $search = mb_substr(trim($params['q']), 0, 64);
-            $query->where(function ($q) use ($search) {
-                $q->whereRaw('instr(lower(d.title), lower(?)) > 0', [$search]);
-                if (preg_match('/^#?\d{1,12}$/D', $search)) $q->orWhere('f.topic', (int) ltrim($search, '#'));
-            });
+            $search = trim($params['q']);
+            if (!mb_check_encoding($search, 'UTF-8') || mb_strlen($search) > 64 || preg_match('/\p{Cc}/u', $search)) {
+                throw new FeedbackError(422, 'invalid');
+            }
+            $this->searchTopics($query, $search);
         }
         $items = $query->orderByDesc('f.updated')->orderByDesc('f.topic')->offset(($page-1)*20)->limit(21)->get();
         $visible = $items->take(20)->values();
-        return ['items' => $visible, 'more' => count($items) > 20,
-            'avatars' => $this->authorAvatars($visible->pluck('owner')->all())];
+        foreach ($visible as $item) $item->featured = $item->featuredAt !== null && $item->archivedAt === null;
+        return ['items' => $visible, 'more' => count($items) > 20] + $this->authorProfiles($visible->pluck('owner')->all());
     }
 
     public function topic(int $id, array $params): array
     {
         $record = $this->selectedTopics()->where('f.topic', $id)->addSelect('f.purge_at', 'd.first_post_id', 'd.created_at')->first();
         if (!$record) throw new FeedbackError(404, 'missing');
+        $record->featured = $record->featuredAt !== null && $record->archivedAt === null;
+        $record->admin = $this->moderator($record->owner);
         $record->canDelete = $this->canDeleteTopic($record->owner);
         $record->hasLogs = ($this->admin || $this->actor?->id === $record->owner) && $record->purge_at > time();
         unset($record->purge_at);
         $first = CommentPost::where('discussion_id', $id)->whereNull('hidden_at')->findOrFail($record->first_post_id);
         $record->body = $first->content;
         $record->created = $first->created_at->getTimestamp();
-        $page = filter_var($params['page'] ?? 1, FILTER_VALIDATE_INT);
-        if (!$page || $page < 1 || $page > 10000) throw new FeedbackError(422, 'invalid');
+        $page = $this->communityPage($params);
         $posts = $this->visibleReplies($id, $record->first_post_id);
         $target = filter_var($params['post'] ?? 0, FILTER_VALIDATE_INT);
         if ($target > 0) $page = 1 + intdiv((clone $posts)->where('posts.id', '<', $target)->count(), 25);
@@ -90,15 +113,16 @@ trait Topics
             ->orderBy('posts.id')->offset(($page-1)*25)->limit(26)->get();
         $visible = $rows->take(25);
         $postIds = [$record->first_post_id, ...$visible->pluck('id')];
-        $links = $this->db->table('feedback_github')->whereIn('post', $postIds)->get()->keyBy('post');
+        $links = $this->publishedLinks($postIds);
+        $mentions = $this->mentionedPeople($postIds);
         $images = $this->publishedImages($postIds);
-        $record->github = $links->get($record->first_post_id);
+        $record->github = $links[$record->first_post_id] ?? [];
         $record->images = $images[$record->first_post_id] ?? [];
         $replies = [];
         foreach ($visible as $post) {
             $replies[] = ['id' => $post->id, 'name' => $post->speaker, 'admin' => $this->staffReply($post),
                 'authorId' => $post->user_id, 'canDelete' => $this->canDeleteReply($record->owner, $post),
-                'github' => $links->get($post->id),
+                'github' => $links[$post->id] ?? [], 'mentions' => $mentions[$post->id] ?? [],
                 'images' => $images[$post->id] ?? [],
                 'supplement' => $post->supplement !== null,
                 'hasLogs' => ($this->admin || $this->actor?->id === $record->owner) && $post->expiry > time(),
@@ -106,8 +130,26 @@ trait Topics
         }
         $changes = $this->db->table('feedback_changes')->where('topic', $id)->orderByDesc('id')->limit(100)
             ->get(['state', 'created']);
-        return ['topic' => $record, 'changes' => $changes, 'replies' => $replies, 'page' => $page, 'more' => count($rows) > 25,
-            'avatars' => $this->authorAvatars([$record->owner, ...$visible->pluck('user_id')])];
+        return ['topic' => $record, 'changes' => $changes, 'replies' => $replies, 'page' => $page, 'more' => count($rows) > 25]
+            + $this->authorProfiles([$record->owner, ...$visible->pluck('user_id')]);
+    }
+
+    private function feature(array $input): array
+    {
+        if (!$this->admin) throw new FeedbackError(403, 'denied');
+        if (!is_bool($input['featured'] ?? null)) throw new FeedbackError(422, 'invalid');
+        $this->rate('feature', 60, 60);
+        $this->db->transaction(function () use ($input) {
+            $topic = $this->topicId($input);
+            if ($input['featured']) {
+                $this->db->statement('INSERT INTO feedback_featured(topic,actor,created) VALUES(?,?,?)
+                    ON CONFLICT(topic) DO UPDATE SET actor=excluded.actor,created=excluded.created,archived=NULL
+                    WHERE feedback_featured.archived IS NOT NULL', [$topic, $this->actor->id, time()]);
+            } else {
+                $this->db->table('feedback_featured')->where('topic', $topic)->whereNull('archived')->update(['archived' => time()]);
+            }
+        }, 3);
+        return ['featured' => $input['featured']];
     }
 
     private function progress(array $input): array
@@ -182,7 +224,8 @@ trait Topics
             if (!$supplement && !empty($input['logs'])) throw new FeedbackError(403, 'denied');
             $logs = $this->attachments($input);
         }
-        $link = $this->githubLink($input, $new ? $content : '');
+        $links = $this->githubLinks($input, $new ? $content : '');
+        if ($new && !empty($input['mentions'])) throw new FeedbackError(422, 'mention');
         $validation = $input['validation'] ?? null;
         if (!is_array($validation) || array_diff(array_keys($validation), ['lot_number','captcha_output','pass_token','gen_time','captcha_id'])) {
             throw new FeedbackError(403, 'captcha');
@@ -196,14 +239,16 @@ trait Topics
                 throw new FeedbackError(503, 'unavailable');
             }
             $content = $check['comment'];
-            $link ??= $this->githubLink([], $content);
+            $links = $this->githubLinks($input, $content);
         }
-        $preview = $link ? $this->githubPreview($link) : null;
-        return $this->db->transaction(function () use ($key, $new, $supplement, $title, $platform, $version, $content, $topic, $logs, $preview, $images) {
+        $previews = $this->githubPreviews($links);
+        $targets = $new ? [] : $this->resolveMentions($topic, $input, $content);
+        return $this->db->transaction(function () use ($key, $new, $supplement, $title, $platform, $version, $content, $topic, $logs, $previews, $images, $targets) {
             $claimed = $this->db->table('feedback_submissions')->insertOrIgnore([
                 'nonce' => $key, 'user_id' => $this->actor->id, 'result' => '', 'expires' => time() + 86400
             ]);
             if (!$claimed) return json_decode($this->db->table('feedback_submissions')->where('nonce', $key)->value('result'), true, 8, JSON_THROW_ON_ERROR);
+            if ($this->suspended($this->actor->id)) throw new FeedbackError(403, 'suspended');
             if ($logs || ($new && $this->session->draft && $this->session->draft_until > time())) $this->discardDraft();
             if ($new) {
                 $topic = $this->publish('discussions', ['attributes' => ['title' => $title, 'content' => $content]]);
@@ -213,12 +258,14 @@ trait Topics
                     'purge_at' => $logs ? time() + 2592000 : null
                 ]);
                 $this->change($topic, 'submitted');
+                $this->db->table('feedback_search')->insert(['rowid' => $topic, 'title' => $title, 'body' => $content]);
                 $result = ['topic' => $topic];
             } else {
                 $this->topicId(['topic' => $topic]);
                 $post = $this->publish('posts', ['attributes' => ['content' => $content],
                     'relationships' => ['discussion' => ['data' => ['type' => 'discussions', 'id' => (string) $topic]]]]);
                 $this->db->table('feedback_topics')->where('topic', $topic)->update(['updated' => time()]);
+                $this->queueMentions($topic, $post, $targets);
                 if ($supplement) {
                     $this->db->table('feedback_supplements')->insert([
                         'post' => $post,
@@ -238,9 +285,12 @@ trait Topics
                 }
                 $result = ['topic' => $topic, 'post' => $post];
             }
-            if ($preview || $images) {
+            if ($previews || $images) {
                 $postId = $new ? $this->db->table('discussions')->where('id', $topic)->value('first_post_id') : $post;
-                if ($preview) $this->db->table('feedback_github')->insert(['post' => $postId] + $preview);
+                foreach ($previews as $position => $preview) {
+                    if (!$position) $this->db->table('feedback_github')->insert(['post' => $postId] + $preview);
+                    else $this->db->table('feedback_github_links')->insert(['post' => $postId, 'position' => $position] + $preview);
+                }
                 $this->publishImages($images, $postId);
             }
             $this->db->table('feedback_submissions')->where('nonce', $key)->update(['result' => json_encode($result, JSON_THROW_ON_ERROR)]);
