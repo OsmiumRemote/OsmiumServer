@@ -1,6 +1,8 @@
 <?php
 declare(strict_types=1);
 
+require_once __DIR__.'/ImageRotation.php';
+
 const MAX_IMAGE_BYTES = 41943040;
 const MAX_IMAGE_PIXELS = 32000000;
 
@@ -66,12 +68,31 @@ function cacheImage(string $name, string $digest): bool
     }
 }
 
-function serveImage(string $digest): void
+function serveImage(string $digest, ImageRotation $rotation): void
 {
     $file = '/cache/'.$digest.'.webp';
+    if (!is_file($file) || is_link($file) || filesize($file) < 32) throw new RuntimeException('Unavailable image');
+    if ($_SERVER['REQUEST_METHOD'] === 'GET') {
+        setrawcookie('osmium_feedback_images', $rotation->after($digest), [
+            'expires' => time() + 31536000,
+            'path' => '/background',
+            'secure' => true,
+            'httponly' => true,
+            'samesite' => 'Strict'
+        ]);
+    }
     header('Content-Type: image/webp');
     header('Content-Length: '.filesize($file));
     readfile($file);
+}
+
+function cachedImages(): array
+{
+    $cached = [];
+    foreach (glob('/cache/*.webp') ?: [] as $path) {
+        if (!is_link($path) && is_file($path)) $cached[] = basename($path, '.webp');
+    }
+    return $cached;
 }
 
 function respondBackground(): void
@@ -81,39 +102,44 @@ function respondBackground(): void
         return;
     }
     $files = backgrounds();
-    $ids = array_keys($files);
-    $id = $ids[random_int(0, count($ids) - 1)];
+    ksort($files, SORT_STRING);
+    $rotation = new ImageRotation(array_keys($files), $_SERVER['WALLPAPER_HISTORY'] ?? '');
+    $id = $rotation->choose();
     if (is_file('/cache/'.$id.'.webp')) {
-        serveImage($id);
+        serveImage($id, $rotation);
         return;
-    }
-    $ready = [];
-    foreach (glob('/cache/*.webp') ?: [] as $path) {
-        $digest = basename($path, '.webp');
-        if (isset($files[$digest]) && !is_link($path)) $ready[] = $digest;
     }
     $lock = fopen('/cache/.lock', 'c+');
-    $canFetch = $lock && flock($lock, LOCK_EX | LOCK_NB) && (int) fgets($lock) <= time();
-    if ($canFetch) {
-        rewind($lock);
-        fwrite($lock, (string) (time() + 8));
-        fflush($lock);
-    }
-    if ($ready) {
-        serveImage($ready[random_int(0, count($ready) - 1)]);
-        fastcgi_finish_request();
-        if ($canFetch && !cacheImage($files[$id], $id)) error_log('Background refresh failed');
-        return;
-    }
-    if ($canFetch && cacheImage($files[$id], $id)) {
-        serveImage($id);
-        return;
-    }
+    if (!$lock) throw new RuntimeException('Cannot lock cache');
+    $deadline = microtime(true) + 6;
+    do {
+        $cached = $rotation->choose(cachedImages());
+        $acquired = flock($lock, LOCK_EX | LOCK_NB);
+        if ($cached !== null) {
+            serveImage($cached, $rotation);
+            fastcgi_finish_request();
+            if (!$acquired || $_SERVER['REQUEST_METHOD'] === 'HEAD' || (int) fgets($lock) > time()) return;
+            rewind($lock);
+            fwrite($lock, (string) (time() + 8));
+            fflush($lock);
+            if (!is_file('/cache/'.$id.'.webp') && !cacheImage($files[$id], $id)) error_log('Background refresh failed');
+            return;
+        }
+        if ($acquired) {
+            if (is_file('/cache/'.$id.'.webp') || cacheImage($files[$id], $id)) {
+                serveImage($id, $rotation);
+                return;
+            }
+            break;
+        }
+        usleep(150000);
+    } while (microtime(true) < $deadline);
     http_response_code(503);
 }
 
 umask(0077);
 header('Cache-Control: private, no-store, max-age=0');
+header('Vary: Cookie');
 header('X-Content-Type-Options: nosniff');
 header('Cross-Origin-Resource-Policy: same-origin');
 header("Content-Security-Policy: default-src 'none'; sandbox");

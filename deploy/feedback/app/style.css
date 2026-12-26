@@ -3,7 +3,7 @@
     color-scheme:light;
     --paper:#fff;--bg:#eaeff5;--ink:#334967;--muted:#596f88;--rule:#dbe6f0;
     --blue:#136cbb;--bright:#1278d3;--wash:#e5f4ff;--soft:#f4f8fe;--good:#077f60;--warn:#a65405;
-    --primary:#425c8b;--gold:#ffe401;--glass:#fffffff0;--shade:#eaf4ff40;
+    --primary:#425c8b;--gold:#ffe401;--glass:#fffffff0;--banner:url(/sky.webp);
     --sky-wash:linear-gradient(90deg,#f4fbfffa 0%,#edf8ffeb 36%,#f5fcff16 78%);
     --shadow:0 8px 32px #2887c81c;--curve:30px;
     --display:Blueaka,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;
@@ -12,17 +12,19 @@
     color-scheme:dark;
     --paper:#1f1f2c;--bg:#0f0f16;--ink:#f1effe;--muted:#c0bfd9;--rule:#393a54;
     --blue:#c4adff;--bright:#6953be;--wash:#393257;--soft:#29293c;--good:#82d9b8;--warn:#ffc582;
-    --primary:#ddd6ff;--gold:#cfc6ff;--glass:#1f1f2cf0;--shade:#0f102563;
+    --primary:#ddd6ff;--gold:#cfc6ff;--glass:#1f1f2cf0;--banner:url(/sky-dark.webp);
     --sky-wash:linear-gradient(90deg,#161634f2 0%,#211f45d9 36%,#13122616 78%);
     --shadow:0 8px 32px #2413532b;
 }
 * {box-sizing:border-box}
 body,h1,h2,h3,p {margin:0}
 body {background:var(--bg);isolation:isolate;color:var(--ink);min-height:100dvh;display:flex;flex-direction:column}
-.wallpaper,body:before {position:fixed;inset:0;pointer-events:none;user-select:none}
-.wallpaper {z-index:-2;width:100%;height:100%;object-fit:cover;object-position:center;opacity:0;transition:opacity .38s ease}
+.wallpaper {
+    position:fixed;inset:-28px;z-index:-1;width:calc(100% + 56px);height:calc(100% + 56px);
+    object-fit:cover;object-position:center;pointer-events:none;user-select:none;
+    filter:blur(12px);opacity:0;transition:opacity .38s ease;
+}
 .wallpaper.loaded {opacity:1}
-body:before {content:"";background:var(--shade);z-index:-1}
 [hidden] {display:none!important}
 a,button,input,textarea {font:inherit;color:inherit;touch-action:manipulation}
 button,a {cursor:pointer;text-decoration:none}
@@ -55,7 +57,7 @@ nav [aria-current]:after {content:"";height:3px;position:absolute;bottom:0;left:
 #account .who {max-width:150px;text-overflow:ellipsis;overflow:hidden;white-space:nowrap}
 main {padding:28px 0 46px;flex:1}
 .skyline {
-    background:var(--sky-wash);
+    background:var(--sky-wash),var(--banner) center 61%/cover;
     padding:34px 46px;min-height:219px;border-radius:var(--curve);margin-bottom:25px;
     box-shadow:var(--shadow);color:var(--ink);overflow:hidden;
 }
@@ -223,7 +225,7 @@ td,th {text-align:left;padding:7px 10px;border-bottom:1px solid var(--rule);font
     :root[data-theme=dark] {--sky-wash:linear-gradient(90deg,#161634f0 0%,#1b1a43bd 54%,#13122635 100%)}
     .account-tools {gap:6px}
     #theme {min-height:33px;width:33px}
-    .skyline {padding:22px;min-height:178px;margin-bottom:16px}
+    .skyline {padding:22px;min-height:178px;margin-bottom:16px;background-position:63% 60%}
     .skyline p {max-width:72%;font-size:13px;line-height:1.5;margin:4px 0 15px}
     .skyline .compose {min-height:39px;font-size:14px;padding:6px 16px}
     .skyline.compact {padding:16px;min-height:92px;gap:4px}

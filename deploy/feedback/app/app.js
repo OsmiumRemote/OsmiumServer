@@ -3,9 +3,21 @@
 const $ = id => document.getElementById(id);
 const wallpaper = document.querySelector('.wallpaper');
 if (wallpaper) {
-    const reveal = () => { if (wallpaper.naturalWidth) wallpaper.classList.add('loaded'); };
-    wallpaper.addEventListener('load', reveal, { once: true });
-    if (wallpaper.complete) reveal();
+    const load = () => new Promise(resolve => {
+        let retried = false;
+        wallpaper.onload = () => {
+            wallpaper.classList.add('loaded');
+            resolve();
+        };
+        wallpaper.onerror = () => {
+            if (retried) return resolve();
+            retried = true;
+            setTimeout(() => { wallpaper.src = wallpaper.dataset.src + '&retry=1'; }, 1200);
+        };
+        wallpaper.src = wallpaper.dataset.src;
+    });
+    if (navigator.locks) navigator.locks.request('osmium-feedback-background', load).catch(load);
+    else load();
 }
 const address = new URL(location.href);
 const ticket = new URLSearchParams(address.hash.slice(1)).get('ticket');
