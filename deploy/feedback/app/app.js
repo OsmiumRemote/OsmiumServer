@@ -9,6 +9,7 @@ const platforms = { windows: 'Windows', macos: 'macOS', linux: 'Linux', android:
 const states = { submitted: '已提交', reviewing: '排查中', need_info: '待补充', in_progress: '处理中', fixed: '已解决', closed: '已关闭' };
 const roles = { controller: '主控端', host: '被控端', unknown: '远控记录' };
 const messages = {
+    platform: '请选择出现问题的平台。',
     login: '登录已过期，请重新使用Osmium账户登录。', csrf: '登录状态已变化，请刷新页面。',
     invalid: '请检查必填内容和文本长度，空格不计入最少字数。', secret: '内容中可能包含凭据，请移除后再提交。',
     captcha: '人机验证未通过或已过期，请重试。', denied: '没有操作权限。', missing: '找不到这条反馈。',
@@ -83,14 +84,132 @@ function time(value) {
     node.dateTime = date.toISOString();
     return node;
 }
-function picker(name, options, value, prompt) {
-    const select = el('select');
-    select.name = name;
-    select.setAttribute('aria-label', prompt || name);
-    if (prompt) select.add(new Option(prompt, ''));
-    for (const [key, label] of Object.entries(options)) select.add(new Option(label, key));
-    if (Object.hasOwn(options, value)) select.value = value;
-    return select;
+let pickerSerial = 0;
+let collapsePicker;
+
+function picker(name, options, initial, prompt, label) {
+    const id = 'picker-' + ++pickerSerial;
+    const entries = Object.entries(options);
+    if (prompt) entries.unshift(['', prompt]);
+    const field = el('input');
+    field.type = 'hidden';
+    field.name = name;
+    const caption = el('span');
+    const trigger = el('button', 'choice-trigger', caption);
+    trigger.type = 'button';
+    trigger.setAttribute('role', 'combobox');
+    trigger.setAttribute('aria-label', label);
+    trigger.setAttribute('aria-haspopup', 'listbox');
+    trigger.setAttribute('aria-expanded', 'false');
+    trigger.setAttribute('aria-controls', id);
+    const root = el('div', 'choice', trigger, field);
+    const menu = el('div', 'choice-menu');
+    menu.id = id;
+    menu.hidden = true;
+    menu.setAttribute('role', 'listbox');
+    menu.setAttribute('aria-label', label);
+    document.body.append(menu);
+    const rows = entries.map(([, title], index) => {
+        const row = el('div', 'choice-option', title);
+        row.id = id + '-' + index;
+        row.setAttribute('role', 'option');
+        row.onpointerdown = event => {
+            if (event.pointerType === 'mouse') event.preventDefault();
+        };
+        row.onclick = () => select(index, true);
+        row.onpointermove = event => {
+            if (event.pointerType === 'mouse') highlight(index, false);
+        };
+        menu.append(row);
+        return row;
+    });
+    let active = 0, selected = 0, prefix = '', lastKey = 0;
+    function highlight(index, scroll) {
+        active = Math.max(0, Math.min(index, entries.length - 1));
+        rows.forEach((row, i) => row.classList.toggle('active', active === i));
+        trigger.setAttribute('aria-activedescendant', rows[active].id);
+        if (scroll) rows[active].scrollIntoView({ block: 'nearest' });
+    }
+    function select(index, user) {
+        const changed = index !== selected;
+        selected = index;
+        [field.value, caption.textContent] = entries[index];
+        rows.forEach((row, i) => row.setAttribute('aria-selected', String(selected === i)));
+        trigger.removeAttribute('aria-invalid');
+        if (!user) return;
+        close();
+        trigger.focus({ preventScroll: true });
+        if (changed) field.dispatchEvent(new Event('change', { bubbles: true }));
+    }
+    function position() {
+        const rect = trigger.getBoundingClientRect();
+        const gap = 7, margin = 10;
+        const width = Math.min(innerWidth - 2 * margin, Math.max(rect.width, 164));
+        const below = innerHeight - rect.bottom - margin - gap;
+        const above = rect.top - margin - gap;
+        const up = below < Math.min(menu.scrollHeight + 2, 344) && above > below;
+        menu.style.width = width + 'px';
+        menu.style.maxHeight = Math.max(0, Math.min(344, up ? above : below)) + 'px';
+        menu.style.left = Math.max(margin, Math.min(innerWidth - margin - width, rect.left)) + 'px';
+        menu.style.top = (up ? rect.top - gap - menu.offsetHeight : rect.bottom + gap) + 'px';
+        menu.classList.toggle('above', up);
+    }
+    function dismiss(event) {
+        if (!(event.target instanceof Node) || (!root.contains(event.target) && !menu.contains(event.target))) close();
+    }
+    function close() {
+        if (menu.hidden) return;
+        menu.hidden = true;
+        trigger.setAttribute('aria-expanded', 'false');
+        trigger.removeAttribute('aria-activedescendant');
+        document.removeEventListener('pointerdown', dismiss, true);
+        document.removeEventListener('focusin', dismiss, true);
+        window.removeEventListener('resize', position);
+        window.removeEventListener('scroll', dismiss, true);
+        collapsePicker = null;
+        prefix = '';
+    }
+    function open() {
+        if (!menu.hidden) return;
+        collapsePicker?.();
+        collapsePicker = close;
+        menu.hidden = false;
+        trigger.setAttribute('aria-expanded', 'true');
+        position();
+        highlight(selected, true);
+        document.addEventListener('pointerdown', dismiss, true);
+        document.addEventListener('focusin', dismiss, true);
+        window.addEventListener('resize', position);
+        window.addEventListener('scroll', dismiss, true);
+    }
+    trigger.onclick = () => menu.hidden ? open() : close();
+    trigger.onkeydown = event => {
+        if (event.key === 'Tab') return close();
+        if (event.ctrlKey || event.metaKey) return;
+        const shown = !menu.hidden;
+        if (event.key === 'Escape') {
+            if (!shown) return;
+            close();
+        } else if (['Enter', ' '].includes(event.key)) {
+            if (shown) select(active, true);
+            else open();
+        } else if (['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) {
+            open();
+            if (event.key === 'Home') highlight(0, true);
+            else if (event.key === 'End') highlight(rows.length - 1, true);
+            else if (shown) highlight(active + (event.key === 'ArrowDown' ? 1 : -1), true);
+        } else if (!event.altKey && event.key.length === 1) {
+            open();
+            const now = performance.now();
+            prefix = (now - lastKey < 700 ? prefix : '') + event.key.toLowerCase();
+            lastKey = now;
+            const index = entries.findIndex(([, text]) => text.toLowerCase().startsWith(prefix));
+            if (index !== -1) highlight(index, true);
+        } else return;
+        event.preventDefault();
+    };
+    select(Math.max(0, entries.findIndex(([key]) => initial === key)), false);
+    return { root, field, trigger };
 }
 function textField(name, label, placeholder, min, max, lines = 0, initial = '') {
     const input = el(lines ? 'textarea' : 'input');
@@ -161,8 +280,7 @@ function guide() {
     return el('aside', 'panel guide', el('div', 'line', avatar, el('h2', '', '如何提交有效反馈')),
         el('ol', '', step('写清使用环境', '注明主控端与被控端的系统、软件版本和连接方式。'),
             step('列出复现步骤', '按操作顺序描述现象，并说明你期望看到的结果。'),
-            step('选择对应的远控记录', '在发生问题的设备上打开Osmium的反馈入口，选择本地日志后再提交。')),
-        el('p', 'hint rule', '帖子和留言公开可见。请勿写入邮箱、设备码、IP地址、密码或验证码。'));
+            step('选择对应的远控记录', '在发生问题的设备上打开Osmium的反馈入口，选择本地日志后再提交。')));
 }
 async function list() {
     const path = location.pathname;
@@ -173,14 +291,16 @@ async function list() {
     const search = el('input');
     Object.assign(search, { type: 'search', name: 'q', placeholder: '搜索标题或反馈编号', maxLength: 64, value: (params.get('q') || '').slice(0,64) });
     search.setAttribute('aria-label', search.placeholder);
-    const platform = picker('platform', platforms, params.get('platform'), '全部平台');
-    const state = picker('state', states, params.get('state'), '全部进度');
-    const controls = el('form', 'tools', search, platform, state, submit('搜索'));
+    const platform = picker('platform', platforms, params.get('platform'), '全部平台', '筛选平台');
+    const state = picker('state', states, params.get('state'), '全部进度', '筛选进度');
+    const controls = el('form', 'tools', search, platform.root, state.root, submit('搜索'));
     controls.action = path;
     controls.method = 'get';
-    platform.onchange = state.onchange = () => controls.requestSubmit();
+    controls.onchange = event => {
+        if (event.target !== search) controls.requestSubmit();
+    };
     const filter = path === '/' ? 'all' : path.slice(1);
-    const qs = new URLSearchParams({ filter, page, q: search.value, state: state.value, platform: platform.value });
+    const qs = new URLSearchParams({ filter, page, q: search.value, state: state.field.value, platform: platform.field.value });
     const { items, more } = await request('topics?' + qs);
     const subtitle = path === '/mine' ? '查看处理进度，补充说明或本地日志。' :
         path === '/following' ? '查看你关注的问题和最新回复。' : '搜索已有问题，或向我们反馈使用中遇到的困难。';
@@ -196,7 +316,7 @@ async function list() {
         return a;
     });
     if (!rows.length) rows.push(el('div', 'empty', el('div', 'empty-icon'), el('h2', '', '暂时没有反馈'),
-        el('p', '', search.value || state.value || platform.value ? '试试其他关键词或筛选条件。' :
+        el('p', '', search.value || state.field.value || platform.field.value ? '试试其他关键词或筛选条件。' :
             path === '/following' ? '在反馈详情中选择关注，即可在这里追踪进度。' : '遇到了问题？可以在这里提交反馈。')));
     main.replaceChildren(heading, el('div', 'layout', el('div', 'stack', controls, el('section', 'panel list', ...rows), pagination(page, more)), guide()));
 }
@@ -318,11 +438,11 @@ function editor() {
     document.title = '提交反馈 - Osmium反馈社区';
     if (!session.user) return main.replaceChildren(loginPanel());
     const log = attachments(true);
-    const platform = picker('platform', platforms, session.draft?.platform, '选择平台');
-    platform.required = true;
+    const platform = picker('platform', platforms, session.draft?.platform, '选择平台', '出现问题的平台');
+    platform.trigger.setAttribute('aria-required', 'true');
     const form = el('form', 'panel editor',
         textField('title', '问题标题', '简要说明出现了什么问题', 4, 96),
-        el('div', 'split', el('label', 'field', '出现问题的平台', platform),
+        el('div', 'split', el('label', 'field', '出现问题的平台', platform.root),
             textField('version', 'Osmium版本', '例如1.4.1', 1, 32, 0, session.draft?.version || '')),
         textField('system', '系统环境', '例如Android 15控制Windows 11，使用中转连接', 2, 96),
         textField('steps', '复现步骤', '从哪一步开始，依次做了哪些操作？是否每次都出现？', 6, 2000, 4),
@@ -331,7 +451,14 @@ function editor() {
         textField('additional', '补充信息（可选）', '例如问题出现的频率、尝试过的解决方法或其他线索', 0, 2000, 3),
         log.ui,
         el('div', 'actions rule', el('small', 'hint', '正文将公开。请先检查并移除个人信息。'), link('/', '取消', 'btn'), submit('发布反馈')));
-    enablePublish(form, 'create', () => ({ ...Object.fromEntries(new FormData(form)), ...log.fields() }));
+    enablePublish(form, 'create', () => {
+        if (!platform.field.value) {
+            platform.trigger.setAttribute('aria-invalid', 'true');
+            platform.trigger.focus();
+            throw new Error('platform');
+        }
+        return { ...Object.fromEntries(new FormData(form)), ...log.fields() };
+    });
     main.replaceChildren(link('/', '← 返回反馈列表', 'back'), el('div', 'heading skyline compact', el('h1', '', '提交反馈'), link('/mine', '补充已有反馈', 'btn')),
         el('div', 'layout', form, guide()));
 }
@@ -365,10 +492,9 @@ async function thread(topicId) {
         el('div', 'heading', el('h2', '', '处理进度'), session.user ? follow : null),
         el('ol', 'timeline', ...data.changes.map(c => el('li', '', states[c.state], time(c.created))))));
     if (session.user?.admin) {
-        const state = picker('state', states, t.state);
-        state.setAttribute('aria-label', '选择处理进度');
-        aside.append(el('section', 'panel stack', el('h2', '', '管理员操作'), state, button('更新进度', 'primary', async () => {
-            await request('progress', { topic: t.topic, state: state.value });
+        const state = picker('state', states, t.state, null, '选择处理进度');
+        aside.append(el('section', 'panel stack', el('h2', '', '管理员操作'), state.root, button('更新进度', 'primary', async () => {
+            await request('progress', { topic: t.topic, state: state.field.value });
             location.reload();
         })));
     }
