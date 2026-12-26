@@ -7,11 +7,11 @@ import WikiNavigation from './WikiNavigation.vue';
 import WikiPage from './WikiPage.vue';
 
 const route = useRoute();
-const slug = computed(() => String(route.query.doc || ''));
-const view = computed(() => String(route.query.view || (slug.value ? 'article' : 'home')));
+const session = ref();
+const slug = computed(() => session.value ? String(route.query.doc || '') : '');
+const view = computed(() => session.value ? String(route.query.view || (slug.value ? 'article' : 'home')) : '');
 const directory = reactive({ items: [], page: 0, loading: true, more: false, error: '' });
 const groups = computed(() => groupDocuments(directory.items));
-const session = ref();
 const sessionError = ref('');
 const current = ref();
 
@@ -42,7 +42,7 @@ onMounted(async () => {
 </script>
 
 <template>
-  <div class="wiki" :class="{ 'wiki-wide': !['home', 'article'].includes(view) }">
+  <div class="wiki" :class="{ 'wiki-wide': view && !['home', 'article'].includes(view) }">
     <WikiNavigation :session="session" :view="view" :slug="slug" :groups="groups" :directory="directory"
       :current="current?.slug === slug ? current : null" @load="loadDirectory" />
     <WikiPage v-if="session" :key="$route.fullPath.split('#')[0]" :session="session" :session-error="sessionError"
