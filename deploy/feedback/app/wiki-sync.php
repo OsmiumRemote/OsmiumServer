@@ -27,7 +27,7 @@ final class WikiSync
     {
         $current = $this->store->current($change['slug']);
         if (($current['revision'] ?? '') !== $change['base']) {
-            $this->store->run("UPDATE wiki_proposals SET status='conflict' WHERE id=?", [$change['id']]);
+            $this->store->run("UPDATE wiki_proposals SET status='conflict' WHERE id=? AND status IN ('queued','publishing')", [$change['id']]);
             return;
         }
         $claimed = $this->store->run("UPDATE wiki_proposals SET status='publishing',due=?,attempts=attempts+1
@@ -37,9 +37,9 @@ final class WikiSync
             $result = $this->github->publish($change, $current);
             $commit = $result['commit']['sha'] ?? '';
             if (!preg_match('/^[0-9a-f]{40}$/D', $commit)) throw new RuntimeException('Missing commit');
-            $this->store->run('UPDATE wiki_proposals SET revision=? WHERE id=?', [$commit, $change['id']]);
+            $this->store->run("UPDATE wiki_proposals SET revision=? WHERE id=? AND status='publishing'", [$commit, $change['id']]);
         } catch (Throwable $error) {
-            $this->store->run("UPDATE wiki_proposals SET due=? WHERE id=?",
+            $this->store->run("UPDATE wiki_proposals SET due=? WHERE id=? AND status='publishing'",
                 [time() + min(1800, 15 * 2 ** min(7, $change['attempts'])), $change['id']]);
             throw $error;
         }
@@ -90,7 +90,7 @@ final class WikiSync
         $created = strtotime($item['commit']['committer']['date'] ?? '') ?: time();
         $summary = $proposal['summary'] ?? 'GitHub更新';
         if (!$proposal && count($this->credits) > 100) $this->credits = [];
-        $authors = $proposal ? [] : ($this->credits[$revision] ??= $this->github->credits($item));
+        $authors = $proposal ? [] : ($this->credits[$revision.':'.$slug] ??= $this->github->credits($item, $slug));
         $this->store->transaction(function () use ($slug, $revision, $file, $title, $markdown, $summary, $created, $proposal, $authors) {
             $this->store->run('INSERT OR IGNORE INTO wiki_revisions(slug,revision,blob,title,markdown,summary,created,actor)
                 VALUES(?,?,?,?,?,?,?,?)', [$slug,$revision,$file['sha'],$title,$markdown,$summary,$created,$proposal['actor'] ?? null]);

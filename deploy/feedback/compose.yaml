@@ -24,6 +24,7 @@ services:
     image: osmium/feedback:${FEEDBACK_IMAGE:-local}
     restart: unless-stopped
     user: "33:33"
+    group_add: ["61443"]
     read_only: true
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]

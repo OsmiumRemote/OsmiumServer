@@ -8,12 +8,23 @@ final class WikiGithub
     private ?string $token = null;
     private int $renew = 0;
     private ?int $installation = null;
+    private int $retry = 0;
     private array $accounts = [];
 
     public function writable(): bool
     {
+        if ($this->retry > time()) return false;
         clearstatcache(true, self::APP);
-        return is_readable(self::APP) && filesize(self::APP) > 64;
+        if (!is_readable(self::APP) || filesize(self::APP) < 64) return false;
+        try {
+            return $this->access() !== null;
+        } catch (Throwable $error) {
+            $this->retry = time()+120;
+            $this->installation = null;
+            $this->token = null;
+            error_log('Document publisher temporarily unavailable code '.$error->getCode());
+            return false;
+        }
     }
 
     private static function url64(string $value): string
@@ -23,7 +34,6 @@ final class WikiGithub
 
     private function access(): ?string
     {
-        if (!$this->writable()) return null;
         if ($this->token && $this->renew > time()) return $this->token;
         $app = json_decode(file_get_contents(self::APP), true, 8, JSON_THROW_ON_ERROR);
         $claims = ['iat' => time()-60, 'exp' => time()+480, 'iss' => $app['client']];
@@ -77,17 +87,16 @@ final class WikiGithub
 
     public function get(string $path): array
     {
-        return $this->request('/repos/'.WikiStore::REPOSITORY.$path, $this->access());
+        return $this->request('/repos/'.WikiStore::REPOSITORY.$path, $this->writable() ? $this->token : null);
     }
 
     public function publish(array $change, ?array $current): array
     {
-        $token = $this->access();
-        if (!$token || !WikiStore::validSlug($change['slug'])) throw new RuntimeException('Publication disabled');
+        if (!$this->writable() || !WikiStore::validSlug($change['slug'])) throw new RuntimeException('Publication disabled');
         $message = 'Update '.$change['slug']." from the feedback community\n\nOsmium-Change: ".$change['id'];
         $payload = ['message' => $message, 'content' => base64_encode($change['markdown']), 'branch' => 'main'];
         if ($current) $payload['sha'] = $current['blob'];
-        return $this->request('/repos/'.WikiStore::REPOSITORY.'/contents/articles/'.$change['slug'].'.md', $token, 'PUT', $payload);
+        return $this->request('/repos/'.WikiStore::REPOSITORY.'/contents/articles/'.$change['slug'].'.md', $this->token, 'PUT', $payload);
     }
 
     private function account(array &$people, mixed $user): void
@@ -97,7 +106,29 @@ final class WikiGithub
         $people[$user['id']] = $user['login'];
     }
 
-    public function credits(array $commit): array
+    private function pullAuthors(array &$people, array $pull, string $slug): void
+    {
+        $this->account($people, $pull['user'] ?? null);
+        $number = (int) ($pull['number'] ?? 0);
+        $head = $pull['head']['sha'] ?? '';
+        if ($number < 1 || !preg_match('/^[0-9a-f]{40}$/D', $head)) return;
+        $authors = [];
+        for ($page = 1; $page <= 3; $page++) {
+            $batch = $this->get('/pulls/'.$number.'/commits?per_page=100&page='.$page);
+            foreach ($batch as $entry) $authors[$entry['sha']] = $entry['author'] ?? null;
+            if (count($batch) < 100) break;
+        }
+        for ($page = 1; $page <= 3; $page++) {
+            $batch = $this->get('/commits?path=articles/'.$slug.'.md&sha='.$head.'&per_page=100&page='.$page);
+            foreach ($batch as $entry) {
+                if (!array_key_exists($entry['sha'], $authors)) return;
+                $this->account($people, $authors[$entry['sha']]);
+            }
+            if (count($batch) < 100) break;
+        }
+    }
+
+    public function credits(array $commit, string $slug): array
     {
         $people = [];
         $this->account($people, $commit['author'] ?? null);
@@ -108,7 +139,7 @@ final class WikiGithub
                 $login = strtolower($match[2]);
                 if (count($this->accounts) > 256) $this->accounts = [];
                 try {
-                    $profile = $this->accounts[$login] ??= $this->request('/users/'.$login, $this->access());
+                    $profile = $this->accounts[$login] ??= $this->request('/users/'.$login, $this->writable() ? $this->token : null);
                     if ($match[1] === '' || (int) $match[1] === $profile['id']) $this->account($people, $profile);
                 } catch (RuntimeException $error) {
                     if ($error->getCode() !== 404) throw $error;
@@ -117,8 +148,13 @@ final class WikiGithub
         }
         if (count($commit['parents'] ?? []) > 1 || preg_match('/\(#\d+\)(?:\n|$)/', $message)) {
             foreach ($this->get('/commits/'.$commit['sha'].'/pulls?per_page=10') as $pull) {
-                if (!empty($pull['merged_at']) && ($pull['base']['ref'] ?? '') === 'main' &&
-                    ($pull['merge_commit_sha'] ?? '') === $commit['sha']) $this->account($people, $pull['user'] ?? null);
+                if (empty($pull['merged_at']) || ($pull['base']['ref'] ?? '') !== 'main' ||
+                    ($pull['merge_commit_sha'] ?? '') !== $commit['sha']) continue;
+                try {
+                    $this->pullAuthors($people, $pull, $slug);
+                } catch (RuntimeException $error) {
+                    if (!in_array($error->getCode(), [404,422], true)) throw $error;
+                }
             }
         }
         return $people;
