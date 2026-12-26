@@ -14,7 +14,8 @@ const props = defineProps({
 });
 const emit = defineEmits(['opened', 'load']);
 const { view, slug } = props;
-const query = new URLSearchParams(useRoute().fullPath.split('#')[0].split('?')[1]);
+const route = useRoute();
+const query = new URLSearchParams(route.fullPath.split('#')[0].slice(route.path.length));
 const revision = query.get('revision') || '';
 const proposal = query.get('change') || '';
 const currentPage = Math.max(1, Math.min(10000, Number.parseInt(query.get('page'), 10) || 1));
@@ -118,17 +119,17 @@ onMounted(async () => {
       </section>
       <section v-else-if="view === 'home'" class="wiki-index">
         <template v-if="search">
-          <RouterLink to="/" class="wiki-back">返回文档概览</RouterLink>
+          <RouterLink to="/" :aria-current="null" class="wiki-back">返回文档概览</RouterLink>
           <h1>搜索结果</h1>
           <p class="wiki-muted">在文档标题、标识和正文中搜索“{{ search }}”</p>
         </template>
         <template v-else>
           <h1>Osmium使用指南</h1>
-          <p>了解如何连接远程设备、排查问题，以及和社区一起完善文档。</p>
+          <p>了解如何连接远程设备、排查问题，和社区一起完善文档。</p>
         </template>
         <section v-for="category in listing" :key="category.id">
           <h2 :id="'group-' + category.id">{{ category.title }}</h2>
-          <RouterLink v-for="item in category.pages" :key="item.slug" class="wiki-entry" :to="docRoute(item.slug)">
+          <RouterLink v-for="item in category.pages" :key="item.slug" class="wiki-entry" :to="docRoute(item.slug)" :aria-current="null">
             <div>
               <strong>{{ item.title }}</strong>
               <small>{{ hints.get(item.slug) || '更新于' + time(item.created) }}</small>
@@ -143,29 +144,29 @@ onMounted(async () => {
       </section>
       <section v-else-if="view === 'article' && documentData">
         <nav class="wiki-crumb" aria-label="当前位置">
-          <RouterLink to="/">文档概览</RouterLink>
+          <RouterLink to="/" :aria-current="null">文档概览</RouterLink>
           <WikiIcon name="chevron" />
           <span>{{ group?.title || '更多文档' }}</span>
         </nav>
         <h1>{{ documentData.title }}</h1>
         <div class="wiki-meta">
           <small>更新于{{ time(documentData.created) }}</small>
-          <RouterLink :to="docRoute(slug, { view: 'history' })"><WikiIcon name="history" />版本历史</RouterLink>
-          <RouterLink v-if="documentData.current === documentData.revision" :to="docRoute(slug, { view: 'edit' })">
+          <RouterLink :to="docRoute(slug, { view: 'history' })" :aria-current="null"><WikiIcon name="history" />版本历史</RouterLink>
+          <RouterLink v-if="documentData.current === documentData.revision" :to="docRoute(slug, { view: 'edit' })" :aria-current="null">
             <WikiIcon name="edit" />编辑此页
           </RouterLink>
         </div>
         <div v-if="documentData.current !== documentData.revision" class="wiki-status">
-          你正在查看历史版本。<RouterLink :to="docRoute(slug)">返回最新版</RouterLink>
-          <RouterLink :to="docRoute(slug, { view: 'edit', revision: documentData.revision })">基于此版本修改</RouterLink>
+          你正在查看历史版本。<RouterLink :to="docRoute(slug)" :aria-current="null">返回最新版</RouterLink>
+          <RouterLink :to="docRoute(slug, { view: 'edit', revision: documentData.revision })" :aria-current="null">基于此版本修改</RouterLink>
         </div>
         <article class="wiki-text" v-html="html"></article>
         <WikiPeople :slug="slug" />
         <nav v-if="neighbors.previous || neighbors.next" class="wiki-neighbors" aria-label="相邻文档">
-          <RouterLink v-if="neighbors.previous" :to="docRoute(neighbors.previous.slug)">
+          <RouterLink v-if="neighbors.previous" :to="docRoute(neighbors.previous.slug)" :aria-current="null">
             <small>上一篇</small>{{ neighbors.previous.title }}
           </RouterLink>
-          <RouterLink v-if="neighbors.next" class="wiki-next" :to="docRoute(neighbors.next.slug)">
+          <RouterLink v-if="neighbors.next" class="wiki-next" :to="docRoute(neighbors.next.slug)" :aria-current="null">
             <small>下一篇</small>{{ neighbors.next.title }}
           </RouterLink>
         </nav>
@@ -174,7 +175,7 @@ onMounted(async () => {
         :session="session" :article="documentData" :change="selected" :review="review" :view="view" />
       <section v-else>
         <h1>{{ title }}</h1>
-        <p v-if="view === 'history'"><RouterLink :to="docRoute(slug)">查看最新文档</RouterLink></p>
+        <p v-if="view === 'history'"><RouterLink :to="docRoute(slug)" :aria-current="null">查看最新文档</RouterLink></p>
         <p v-if="!rows.length" class="wiki-muted">暂无记录。</p>
         <a v-for="row in rows" :key="row.id || row.revision" class="wiki-card wiki-record"
           :href="row.id ? changeURL(row.id) : '/docs/?doc='+slug+'&revision='+row.revision">
@@ -185,9 +186,9 @@ onMounted(async () => {
         </a>
       </section>
       <div v-if="!selected && !problem && (currentPage > 1 || more)" class="wiki-actions">
-        <RouterLink v-if="currentPage > 1" :to="pages(-1)">上一页</RouterLink>
+        <RouterLink v-if="currentPage > 1" :to="pages(-1)" :aria-current="null">上一页</RouterLink>
         <span>第{{ currentPage }}页</span>
-        <RouterLink v-if="more" :to="pages(1)">下一页</RouterLink>
+        <RouterLink v-if="more" :to="pages(1)" :aria-current="null">下一页</RouterLink>
       </div>
     </template>
   </div>

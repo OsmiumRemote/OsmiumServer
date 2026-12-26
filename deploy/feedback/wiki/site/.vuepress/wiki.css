@@ -114,4 +114,10 @@
     .wiki button {padding-inline:12px}
     .wiki-text h2 {font-size:1.3rem}
 }
+@media(max-width:440px) {
+    .wiki-meta {margin-bottom:1.35rem}
+    .wiki-meta small {flex-basis:100%}
+    .wiki-neighbors {flex-direction:column}
+    .wiki-neighbors a {width:100%;max-width:none}
+}
 @media(prefers-reduced-motion:reduce) {.wiki * {animation:none!important;transition:none!important}}

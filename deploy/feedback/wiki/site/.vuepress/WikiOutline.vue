@@ -1,5 +1,5 @@
 <script setup>
-import { onBeforeUnmount, onMounted, ref, watch } from 'vue';
+import { nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import WikiRail from './WikiRail.vue';
 
 const props = defineProps({ content: { type: Object, required: true } });
@@ -7,28 +7,46 @@ const entries = ref([]);
 const active = ref('');
 const list = ref();
 let headings = [];
+let start = 0;
 let frame = 0;
 let observer;
+
+function anchorTarget() {
+    if (!location.hash) return null;
+    try {
+        const target = document.getElementById(decodeURIComponent(location.hash.slice(1)));
+        return props.content.contains(target) ? target : null;
+    } catch {
+        return null;
+    }
+}
 
 function update() {
     frame = 0;
     if (!headings.length) return;
-    const start = document.querySelector('.vp-navbar')?.getBoundingClientRect().bottom || 0;
     const bottom = window.scrollY + window.innerHeight >= document.documentElement.scrollHeight - 2;
-    let current = headings[0];
-    for (const heading of headings) {
-        if (heading.getBoundingClientRect().top > start + 64) break;
-        current = heading;
+    let low = 0;
+    let high = headings.length;
+    while (low + 1 < high) {
+        const index = Math.floor((low + high) / 2);
+        if (headings[index].getBoundingClientRect().top > start + 16) high = index;
+        else low = index;
     }
+    let current = headings[low];
     if (bottom && window.scrollY > 0) {
-        const target = headings.find(node => '#' + encodeURIComponent(node.id) === location.hash);
-        current = target && target.getBoundingClientRect().top >= start - 1 ? target : headings.at(-1);
+        const target = anchorTarget();
+        current = headings.includes(target) && target.getBoundingClientRect().top >= start - 2 ? target : headings.at(-1);
     }
     active.value = current.id;
 }
 
 function onScroll() {
     if (!frame) frame = requestAnimationFrame(update);
+}
+
+function onResize() {
+    start = parseFloat(getComputedStyle(document.documentElement).scrollPaddingTop) || 0;
+    onScroll();
 }
 
 watch(active, () => {
@@ -46,13 +64,15 @@ onMounted(() => {
         title: node.textContent.trim() || node.querySelector('img')?.alt || '章节',
         level: node.tagName.toLowerCase()
     }));
-    const target = [...props.content.querySelectorAll('[id]')].find(node => '#' + encodeURIComponent(node.id) === location.hash);
-    if (target) target.scrollIntoView({ behavior: 'instant' });
-    update();
+    const target = anchorTarget();
+    if (target) nextTick(() => {
+        if (target.isConnected) target.scrollIntoView({ behavior: 'instant' });
+    });
+    onResize();
     window.addEventListener('scroll', onScroll, { passive: true });
     window.addEventListener('hashchange', onScroll);
-    window.addEventListener('resize', onScroll);
-    observer = new ResizeObserver(onScroll);
+    window.addEventListener('resize', onResize);
+    observer = new ResizeObserver(onResize);
     observer.observe(props.content);
 });
 
@@ -61,7 +81,7 @@ onBeforeUnmount(() => {
     cancelAnimationFrame(frame);
     window.removeEventListener('scroll', onScroll);
     window.removeEventListener('hashchange', onScroll);
-    window.removeEventListener('resize', onScroll);
+    window.removeEventListener('resize', onResize);
 });
 </script>
 

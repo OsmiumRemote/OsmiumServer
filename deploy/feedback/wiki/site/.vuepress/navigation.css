@@ -23,7 +23,8 @@
     border:0;border-radius:8px;background:transparent;padding:.5rem;
 }
 .wiki-panel-head button:hover,.wiki button.wiki-toggle:hover {background:var(--wiki-bg)}
-.wiki-left .wiki-panel {background:var(--wiki-nav);height:100vh;height:var(--wiki-height);border-right:1px solid var(--wiki-line)}
+.wiki-left .wiki-panel {background:var(--wiki-nav);border-right:1px solid var(--wiki-line)}
+.wiki-left aside {height:100vh;height:var(--wiki-height)}
 .wiki-left .wiki-panel-body {padding:1.5rem 1.25rem 0}
 .wiki-left aside .wiki-panel-head {display:none}
 .wiki-left aside::before {
@@ -65,7 +66,7 @@
 .wiki-group button .wiki-icon:last-child {margin-left:auto;width:15px;transition:transform .15s}
 .wiki-group button[aria-expanded=true] .wiki-icon:last-child {transform:rotate(90deg)}
 .wiki-children {padding-left:.55rem;border-left:1px solid var(--wiki-line);margin:.25rem 0 0 1.2rem}
-.wiki-children a.wiki-nav-link {min-height:2.3rem;font-size:.9rem;color:var(--wiki-dim)}
+.wiki-children a.wiki-nav-link {min-height:2.3rem;font-size:.9rem;color:var(--wiki-dim);text-wrap:pretty}
 .wiki-children a + a {margin-top:.125rem}
 .wiki-contribute,.wiki-account,.wiki-resources {border-top:1px solid var(--wiki-line);margin-top:1.25rem;padding-top:1rem}
 .wiki-account {padding:.8rem 0 max(.8rem, env(safe-area-inset-bottom));margin-top:.8rem}
@@ -97,7 +98,7 @@ dialog.wiki-panel {
 html:has(dialog.wiki-panel[open]) {overflow:hidden}
 @media(max-width:1150px) {
     .wiki {
-        --wiki-side:16.5rem;
+        --wiki-side:17.5rem;
         grid-template-columns:var(--wiki-side) minmax(0,1fr);
         grid-template-rows:auto 1fr;
         grid-template-areas:"left right" "left reader";

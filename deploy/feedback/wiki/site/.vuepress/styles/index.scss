@@ -4,7 +4,7 @@
     --font-family: var(--vp-font);
     --wiki-width: 92rem;
 }
-.vp-page .vp-page-title, .vp-page .vp-page-meta {display:none}
+.vp-page .vp-page-title, .vp-page .vp-page-meta, .vp-page .vp-breadcrumb.disable {display:none}
 .vp-page [vp-content]:not(.custom) {max-width:none;padding:0}
 .vp-page:not(.not-found) + .vp-footer-wrapper {margin-top:0}
 .vp-page {padding-bottom:0}
@@ -14,9 +14,14 @@
     padding-inline:max(1.5rem, calc((100% - var(--wiki-width)) / 2 + 1.5rem));
 }
 html {scroll-padding-top:calc(var(--navbar-height, 4rem) + 1.3rem)}
+.vp-back-to-top-button {
+    --back-to-top-c-accent-bg:var(--wiki-accent);
+    --back-to-top-c-icon:var(--wiki-accent);
+}
 @media(max-width:1150px) {
     html {scroll-padding-top:calc(var(--navbar-height, 4rem) + 4rem)}
 }
 @media(max-width:880px) {
     .vp-navbar {padding-inline:1rem}
+    .vp-brand .vp-site-name.hide-in-pad {display:inline-block!important;vertical-align:top;font-size:1.08rem}
 }
