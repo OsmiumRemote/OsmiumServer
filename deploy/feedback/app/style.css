@@ -22,7 +22,7 @@ body {background:var(--bg);isolation:isolate;color:var(--ink);min-height:100dvh;
 .wallpaper {
     position:fixed;inset:-28px;z-index:-1;width:calc(100% + 56px);height:calc(100% + 56px);
     object-fit:cover;object-position:center;pointer-events:none;user-select:none;
-    filter:blur(12px);opacity:0;transition:opacity .38s ease;
+    filter:blur(6px);opacity:0;transition:opacity .38s ease;
 }
 .wallpaper.loaded {opacity:1}
 [hidden] {display:none!important}

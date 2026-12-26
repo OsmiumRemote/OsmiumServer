@@ -42,24 +42,6 @@ const main = $('main');
 let session = {};
 let toastTimer;
 
-function setTheme(value) {
-    document.documentElement.dataset.theme = value;
-    $('theme').title = value === 'dark' ? '切换浅色主题' : '切换深色主题';
-}
-const systemTheme = matchMedia('(prefers-color-scheme: dark)');
-let preference;
-try { preference = localStorage.getItem('feedbackTheme'); } catch {}
-if (!['light', 'dark'].includes(preference)) preference = null;
-setTheme(preference || (systemTheme.matches ? 'dark' : 'light'));
-systemTheme.addEventListener('change', event => {
-    if (!preference) setTheme(event.matches ? 'dark' : 'light');
-});
-$('theme').onclick = () => {
-    preference = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark';
-    setTheme(preference);
-    try { localStorage.setItem('feedbackTheme', preference); } catch {}
-};
-
 function el(tag, cls, ...children) {
     const node = document.createElement(tag);
     if (cls) node.className = cls;
