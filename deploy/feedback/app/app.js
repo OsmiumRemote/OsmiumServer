@@ -2,6 +2,14 @@ import { el, link, authorAvatar } from './elements.js';
 import { githubURL, githubCard, imageEditor, imageGallery } from './media.js';
 
 const $ = id => document.getElementById(id);
+const header = document.querySelector('header');
+function syncHeaderHeight() {
+    document.documentElement.style.setProperty('--header-height', header.offsetHeight + 'px');
+}
+syncHeaderHeight();
+if ('ResizeObserver' in window) new ResizeObserver(syncHeaderHeight).observe(header);
+else window.addEventListener('resize', syncHeaderHeight);
+
 const wallpaper = document.querySelector('.wallpaper');
 if (wallpaper) {
     const load = () => new Promise(resolve => {
@@ -140,7 +148,7 @@ function picker(name, options, initial, prompt, label) {
         const gap = 7, margin = 10;
         const width = Math.min(innerWidth - 2 * margin, Math.max(rect.width, 164));
         const below = innerHeight - rect.bottom - margin - gap;
-        const above = rect.top - margin - gap;
+        const above = rect.top - header.getBoundingClientRect().bottom - margin - gap;
         const up = below < Math.min(menu.scrollHeight + 2, 344) && above > below;
         menu.style.width = width + 'px';
         menu.style.maxHeight = Math.max(0, Math.min(344, up ? above : below)) + 'px';
