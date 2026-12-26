@@ -228,16 +228,30 @@ function loginButton(text = '登录') {
 function loginPanel() {
     return el('section', 'panel empty', el('h2', '', '使用Osmium账户登录'), el('p', '', '在Osmium Web完成登录后，即可继续反馈。'), loginButton('使用Osmium登录'));
 }
+function loadAccountAvatar(user, name) {
+    if (typeof user.avatar !== 'string' || user.avatar.length > 92000 ||
+        !/^data:image\/(?:jpeg|png|webp);base64,[A-Za-z0-9+/]+={0,2}$/.test(user.avatar)) return;
+    const image = el('img', 'account-avatar');
+    image.alt = user.name + '的头像';
+    image.title = user.name;
+    image.decoding = 'async';
+    image.onload = () => {
+        if (image.naturalWidth && image.naturalHeight && name.isConnected) name.before(image);
+    };
+    image.src = user.avatar;
+}
 function navigation() {
     for (const a of document.querySelectorAll('nav a')) {
         if (a.pathname === location.pathname) a.setAttribute('aria-current', 'page');
     }
     const user = session.user;
     if (!user) return $('account').replaceChildren(loginButton('登录'));
-    $('account').replaceChildren(el('span', 'who', user.name), button('退出', 'ghost', async () => {
+    const name = el('span', 'who', user.name);
+    $('account').replaceChildren(name, button('退出', 'ghost', async () => {
         await request('logout', {});
         location.replace('/');
     }));
+    loadAccountAvatar(user, name);
 }
 async function request(path, data = null) {
     const headers = { Accept: 'application/json' };

@@ -75,7 +75,8 @@ final class Bridge
         if ($status === 403 || $status === 401) {
             throw $action === 'captcha' ? new FeedbackError(403, 'captcha') : new FeedbackError(401, 'login');
         }
-        if ($status !== 200 || !is_string($response) || strlen($response) > 65536) {
+        $limit = $action === 'account' && ($params['includeAvatar'] ?? false) === true ? 98304 : 65536;
+        if ($status !== 200 || !is_string($response) || strlen($response) > $limit) {
             throw new FeedbackError(503, 'unavailable');
         }
         $value = json_decode($response, true, 20, JSON_THROW_ON_ERROR);

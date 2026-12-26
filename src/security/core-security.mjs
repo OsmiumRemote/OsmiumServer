@@ -2500,10 +2500,11 @@ ${isAndroidHint ? `<script nonce="${nonce}">
     });
   }
 
-  async function feedbackAccount(env, uid, device, now) {
-    return env.DB.prepare(`SELECT u.id,u.username_enc,u.token_version,u.has_email,u.email_hmac,d.stoken_hmac,d.token_scope
+  async function feedbackAccount(env, uid, device, now, includeAvatar = false) {
+    return env.DB.prepare(`SELECT u.id,u.username_enc,u.token_version,u.has_email,u.email_hmac,d.stoken_hmac,d.token_scope,
+      CASE WHEN ? THEN u.avatar_enc END AS avatar_enc
       FROM users u JOIN user_devices d ON d.user_id=u.id WHERE u.id=? AND d.device_id=?
-      AND d.stoken_expires_at>? AND u.locked=0`).bind(uid, device, Math.floor(now / 1000)).first();
+      AND d.stoken_expires_at>? AND u.locked=0`).bind(includeAvatar ? 1 : 0, uid, device, Math.floor(now / 1000)).first();
   }
 
   async function issueFeedbackTicket(hub, context) {
@@ -2535,14 +2536,14 @@ ${isAndroidHint ? `<script nonce="${nonce}">
     return okJson(ERR.OK, { ticket, expires_in: 90 }, 200, { "Cache-Control": "private, no-store" });
   }
 
-  async function authorizeFeedback(env, keys, grant, now) {
+  async function authorizeFeedback(env, keys, grant, now, includeAvatar) {
     if (typeof grant !== "string" || grant.length > 1500) return null;
     let claim;
     try {
       claim = JSON.parse(await decryptField(keys.dataAesKey, grant, "osmium:feedback:v1"));
     } catch { return null; }
     if (!claim || !(claim.expires > now)) return null;
-    const row = await feedbackAccount(env, claim.uid, claim.device, now);
+    const row = await feedbackAccount(env, claim.uid, claim.device, now, includeAvatar);
     if (!row || row.token_version !== claim.version || !timingSafeEqualStr(row.stoken_hmac, claim.binding)) return null;
     return row;
   }
@@ -2618,12 +2619,16 @@ ${isAndroidHint ? `<script nonce="${nonce}">
       feedbackTickets.delete(digest);
       if (!draft || draft.expires <= now) return denied();
     }
-    const row = await authorizeFeedback(env, keys, draft?.grant || data.grant, now);
+    const includeAvatar = data.action === "account" && data.includeAvatar === true;
+    const row = await authorizeFeedback(env, keys, draft?.grant || data.grant, now, includeAvatar);
     if (!row) return denied();
     if (data.action === "account" || data.action === "redeem") {
       let name = await decryptField(keys.dataAesKey, row.username_enc, row.id);
       if (/[@\r\n]|(?:\d{1,3}\.){3}\d{1,3}/.test(name)) name = "";
-      return okJson(ERR.OK, { uid: row.id, name: name.slice(0, 60), admin: Boolean(settings.admin && row.id === settings.admin &&
+      const avatar = row.avatar_enc ? await decryptField(keys.dataAesKey, row.avatar_enc, row.id).catch(() => null) : null;
+      return okJson(ERR.OK, { uid: row.id, name: name.slice(0, 60),
+        ...(includeAvatar && { avatar: validateAndCheckAvatarDataUri(avatar).value ?? null }),
+        admin: Boolean(settings.admin && row.id === settings.admin &&
           row.has_email && timingSafeEqualStr(settings.adminEmail, row.email_hmac)),
         captcha: cfg.geetestId, ...(draft && { draft }) });
     }

@@ -38,7 +38,7 @@ button:hover,.btn:hover {background:var(--soft);border-color:var(--muted)}
 :focus-visible {outline:3px solid var(--blue);outline-offset:3px}
 header {background:var(--glass);box-shadow:0 2px 16px #2887c81a;backdrop-filter:blur(15px)}
 .brand,nav,.skyline h1,.guide h2,.compose {font-family:var(--display);color:var(--primary);font-weight:700}
-.account-tools {display:flex;align-items:center;gap:14px;margin-left:auto}
+.account-tools {display:flex;align-items:center;gap:14px;margin-left:auto;min-width:0}
 #theme {padding:0;width:38px;min-height:38px;border:0;color:var(--primary);background:var(--soft)}
 #theme svg {fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
 #theme:hover {background:var(--wash)}
@@ -54,6 +54,8 @@ nav a {display:grid;align-items:center;position:relative;white-space:nowrap;colo
 nav a:hover,nav [aria-current],.back,.link {color:var(--blue)}
 nav [aria-current]:after {content:"";height:3px;position:absolute;bottom:0;left:0;right:0;background:var(--blue);border-radius:6px}
 #account {margin-left:auto;min-width:0}
+#theme,#account button {flex-shrink:0}
+.account-avatar {display:block;flex:none;width:36px;height:36px;object-fit:cover;border-radius:50%;box-shadow:0 0 0 1px var(--rule)}
 #account .who {max-width:150px;text-overflow:ellipsis;overflow:hidden;white-space:nowrap}
 main {padding:28px 0 46px;flex:1}
 .skyline {
@@ -245,7 +247,8 @@ td,th {text-align:left;padding:7px 10px;border-bottom:1px solid var(--rule);font
     nav {order:3;width:100%;grid-column:span 2;gap:26px;height:44px;font-size:14px}
     #account {gap:4px;font-size:13px}
     #account button,#account .btn {min-height:34px;font-size:13px;padding:4px 10px}
-    #account .who {max-width:25vw}
+    .account-avatar {width:30px;height:30px}
+    #account .who {max-width:min(25vw,calc(100vw - 378px))}
     .bar,main,footer {width:calc(100% - 28px)}
     footer {grid-template-columns:1fr 1fr}
     footer .filing {grid-column:1 / -1;grid-row:2}

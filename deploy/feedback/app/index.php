@@ -69,7 +69,7 @@ try {
         $enabled = $db->table('settings')->where('key','allow_sign_up')->value('value');
         respond(['ok' => $enabled === '0'], $enabled === '0' ? 200 : 503);
     }
-    $forum->authenticate();
+    $forum->authenticate($method === 'GET' && $path === '/feedback/session');
     if ($method === 'GET') {
         if ($path === '/feedback/session') respond($forum->sessionInfo());
         if ($path === '/feedback/topics') respond($forum->listing($_GET));

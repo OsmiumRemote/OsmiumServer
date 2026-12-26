@@ -77,7 +77,7 @@ final class Forum
         $this->grant = '';
     }
 
-    public function authenticate(): void
+    public function authenticate(bool $includeAvatar = false): void
     {
         $token = $_COOKIE[self::COOKIE] ?? '';
         if (!is_string($token) || !preg_match('/^[0-9a-f]{64}$/D', $token)) return;
@@ -86,7 +86,7 @@ final class Forum
         if (!$this->session) return;
         $this->grant = $this->bridge->open('grant:'.$sid, $this->session->grant_data);
         try {
-            $account = $this->bridge->call('account', ['grant' => $this->grant]);
+            $account = $this->bridge->call('account', ['grant' => $this->grant, 'includeAvatar' => $includeAvatar]);
         } catch (FeedbackError $error) {
             if ($error->status !== 401) throw $error;
             $this->discard();
@@ -136,7 +136,7 @@ final class Forum
         $draft = $this->readDraft();
         return [
             'user' => ['id' => $this->actor->id, 'name' => $this->identity['name'] ?: 'Osmium-'.$this->actor->id,
-                'admin' => $this->admin],
+                'avatar' => $this->identity['avatar'] ?? null, 'admin' => $this->admin],
             'csrf' => $this->bridge->csrf($this->session->sid),
             'captcha' => $this->identity['captcha'],
             'draft' => $draft
