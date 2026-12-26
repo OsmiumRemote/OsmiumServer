@@ -125,8 +125,8 @@ h3 {font-size:16px}
 @media(pointer:coarse) {.choice-option {min-height:46px;font-size:16px}}
 .tools input[type=search],.tools .choice-trigger {border:1px solid transparent;background:var(--soft);border-radius:22px;padding-inline:16px;font-size:14px}
 .tools .choice-trigger:hover,.tools .choice-trigger[aria-expanded=true] {background:var(--wash);border-color:var(--rule)}
-.tools button {background:var(--wash);color:var(--blue);border-color:transparent}
-.tools button:hover {background:var(--blue);color:var(--paper)}
+.tools button[type=submit] {background:var(--wash);color:var(--blue);border-color:transparent}
+.tools button[type=submit]:hover {background:var(--blue);color:var(--paper)}
 .tools input[type=search] {min-width:130px;flex:1}
 .tools .choice {max-width:170px}
 input,textarea {padding:8px 11px;min-width:0}
@@ -243,7 +243,7 @@ td,th {text-align:left;padding:7px 10px;border-bottom:1px solid var(--rule);font
     .heading p {font-size:13px}
     .tools {display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr) auto}
     .tools input[type=search] {grid-column:1 / span 2;grid-row:1}
-    .tools button {grid-column:3;grid-row:1}
+    .tools button[type=submit] {grid-column:3;grid-row:1}
     .tools .choice {max-width:none}
     .tools .choice:last-of-type {grid-column:2 / span 2}
     .panel:not(.list) {padding:16px}
