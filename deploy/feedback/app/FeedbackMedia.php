@@ -1,0 +1,170 @@
+<?php
+declare(strict_types=1);
+
+trait FeedbackMedia
+{
+    public function uploadImage(string $csrf): array
+    {
+        $this->validateWrite($csrf);
+        $this->rate('image', 16, 60);
+        $bytes = file_get_contents('php://input', false, null, 0, 5000000);
+        if (!$bytes || strlen($bytes) >= 5000000 || !str_starts_with($bytes, "\xff\xd8\xff") || !str_ends_with($bytes, "\xff\xd9")) {
+            throw new FeedbackError(422, 'image');
+        }
+        $info = @getimagesizefromstring($bytes);
+        if (!$info || $info[2] !== IMAGETYPE_JPEG || min($info[0], $info[1]) < 1 ||
+            max($info[0], $info[1]) > 4096 || $info[0] * $info[1] > 8388608) throw new FeedbackError(422, 'image');
+        $id = bin2hex(random_bytes(16));
+        $payload = $this->bridge->sealImage($id, $bytes);
+        $this->db->transaction(function () use ($id, $payload) {
+            $queue = $this->db->table('feedback_images')->whereNotNull('payload');
+            if ((clone $queue)->where('owner', $this->actor->id)->count() >= 12 ||
+                $queue->sum('bytes') + strlen($payload) > 256 * 1024 * 1024) throw new FeedbackError(429, 'slow');
+            $this->db->table('feedback_images')->insert([
+                'id' => $id, 'owner' => $this->actor->id, 'sid' => $this->session->sid,
+                'state' => 'draft', 'payload' => $payload, 'bytes' => strlen($payload),
+                'created' => time(), 'due' => time() + 600
+            ]);
+        }, 3);
+        return ['id' => $id];
+    }
+
+    private function draftImages(array $input): array
+    {
+        $ids = $input['images'] ?? [];
+        if (!is_array($ids) || !array_is_list($ids) || count($ids) > 4) throw new FeedbackError(422, 'image');
+        if (!$ids) return [];
+        foreach ($ids as $id) {
+            if (!is_string($id) || !preg_match('/^[a-f0-9]{32}$/D', $id)) throw new FeedbackError(422, 'image');
+        }
+        $available = $this->db->table('feedback_images')->where('state', 'draft')->where('sid', $this->session->sid)
+            ->where('owner', $this->actor->id)->where('due', '>', time())->whereIn('id', $ids)->count();
+        if ($available !== count($ids)) throw new FeedbackError(422, 'imageExpired');
+        return $ids;
+    }
+
+    private function publishImages(array $images, int $post): void
+    {
+        foreach ($images as $position => $id) {
+            $bound = $this->db->table('feedback_images')->where('id', $id)->where('state', 'draft')
+                ->where('owner', $this->actor->id)->where('sid', $this->session->sid)->where('due', '>', time())
+                ->update(['state' => 'pending', 'post' => $post, 'position' => $position, 'sid' => null, 'due' => time()]);
+            if (!$bound) throw new FeedbackError(422, 'imageExpired');
+        }
+    }
+
+    private function publishedImages(array $posts): array
+    {
+        $images = [];
+        $rows = $this->db->table('feedback_images')->whereIn('post', $posts)->orderBy('position')
+            ->get(['post', 'id', 'owner', 'state']);
+        foreach ($rows as $row) {
+            if ($row->state === 'approved') $images[$row->post][] = ['state' => 'approved', 'id' => $row->id];
+            elseif ($this->admin || $row->owner === $this->actor?->id) $images[$row->post][] = ['state' => $row->state];
+        }
+        return $images;
+    }
+
+    public function serveImage(string $id): never
+    {
+        $visible = $this->baseQuery()->join('posts as p', 'p.discussion_id', '=', 'f.topic')
+            ->join('feedback_images as i', 'i.post', '=', 'p.id')->where('i.id', $id)->where('i.state', 'approved')
+            ->whereNull('p.hidden_at')->where('p.is_private', 0)->where('p.type', 'comment')->exists();
+        if (!$visible) throw new FeedbackError(404, 'missing');
+        $result = $this->bridge->call('image-read', ['id' => $id]);
+        $image = base64_decode($result['image'] ?? '', true);
+        if (!$image || strlen($image) >= 5000000 || !str_starts_with($image, "\xff\xd8\xff") ||
+            !str_ends_with($image, "\xff\xd9")) throw new FeedbackError(503, 'unavailable');
+        header('Content-Type: image/jpeg');
+        header('Content-Length: '.strlen($image));
+        header('Cross-Origin-Resource-Policy: same-origin');
+        header("Content-Security-Policy: default-src 'none'; sandbox");
+        echo $image;
+        exit;
+    }
+
+    private function thumbnail(mixed $data): ?string
+    {
+        if (!is_string($data) || strlen($data) > 92000 ||
+            !preg_match('~^data:image/(?:png|jpeg|webp);base64,([a-zA-Z0-9+/]+={0,2})$~D', $data, $parts)) return null;
+        $bytes = base64_decode($parts[1], true);
+        if (!$bytes || strlen($bytes) > 65536) return null;
+        $size = @getimagesizefromstring($bytes);
+        if (!$size || !in_array($size[2], [IMAGETYPE_JPEG, IMAGETYPE_PNG, IMAGETYPE_WEBP], true) ||
+            min($size[0], $size[1]) < 1 || max($size[0], $size[1]) > 4096 || $size[0] * $size[1] > 4194304) return null;
+        $image = @imagecreatefromstring($bytes);
+        if (!$image) return null;
+        $side = min(imagesx($image), imagesy($image));
+        $width = min(96, $side);
+        $thumb = imagecreatetruecolor($width, $width);
+        imagealphablending($thumb, false);
+        imagesavealpha($thumb, true);
+        if (!imagecopyresampled($thumb, $image, 0, 0, intdiv(imagesx($image) - $side, 2),
+            intdiv(imagesy($image) - $side, 2), $width, $width, $side, $side)) return null;
+        ob_start();
+        try {
+            if (!imagewebp($thumb, null, 84)) return null;
+            $result = ob_get_contents();
+        } finally {
+            ob_end_clean();
+        }
+        return $result && strlen($result) <= 16384 ? 'data:image/webp;base64,'.base64_encode($result) : null;
+    }
+
+    private function authorAvatars(array $authors): object
+    {
+        $avatars = [];
+        if (!$authors) return (object) $avatars;
+        $people = $this->db->table('feedback_people')->whereIn('user_id', array_unique($authors))
+            ->limit(26)->pluck('uid', 'user_id')->all();
+        if (!$people) return (object) $avatars;
+        try {
+            $batch = $this->bridge->call('avatars', ['ids' => array_values($people)]);
+            foreach (array_keys($people) as $index => $person) {
+                $image = $this->thumbnail($batch['avatars'][$index] ?? null);
+                if ($image !== null) $avatars[$person] = $image;
+            }
+        } catch (Throwable) {
+            error_log('Feedback avatars temporarily unavailable');
+        }
+        return (object) $avatars;
+    }
+
+    private function githubLink(array $input, string $text): ?array
+    {
+        $url = $input['github'] ?? '';
+        if (!is_string($url) || strlen($url) > 512) throw new FeedbackError(422, 'github');
+        $url = trim($url);
+        $explicit = $url !== '';
+        if ($explicit && preg_match('~(?:github_pat_|gh[pousr]_|fb_|w?[ls]t_)[a-zA-Z0-9_-]{20,}~i', $url)) {
+            throw new FeedbackError(422, 'secret');
+        }
+        if (!$explicit) {
+            if (!preg_match('!https://github\.com/[a-z0-9._+%/@~#-]+!i', $text, $match)) return null;
+            $url = rtrim($match[0], '.');
+        }
+        $pattern = '!^https://github\.com/([a-z0-9][a-z0-9-]{0,38})/([a-z0-9._-]{1,100})((?:/[a-z0-9._+%@~-]+)*/?)(?:#[a-z0-9._:-]+)?$!iD';
+        if (strlen($url) > 512 || !preg_match($pattern, $url, $parts) || trim($parts[2], '.') === '' ||
+            preg_match('~(?:^|/)\.{1,2}(?:/|$)|%(?:2e|2f|5c|25|0[0-9a-f]|1[0-9a-f]|7f)|%(?![a-f0-9]{2})~i', $parts[3])) {
+            if ($explicit) throw new FeedbackError(422, 'github');
+            return null;
+        }
+        $issue = preg_match('~^/(?:issues|pull)/([1-9][0-9]{0,9})(?:/|$)~i', $parts[3], $issueId) ? (int) $issueId[1] : 0;
+        return ['url' => $url, 'owner' => $parts[1], 'repo' => $parts[2], 'issue' => $issue];
+    }
+
+    private function githubPreview(array $link): array
+    {
+        $result = ['url' => $link['url'], 'title' => '', 'description' => '', 'thumbnail' => null];
+        unset($link['url']);
+        try {
+            $details = $this->bridge->call('github', ['grant' => $this->grant] + $link);
+            $result['title'] = mb_substr((string) ($details['title'] ?? ''), 0, 120);
+            $result['description'] = mb_substr((string) ($details['description'] ?? ''), 0, 180);
+            $result['thumbnail'] = $this->thumbnail($details['thumbnail'] ?? null);
+        } catch (Throwable) {
+            error_log('GitHub preview temporarily unavailable');
+        }
+        return $result;
+    }
+}

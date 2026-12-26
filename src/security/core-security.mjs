@@ -1,4 +1,5 @@
 import { readFileSync } from "node:fs";
+import { createConnection } from "node:net";
 import { createHash, createPrivateKey, createPublicKey, sign as signData, verify as verifySignature } from "node:crypto";
 import { parseEnv } from "node:util";
 import { readServiceText, verificationState } from "../hot/shared.mjs";
@@ -2459,6 +2460,10 @@ ${isAndroidHint ? `<script nonce="${nonce}">
   const feedbackTickets = new Map();
   const feedbackNonces = new Map();
   const feedbackMail = new Map();
+  const feedbackPreviews = new Map();
+  const feedbackImages = new Map();
+  const feedbackReads = new Map();
+  let feedbackImageBytes = 0, feedbackReviewer = 0, reviewingFeedback = false;
   const feedbackOrigin = "https://feedback.osmium.org.cn";
   const feedbackPlatforms = new Set(["windows", "macos", "linux", "android", "ios", "harmony", "web"]);
   const metricLimits = [0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1000, 60000, 1000, 1000000, 1, 1, 1, 1, 1, 1, 1];
@@ -2476,6 +2481,132 @@ ${isAndroidHint ? `<script nonce="${nonce}">
     for (const [key, item] of map) {
       if (item.expires > now) break;
       map.delete(key);
+    }
+  }
+
+  function jpegBytes(value) {
+    if (typeof value !== "string" || value.length > 6_666_668) return null;
+    const bytes = Buffer.from(value, "base64");
+    if (bytes.length < 16 || bytes.length >= 5_000_000 || bytes.toString("base64") !== value ||
+        bytes.readUInt16BE(0) !== 0xffd8 || bytes.readUInt16BE(bytes.length - 2) !== 0xffd9) return null;
+    return bytes;
+  }
+
+  async function reviewFeedbackImage(env, image) {
+    const paths = (env.OSMIUM_IMAGE_REVIEW_SOCKETS || "/run/osmium-review-1/review.sock,/run/osmium-review-2/review.sock")
+      .split(",").map(value => value.trim()).filter(Boolean);
+    if (!paths.length || !env.IMAGE_REVIEWS || reviewingFeedback) throw new Error("Image review busy");
+    reviewingFeedback = true;
+    const prefix = "data:image/jpeg;base64,";
+    try {
+      return await new Promise((resolve, reject) => {
+        const socket = createConnection({ path: paths[feedbackReviewer++ % paths.length] });
+        const timer = setTimeout(fail, 125000);
+        let pending = "", checked = false, allowed = false;
+        function finish(value) {
+          clearTimeout(timer);
+          socket.destroy();
+          resolve(value);
+        }
+        function fail() {
+          clearTimeout(timer);
+          socket.destroy();
+          reject(new Error("Feedback review unavailable"));
+        }
+        socket.once("error", fail);
+        socket.once("close", fail);
+        socket.once("connect", () => socket.write(JSON.stringify({ kind: "feedback", image: prefix + image }) + "\n"));
+        socket.setEncoding("utf8");
+        socket.on("data", chunk => {
+          pending += chunk;
+          if (pending.length > 6_668_000) return fail();
+          if (!chunk.includes("\n")) return;
+          try {
+            const result = JSON.parse(pending);
+            pending = "";
+            if (!checked && result.stage === "text" && typeof result.text === "string" && result.text.length <= 4096) {
+              const policy = openLayoutModeration();
+              checked = true;
+              allowed = !policy.rejectedText(result.text) && policy.maskFeedbackText(result.text) === result.text;
+              socket.write(JSON.stringify({ allow: allowed }) + "\n");
+            } else if (result.outcome === "rejected" && ["format", "exposure", "text", "guard"].includes(result.stage)) {
+              finish(null);
+            } else if (checked && allowed && result.stage === "guard" && result.outcome === "approved" &&
+                typeof result.image === "string" && result.image.startsWith(prefix)) {
+              const bytes = jpegBytes(result.image.slice(prefix.length));
+              if (!bytes) return fail();
+              finish(bytes);
+            } else fail();
+          } catch { fail(); }
+        });
+      });
+    } finally {
+      reviewingFeedback = false;
+    }
+  }
+
+  function forgetFeedbackImage(id) {
+    const image = feedbackImages.get(id);
+    if (image) feedbackImageBytes -= image.bytes.length;
+    feedbackImages.delete(id);
+  }
+
+  async function readFeedbackImage(pool, key, id, aad) {
+    const cached = feedbackImages.get(id);
+    if (cached?.expires > Date.now()) return cached.bytes;
+    if (feedbackReads.has(id)) return feedbackReads.get(id);
+    if (feedbackReads.size >= 6) throw new Error("Image reads busy");
+    const pending = (async () => {
+      const { blob } = await pool.call("feedback-read", { id }, 18000);
+      if (typeof blob !== "string" || blob.length > 6_666_704) throw new Error("Invalid image response");
+      const packed = Buffer.from(blob, "base64");
+      if (packed.length < 44 || packed.length >= 5_000_028) throw new Error("Invalid image size");
+      const bytes = Buffer.from(await crypto.subtle.decrypt({
+        name: "AES-GCM", iv: packed.subarray(0, 12), additionalData: aad
+      }, key, packed.subarray(12)));
+      if (bytes.readUInt16BE(0) !== 0xffd8 || bytes.readUInt16BE(bytes.length - 2) !== 0xffd9) throw new Error("Invalid image");
+      forgetFeedbackImage(id);
+      while (feedbackImages.size >= 128 || feedbackImageBytes + bytes.length > 24 * 1024 * 1024) {
+        forgetFeedbackImage(feedbackImages.keys().next().value);
+      }
+      feedbackImages.set(id, { bytes, expires: Date.now() + 60000 });
+      feedbackImageBytes += bytes.length;
+      return bytes;
+    })();
+    feedbackReads.set(id, pending);
+    try { return await pending; } finally { feedbackReads.delete(id); }
+  }
+
+  async function feedbackImage(env, keys, data) {
+    const { id, action } = data;
+    if (typeof id !== "string" || !/^[0-9a-f]{32}$/.test(id)) return errJson(400, ERR.INVALID_INPUT);
+    const pool = env.ACCOUNT_STORAGE?.pool;
+    if (!pool?.call) return okJson(ERR.OK, { state: "unavailable" });
+    const aad = encoder.encode("osmium:feedback-image:v1:" + id);
+    try {
+      if (action === "image-remove") {
+        forgetFeedbackImage(id);
+        const result = await pool.call("feedback-remove", { id }, 10000);
+        return okJson(ERR.OK, { deleted: result.deleted === true });
+      }
+      if (action === "image-read") {
+        const bytes = await readFeedbackImage(pool, keys.dataAesKey, id, aad);
+        return okJson(ERR.OK, { image: bytes.toString("base64") }, 200, { "Cache-Control": "private, no-store" });
+      }
+      if (action !== "image-review" || !jpegBytes(data.image) || typeof data.owner !== "string" ||
+          !await env.DB.prepare("SELECT 1 FROM users WHERE id=? AND locked=0").bind(data.owner).first()) {
+        return okJson(ERR.OK, { state: "rejected" });
+      }
+      const image = await reviewFeedbackImage(env, data.image);
+      if (!image) return okJson(ERR.OK, { state: "rejected" });
+      const iv = crypto.getRandomValues(new Uint8Array(12));
+      const encrypted = await crypto.subtle.encrypt({ name: "AES-GCM", iv, additionalData: aad }, keys.dataAesKey, image);
+      const packed = Buffer.concat([iv, Buffer.from(encrypted)]);
+      const result = await pool.call("feedback-put", { id, blob: packed.toString("base64") }, 25000);
+      if (result.digest !== createHash("sha256").update(packed).digest("hex")) throw new Error("Invalid image acknowledgement");
+      return okJson(ERR.OK, { state: "approved" });
+    } catch {
+      return okJson(ERR.OK, { state: "unavailable" });
     }
   }
 
@@ -2505,6 +2636,72 @@ ${isAndroidHint ? `<script nonce="${nonce}">
       CASE WHEN ? THEN u.avatar_enc END AS avatar_enc
       FROM users u JOIN user_devices d ON d.user_id=u.id WHERE u.id=? AND d.device_id=?
       AND d.stoken_expires_at>? AND u.locked=0`).bind(includeAvatar ? 1 : 0, uid, device, Math.floor(now / 1000)).first();
+  }
+
+  async function publishedAvatar(row, keys) {
+    if (!row?.avatar_enc) return null;
+    const avatar = await decryptField(keys.dataAesKey, row.avatar_enc, row.id).catch(() => null);
+    return validateAndCheckAvatarDataUri(avatar).value ?? null;
+  }
+
+  async function feedbackAvatars(env, keys, ids) {
+    if (!Array.isArray(ids) || !ids.length || ids.length > 26 || new Set(ids).size !== ids.length ||
+        ids.some(id => typeof id !== "string" || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(id))) {
+      return errJson(400, ERR.INVALID_INPUT);
+    }
+    const slots = ids.map(() => "?").join(",");
+    const rows = await env.DB.prepare("SELECT id,avatar_enc FROM users WHERE locked=0 AND avatar_enc IS NOT NULL AND id IN (" + slots + ")")
+      .bind(...ids).all();
+    const byId = new Map(rows.results.map(row => [row.id, row]));
+    const avatars = await Promise.all(ids.map(id => publishedAvatar(byId.get(id), keys)));
+    return okJson(ERR.OK, { avatars }, 200, { "Cache-Control": "private, no-store" });
+  }
+
+  async function githubThumbnail(id, signal) {
+    if (!Number.isSafeInteger(id) || id < 1) return null;
+    const response = await fetch("https://avatars.githubusercontent.com/u/" + id + "?s=96", { redirect: "error", signal });
+    const mime = response.headers.get("content-type")?.split(";")[0].trim().toLowerCase();
+    if (!response.ok || !["image/jpeg", "image/png", "image/webp"].includes(mime) ||
+        Number(response.headers.get("content-length")) > MAX_AVATAR_BYTES) {
+      await response.body?.cancel();
+      return null;
+    }
+    const parts = [];
+    let size = 0;
+    for await (const bytes of response.body) {
+      size += bytes.byteLength;
+      if (size > MAX_AVATAR_BYTES) return null;
+      parts.push(bytes);
+    }
+    const image = "data:" + mime + ";base64," + Buffer.concat(parts, size).toString("base64");
+    return validateAndCheckAvatarDataUri(image).value ?? null;
+  }
+
+  async function githubPreview({ owner, repo, issue }, now) {
+    if (typeof owner !== "string" || !/^[a-z0-9][a-z0-9-]{0,38}$/i.test(owner) ||
+        typeof repo !== "string" || !/^[a-z0-9_.-]{1,100}$/i.test(repo) || /^\.+$/.test(repo) ||
+        !Number.isSafeInteger(issue) || issue < 0 || issue > 9999999999) return errJson(400, ERR.INVALID_INPUT);
+    const path = owner + "/" + repo + (issue ? "/issues/" + issue : "");
+    const key = path.toLowerCase();
+    pruneFeedback(feedbackPreviews, now);
+    const cached = feedbackPreviews.get(key);
+    if (cached) return okJson(ERR.OK, cached.value);
+    const signal = AbortSignal.timeout(2400);
+    const response = await fetch("https://api.github.com/repos/" + path, {
+      headers: { Accept: "application/vnd.github+json", "User-Agent": "OsmiumFeedback" },
+      redirect: "error", signal
+    });
+    const item = JSON.parse(await readServiceText(response, 131072));
+    const clean = (text, limit) => typeof text === "string" ?
+      openLayoutModeration().maskFeedbackText(Array.from(text.replace(/[\p{C}\s]+/gu, " ").trim()).slice(0, limit).join("")) : "";
+    const preview = {
+      title: clean(issue ? item.title : item.full_name, 120),
+      description: clean(issue ? item.body : item.description, 180),
+      thumbnail: await githubThumbnail(issue ? item.user?.id : item.owner?.id, signal).catch(() => null)
+    };
+    if (feedbackPreviews.size >= 96) feedbackPreviews.delete(feedbackPreviews.keys().next().value);
+    feedbackPreviews.set(key, { value: preview, expires: now + 600000 });
+    return okJson(ERR.OK, preview);
   }
 
   async function issueFeedbackTicket(hub, context) {
@@ -2592,7 +2789,9 @@ ${isAndroidHint ? `<script nonce="${nonce}">
         !/^[a-f0-9]{32}$/.test(nonce) || !/^[a-f0-9]{64}$/.test(signature)) return denied();
     const settings = feedbackSettings(env);
     if (!settings) return denied();
-    const { parsed: data, bytes } = await readJsonBody(request, 16384);
+    const imageUpload = new URL(request.url).pathname === "/api/internal/feedback/image";
+    const { parsed: data, bytes } = await readJsonBody(request, imageUpload ? 6_668_000 : 16384);
+    if (!isPlainObject(data) || imageUpload !== (data.action === "image-review")) return denied();
     const signed = "osmium-feedback-v1\n" + stamp + "\n" + nonce + "\n" + createHash("sha256").update(bytes).digest("hex");
     const mac = await hmacSha256RawHex(settings.secret, signed);
     if (!timingSafeEqualStr(mac, signature)) return denied();
@@ -2610,6 +2809,8 @@ ${isAndroidHint ? `<script nonce="${nonce}">
     }
     const cfg = getConfig(env);
     const keys = await getKeyRing(cfg.appSecret);
+    if (data.action === "avatars") return feedbackAvatars(env, keys, data.ids);
+    if (["image-review", "image-read", "image-remove"].includes(data.action)) return feedbackImage(env, keys, data);
     if (data.action === "notify") return feedbackNotification(env, cfg, keys, settings, data, now);
     let draft;
     if (data.action === "redeem") {
@@ -2625,9 +2826,8 @@ ${isAndroidHint ? `<script nonce="${nonce}">
     if (data.action === "account" || data.action === "redeem") {
       let name = await decryptField(keys.dataAesKey, row.username_enc, row.id);
       if (/[@\r\n]|(?:\d{1,3}\.){3}\d{1,3}/.test(name)) name = "";
-      const avatar = row.avatar_enc ? await decryptField(keys.dataAesKey, row.avatar_enc, row.id).catch(() => null) : null;
       return okJson(ERR.OK, { uid: row.id, name: name.slice(0, 60),
-        ...(includeAvatar && { avatar: validateAndCheckAvatarDataUri(avatar).value ?? null }),
+        ...(includeAvatar && { avatar: await publishedAvatar(row, keys) }),
         admin: Boolean(settings.admin && row.id === settings.admin &&
           row.has_email && timingSafeEqualStr(settings.adminEmail, row.email_hmac)),
         captcha: cfg.geetestId, ...(draft && { draft }) });
@@ -2635,8 +2835,15 @@ ${isAndroidHint ? `<script nonce="${nonce}">
     if (data.action === "captcha") {
       if (!hub._checkIpRate("forum-captcha:" + row.id, 30, 60000, now).ok) return errJson(429, ERR.RATE_LIMITED);
       if (!isPlainObject(data.validation)) return denied();
+      if (data.comment !== undefined && (typeof data.comment !== "string" || !data.comment.trim() ||
+          Array.from(data.comment).length > 2500)) return errJson(400, ERR.INVALID_INPUT);
       await verifyGeetestV4(cfg.geetestId, cfg.geetestKey, data.validation, true);
-      return okJson(ERR.OK, { verified: true });
+      return okJson(ERR.OK, { verified: true,
+        ...(data.comment !== undefined && { comment: openLayoutModeration().maskFeedbackText(data.comment) }) });
+    }
+    if (data.action === "github") {
+      if (!hub._checkIpRate("forum-github:" + row.id, 20, 60000, now).ok) return errJson(429, ERR.RATE_LIMITED);
+      return githubPreview(data, now).catch(() => okJson(ERR.OK, {}));
     }
     return denied();
   }

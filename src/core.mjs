@@ -2846,7 +2846,9 @@ var OsmiumSignalingHub = class extends DurableObject {
     }
   }
   async _handleHttpApi(request, url) {
-    if (url.pathname === "/api/internal/feedback") return this._handleFeedbackBridge(request);
+    if (url.pathname === "/api/internal/feedback" || url.pathname === "/api/internal/feedback/image") {
+      return this._handleFeedbackBridge(request);
+    }
     if (url.pathname === "/api/legal" || url.pathname.startsWith("/api/legal/")) return serveLegal(request, url);
     const context = await this._prepareHttpApi(request, url);
     if (context instanceof Response) return context;

@@ -73,6 +73,7 @@ export function createBusiness(shared, pin) {
   }
 
   function bodyLimit(path) {
+    if (path === "/api/internal/feedback/image") return 6_668_000;
     if (path === messageReadPath) return messageReadBodyLimit;
     if (path === "/api/account/layout-exchange/submit") return submissionBodyLimit;
     if (path === deviceAnnotationsPath) return deviceAnnotationsBodyLimit;

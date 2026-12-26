@@ -45,6 +45,39 @@ CREATE INDEX IF NOT EXISTS feedback_supplement_expiry ON feedback_supplements(pu
 CREATE TABLE IF NOT EXISTS feedback_staff_posts (
     post INTEGER PRIMARY KEY REFERENCES posts(id) ON DELETE CASCADE
 );
+CREATE TABLE IF NOT EXISTS feedback_github (
+    post INTEGER PRIMARY KEY REFERENCES posts(id) ON DELETE CASCADE,
+    url TEXT NOT NULL,
+    title TEXT NOT NULL,
+    description TEXT NOT NULL,
+    thumbnail TEXT
+);
+CREATE TABLE IF NOT EXISTS feedback_images (
+    id TEXT PRIMARY KEY,
+    owner INTEGER NOT NULL REFERENCES users(id),
+    sid TEXT,
+    post INTEGER REFERENCES posts(id) ON DELETE CASCADE,
+    position INTEGER NOT NULL DEFAULT 0,
+    state TEXT NOT NULL CHECK(state IN ('draft','pending','approved','rejected','unavailable')),
+    payload TEXT,
+    bytes INTEGER NOT NULL,
+    created INTEGER NOT NULL,
+    due INTEGER NOT NULL,
+    attempts INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS feedback_images_post ON feedback_images(post,position);
+CREATE INDEX IF NOT EXISTS feedback_images_staging ON feedback_images(owner,created) WHERE payload IS NOT NULL;
+CREATE INDEX IF NOT EXISTS feedback_images_due ON feedback_images(state,due) WHERE payload IS NOT NULL;
+CREATE TABLE IF NOT EXISTS feedback_image_removals (
+    id TEXT PRIMARY KEY,
+    due INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS feedback_image_removals_due ON feedback_image_removals(due);
+CREATE TRIGGER IF NOT EXISTS feedback_images_deleted AFTER DELETE ON feedback_images
+WHEN OLD.state IN ('pending','approved','unavailable')
+BEGIN
+    INSERT OR IGNORE INTO feedback_image_removals(id) VALUES(OLD.id);
+END;
 CREATE TABLE IF NOT EXISTS feedback_notifications (
     post INTEGER PRIMARY KEY REFERENCES posts(id) ON DELETE CASCADE,
     topic INTEGER NOT NULL REFERENCES feedback_topics(topic) ON DELETE CASCADE,

@@ -7,6 +7,10 @@ if (($argv[1] ?? '') === 'worker') {
     require __DIR__.'/worker.php';
     exit;
 }
+if (($argv[1] ?? '') === 'media') {
+    require __DIR__.'/media-worker.php';
+    exit;
+}
 if (!is_file('/data/config.php')) {
     if (is_file('forum.sqlite')) {
         throw new RuntimeException('Existing Flarum database has no configuration');

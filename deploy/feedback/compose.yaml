@@ -64,3 +64,18 @@ services:
       timeout: 6s
       retries: 3
       start_period: 60s
+  media:
+    <<: *base
+    command: [media]
+    depends_on:
+      forum:
+        condition: service_healthy
+    mem_limit: 256m
+    cpus: 0.6
+    pids_limit: 8
+    healthcheck:
+      test: ["CMD", "php", "/opt/feedback/health.php", "media"]
+      interval: 30s
+      timeout: 6s
+      retries: 3
+      start_period: 30s

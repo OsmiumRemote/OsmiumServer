@@ -11,6 +11,7 @@ import select
 import socket
 import socketserver
 import subprocess
+import threading
 import time
 from pathlib import Path
 
@@ -160,6 +161,20 @@ def prepare(data, kind="avatar"):
     if not match:
         raise ValueError("Invalid encoding")
     raw = base64.b64decode(match[2], validate=True)
+    if kind == "feedback":
+        if match[1] != "jpeg" or not 16 <= len(raw) < 5_000_000:
+            raise ValueError("Invalid feedback image")
+        with Image.open(io.BytesIO(raw), formats=["JPEG"]) as source:
+            if max(source.size) > 4096 or source.width * source.height > 8_388_608 or min(source.size) < 1:
+                raise ValueError("Invalid feedback dimensions")
+            flat = ImageOps.exif_transpose(source).convert("RGB")
+        for quality in (92, 85, 76, 64):
+            stream = io.BytesIO()
+            flat.save(stream, format="JPEG", quality=quality, optimize=True)
+            if stream.tell() < 5_000_000:
+                with Image.open(io.BytesIO(stream.getvalue())) as normalized:
+                    return normalized.convert("RGB"), encode(stream.getvalue(), "jpeg")
+        raise ValueError("Cannot normalize feedback image")
     icon = kind == "layout_icon"
     if not 16 <= len(raw) <= (98304 if icon else 65536):
         raise ValueError("Invalid length")
@@ -187,9 +202,9 @@ def prepare(data, kind="avatar"):
     return image, encode(stream.getvalue(), fmt.lower())
 
 
-def visual_input(image):
+def visual_input(image, size=448):
     from PIL import Image, ImageOps
-    frame = ImageOps.contain(image, (448, 448), Image.Resampling.LANCZOS)
+    frame = ImageOps.contain(image, (size, size), Image.Resampling.LANCZOS)
     stream = io.BytesIO()
     frame.save(stream, format="PNG")
     return encode(stream.getvalue(), "png")
@@ -212,7 +227,7 @@ class Pipeline:
 
     def review(self, request, text_allowed):
         from PIL import Image
-        if request.get("kind") not in ("avatar", "layout_icon"):
+        if request.get("kind") not in ("avatar", "layout_icon", "feedback"):
             raise ValueError("Unknown use")
         try:
             image, candidate = prepare(request["image"], request["kind"])
@@ -221,7 +236,9 @@ class Pipeline:
         if self.exposure.matches(image):
             return {"outcome": "rejected", "stage": "exposure"}
         picture = visual_input(image)
-        text = self.ocr.infer(picture, "Extract the text in the image.", 256)
+        document = request["kind"] == "feedback"
+        text = self.ocr.infer(visual_input(image, 1280) if document else picture,
+                              "Extract the text in the image.", 768 if document else 256)
         if len(text) > 2048 or not text_allowed(text):
             return {"outcome": "rejected", "stage": "text"}
         verdict = self.guard.infer(picture, "", 96, thinking_type="fast")
@@ -251,15 +268,30 @@ class Handler(socketserver.StreamRequestHandler):
             raise ValueError("Invalid policy response")
         return response["allow"]
 
+    def keep_alive(self, done):
+        for _ in range(8):
+            if done.wait(15):
+                return
+            try:
+                self.server.lease.sendall(b"\x01")
+            except OSError:
+                return
+
     def handle(self):
+        done = threading.Event()
         try:
-            self.send(self.server.pipeline.review(self.receive(132000), self.text_allowed))
+            request = self.receive(6_668_000)
+            if request.get("kind") == "feedback":
+                threading.Thread(target=self.keep_alive, args=(done,), daemon=True).start()
+            self.send(self.server.pipeline.review(request, self.text_allowed))
         except Exception as error:
             print("review unavailable", type(error).__name__, flush=True)
             try:
                 self.send({"outcome": "retry"})
             except OSError:
                 pass
+        finally:
+            done.set()
 
 
 class ReviewServer(socketserver.UnixStreamServer):
@@ -276,6 +308,7 @@ def serve(args, owner):
             path.unlink()
         with ReviewServer(str(path), Handler) as server:
             server.owner = owner.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12)
+            server.lease = owner
             os.chmod(path, 0o660)
             server.pipeline = pipeline
             server.timeout = 1

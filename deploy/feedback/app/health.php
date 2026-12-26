@@ -2,6 +2,9 @@
 declare(strict_types=1);
 
 if (!is_file('/data/forum.sqlite') || !is_file('/data/config.php')) exit(1);
+if (($argv[1] ?? '') === 'media') {
+    exit(is_file('/tmp/pulse') && filemtime('/tmp/pulse') >= time() - 190 ? 0 : 1);
+}
 if (($argv[1] ?? '') === 'worker') {
     exit(is_file('/tmp/pulse') && filemtime('/tmp/pulse') >= time() - 150 ? 0 : 1);
 }

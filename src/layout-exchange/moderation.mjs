@@ -27,6 +27,47 @@ export function openLayoutModeration() {
   }
   if (!han.size || !latin.size) throw new Error("Missing layout moderation dictionaries");
 
+  const segments = new Intl.Segmenter("zh", { granularity: "grapheme" });
+  const longestWord = Math.max(...Array.from(wholeWords, word => word.length));
+
+  function maskFeedbackText(text) {
+    const parts = [], offsets = [], compactOffsets = [];
+    let value = "", joined = "";
+    for (const { segment } of segments.segment(text)) {
+      const index = parts.push(segment) - 1;
+      const normalized = normalize(segment).normalize("NFKD").replace(/\p{M}/gu, "");
+      const letters = compact(normalized);
+      value += normalized;
+      joined += letters;
+      for (let i = 0; i < normalized.length; i++) offsets.push(index);
+      for (let i = 0; i < letters.length; i++) compactOffsets.push(index);
+    }
+    for (let i = 0; i < joined.length;) {
+      const point = joined.codePointAt(i);
+      const words = han.get(point);
+      if (words) for (const word of words) {
+        if (!joined.startsWith(word, i)) continue;
+        for (let j = i; j < i + word.length; j++) parts[compactOffsets[j]] = "*";
+      }
+      i += point > 0xffff ? 2 : 1;
+    }
+    const tokens = Array.from(value.matchAll(/[\p{Script=Latin}\p{N}]+/gu));
+    for (let i = 0; i < tokens.length; i++) {
+      let phrase = "";
+      for (let j = i; j < tokens.length; j++) {
+        if (j > i && /\p{L}/u.test(value.slice(tokens[j - 1].index + tokens[j - 1][0].length, tokens[j].index))) break;
+        phrase += tokens[j][0];
+        if (phrase.length > longestWord) break;
+        if (!wholeWords.has(phrase)) continue;
+        for (let k = i; k <= j; k++) {
+          const token = tokens[k];
+          for (let n = 0; n < token[0].length; n++) parts[offsets[token.index + n]] = "*";
+        }
+      }
+    }
+    return parts.join("");
+  }
+
   function matches(text) {
     if (!text) return false;
     const value = normalize(text);
@@ -67,6 +108,6 @@ export function openLayoutModeration() {
     return matches(layout.name) || matches(game) || matches(description) || rejectedButtons(layout);
   }
 
-  moderation = Object.freeze({ rejectedText: matches, rejectedUsername, rejectedButtons, rejectedSubmission });
+  moderation = Object.freeze({ rejectedText: matches, rejectedUsername, rejectedButtons, rejectedSubmission, maskFeedbackText });
   return moderation;
 }

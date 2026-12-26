@@ -45,19 +45,44 @@ final class Bridge
         return hash_hmac('sha256', 'csrf:'.$sid, $this->storageKey);
     }
 
+    public function sealImage(string $id, string $bytes): string
+    {
+        $iv = random_bytes(SODIUM_CRYPTO_AEAD_XCHACHA20POLY1305_IETF_NPUBBYTES);
+        return base64_encode($iv.sodium_crypto_aead_xchacha20poly1305_ietf_encrypt($bytes, 'image:'.$id, $iv, $this->storageKey));
+    }
+
+    public function openImage(string $id, string $payload): string
+    {
+        $bytes = base64_decode($payload, true);
+        $n = SODIUM_CRYPTO_AEAD_XCHACHA20POLY1305_IETF_NPUBBYTES;
+        if (!$bytes || strlen($bytes) <= $n) throw new RuntimeException('Invalid image');
+        $photo = sodium_crypto_aead_xchacha20poly1305_ietf_decrypt(substr($bytes, $n), 'image:'.$id,
+            substr($bytes, 0, $n), $this->storageKey);
+        if (!$photo || strlen($photo) >= 5000000) throw new RuntimeException('Invalid image');
+        return $photo;
+    }
+
     public function call(string $action, array $params = []): array
     {
         $body = json_encode(['action' => $action] + $params, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
-        if (strlen($body) > 16384) throw new FeedbackError(413, 'limit');
+        $review = $action === 'image-review';
+        if (strlen($body) > ($review ? 6668000 : 16384)) throw new FeedbackError(413, 'limit');
         $stamp = time();
         $nonce = bin2hex(random_bytes(16));
         $signature = hash_hmac('sha256', "osmium-feedback-v1\n$stamp\n$nonce\n".hash('sha256', $body), $this->secret);
-        $request = curl_init('http://localhost/api/internal/feedback');
+        $request = curl_init('http://localhost/api/internal/feedback'.($review ? '/image' : ''));
         curl_setopt_array($request, [
             CURLOPT_UNIX_SOCKET_PATH => '/bridge/main.sock',
             CURLOPT_PROXY => '',
             CURLOPT_CONNECTTIMEOUT => 2,
-            CURLOPT_TIMEOUT => $action === 'notify' ? 32 : 13,
+            CURLOPT_TIMEOUT => match ($action) {
+                'notify' => 32,
+                'avatars' => 2,
+                'github' => 4,
+                'image-review' => 160,
+                'image-read' => 22,
+                default => 13
+            },
             CURLOPT_FOLLOWLOCATION => false,
             CURLOPT_RETURNTRANSFER => true,
             CURLOPT_POST => true,
@@ -75,7 +100,13 @@ final class Bridge
         if ($status === 403 || $status === 401) {
             throw $action === 'captcha' ? new FeedbackError(403, 'captcha') : new FeedbackError(401, 'login');
         }
-        $limit = $action === 'account' && ($params['includeAvatar'] ?? false) === true ? 98304 : 65536;
+        $limit = match ($action) {
+            'avatars' => 26 * 92160,
+            'github' => 98304,
+            'image-read' => 6668000,
+            'account' => ($params['includeAvatar'] ?? false) === true ? 98304 : 65536,
+            default => 65536
+        };
         if ($status !== 200 || !is_string($response) || strlen($response) > $limit) {
             throw new FeedbackError(503, 'unavailable');
         }

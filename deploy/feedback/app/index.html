@@ -8,9 +8,10 @@
 <title>Osmium反馈社区</title>
 <link rel="icon" href="/logo.png">
 <script src="/theme.js"></script>
-<link rel="stylesheet" href="/blueaka.css">
+<link rel="stylesheet" href="/blueaka.css?v=2">
 <link rel="stylesheet" href="/style.css">
-<script defer src="/app.js"></script>
+<script type="module" src="/app.js"></script>
+<script type="module" src="/effects.js"></script>
 </head>
 <body>
 <img class="wallpaper" data-src="/background?v=WALLPAPER_ID" alt="" aria-hidden="true" decoding="async" fetchpriority="low">
@@ -31,13 +32,22 @@
 </header>
 <main id="main" aria-live="polite"><div class="wait">正在加载反馈…</div></main>
 <footer>
-  <a href="/THEME-LICENSES">Blue Archive / OXO</a>
+  <span class="licenses"><a href="/THEME-LICENSES">Blue Archive / OXO</a> - <a href="/EFFECT-LICENSES">ba-click-fx</a></span>
   <a class="filing" href="https://beian.miit.gov.cn/" target="_blank" rel="noopener noreferrer">吉ICP备2026012278号-2</a>
   <span>Powered by Flarum</span>
 </footer>
 <div id="toast" role="alert" hidden></div>
 <dialog id="verify"><div class="heading"><h2>发布前请完成人机验证</h2><button type="button" id="cancel-check" aria-label="关闭验证">取消</button></div><div id="challenge"></div></dialog>
 <dialog id="private"><div class="heading"><h2>脱敏日志</h2><button type="button" id="close-logs">关闭</button></div><div id="log-body"></div></dialog>
+<dialog id="remove" aria-labelledby="remove-title" aria-describedby="remove-description">
+  <h2 id="remove-title"></h2>
+  <p id="remove-description"></p>
+  <div class="actions"><button type="button" id="cancel-remove" autofocus>取消</button><button type="button" id="accept-remove" class="danger">确认删除</button></div>
+</dialog>
+<dialog id="picture" aria-label="图片预览">
+  <button type="button" id="close-picture" aria-label="关闭图片预览">关闭</button>
+  <img alt="反馈图片">
+</dialog>
 <noscript>请开启JavaScript后使用反馈社区。</noscript>
 </body>
 </html>

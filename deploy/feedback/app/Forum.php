@@ -2,17 +2,24 @@
 declare(strict_types=1);
 
 use Flarum\Api\Client;
+use Flarum\Foundation\DispatchEventsTrait;
 use Flarum\Group\Group;
 use Flarum\User\User;
 use Illuminate\Database\ConnectionInterface;
+use Illuminate\Contracts\Events\Dispatcher;
 
 require_once __DIR__.'/Topics.php';
+require_once __DIR__.'/FeedbackMedia.php';
+require_once __DIR__.'/FeedbackRemoval.php';
 require_once __DIR__.'/Diagnostics.php';
 
 final class Forum
 {
     use Topics;
+    use FeedbackMedia;
+    use FeedbackRemoval;
     use Diagnostics;
+    use DispatchEventsTrait;
 
     public const ORIGIN = 'https://feedback.osmium.org.cn';
     private const COOKIE = '__Host-osmium_feedback';
@@ -23,12 +30,15 @@ final class Forum
     private ?array $identity = null;
     private string $grant = '';
     private bool $admin = false;
+    private readonly Dispatcher $events;
 
     public function __construct(
         private readonly ConnectionInterface $db,
         private readonly Client $client,
         private readonly Bridge $bridge
-    ) {}
+    ) {
+        $this->events = User::getEventDispatcher();
+    }
 
     public function syncPerson(string $uid, bool $admin, ?string $displayName = null): int
     {
@@ -102,8 +112,15 @@ final class Forum
         $this->admin = $account['admin'] === true;
         if ($this->admin !== $this->actor->isAdmin() || $person->display_name !== ($account['name'] ?: 'Osmium-'.$person->user_id)) {
             $this->db->transaction(fn () => $this->syncPerson($account['uid'], $this->admin, $account['name']));
+            FeedbackCache::invalidate();
             $this->actor = User::findOrFail($person->user_id);
         }
+    }
+
+    public function viewScope(): string
+    {
+        if (!$this->actor) return 'guest';
+        return ($this->admin ? 'admin:' : 'user:').$this->actor->id;
     }
 
     public function redeem(array $input): void
@@ -182,6 +199,8 @@ final class Forum
             return [];
         }
         if ($path === '/feedback/progress') return $this->progress($input);
+        if ($path === '/feedback/delete-reply') return $this->remove($input, false);
+        if ($path === '/feedback/delete-topic') return $this->remove($input, true);
         if ($path === '/feedback/create' || $path === '/feedback/reply') return $this->post($path, $input);
         throw new FeedbackError(404, 'missing');
     }

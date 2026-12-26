@@ -1,6 +1,6 @@
 import { createHash, randomBytes } from "node:crypto";
-import { mkdirSync, readFileSync, statfsSync } from "node:fs";
-import { open, rename, unlink } from "node:fs/promises";
+import { constants, mkdirSync, readFileSync, statfsSync } from "node:fs";
+import { mkdir, open, rename, unlink } from "node:fs/promises";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { LINK_CHUNK_BYTES } from "./storage-channel.mjs";
@@ -32,6 +32,54 @@ function requestError(status) {
 function checkSpace(bytes) {
   const disk = statfsSync(root);
   if (disk.bavail * disk.bsize - bytes < minimumFree) throw requestError(507);
+}
+
+async function feedbackImage(action, payload) {
+  const { id, blob } = payload ?? {};
+  if (typeof id !== "string" || !/^[0-9a-f]{32}$/.test(id)) throw requestError(400);
+  const directory = path.join(root, "feedback-images", id.slice(0, 2));
+  const file = path.join(directory, id + ".enc");
+  const maxBytes = 5_000_000 + 28;
+  if (action === "feedback-read") {
+    const source = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW).catch(error => {
+      if (error.code === "ENOENT") throw requestError(404);
+      throw error;
+    });
+    try {
+      const stat = await source.stat();
+      if (!stat.isFile() || stat.size < 32 || stat.size >= maxBytes) throw requestError(400);
+      return { blob: (await source.readFile()).toString("base64") };
+    } finally {
+      await source.close();
+    }
+  }
+  if (action === "feedback-remove") {
+    await unlink(file).catch(error => { if (error.code !== "ENOENT") throw error; });
+    return { deleted: true };
+  }
+  if (action !== "feedback-put" || typeof blob !== "string" || blob.length > Math.ceil(maxBytes / 3) * 4) {
+    throw requestError(400);
+  }
+  const encrypted = Buffer.from(blob, "base64");
+  if (encrypted.length < 32 || encrypted.length >= maxBytes || encrypted.toString("base64") !== blob) throw requestError(400);
+  checkSpace(encrypted.length);
+  await mkdir(directory, { recursive: true, mode: 0o700 });
+  const temp = path.join(directory, "." + randomBytes(16).toString("hex"));
+  const target = await open(temp, "wx", 0o600);
+  try {
+    try {
+      await target.writeFile(encrypted);
+      await target.sync();
+    } finally {
+      await target.close();
+    }
+    await rename(temp, file);
+    const parent = await open(directory, "r");
+    try { await parent.sync(); } finally { await parent.close(); }
+  } finally {
+    await unlink(temp).catch(error => { if (error.code !== "ENOENT") throw error; });
+  }
+  return { digest: createHash("sha256").update(encrypted).digest("hex") };
 }
 
 function applyUpdates(payload) {
@@ -156,6 +204,9 @@ const agent = startStorageAgent(process.env.STORAGE_POOL_LINK_URL, key, {
     switch (action) {
       case "sync": return applyUpdates(payload);
       case "read": return readRecords(payload);
+      case "feedback-put":
+      case "feedback-read":
+      case "feedback-remove": return feedbackImage(action, payload);
       case "backup-open": return backups.begin(payload);
       case "backup-append": return backups.append(payload);
       case "backup-finish": return backups.finish(payload);

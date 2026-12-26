@@ -3,14 +3,23 @@ declare(strict_types=1);
 
 use Flarum\Api\Client;
 
+require_once __DIR__.'/FeedbackCache.php';
+
 const ORIGIN = 'https://feedback.osmium.org.cn';
 
-function respond(array $value, int $status = 200): never
+function sendJson(string $json, int $status = 200): never
 {
     header('Content-Type: application/json; charset=UTF-8');
     http_response_code($status);
-    echo json_encode($value, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+    echo $json;
     exit;
+}
+
+function respond(array $value, int $status = 200, ?FeedbackCache $cache = null): never
+{
+    $json = json_encode($value, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+    $cache?->store($json);
+    sendJson($json, $status);
 }
 
 header('Cache-Control: private, no-store, max-age=0');
@@ -18,18 +27,22 @@ header('Referrer-Policy: no-referrer');
 header('X-Content-Type-Options: nosniff');
 header('Permissions-Policy: camera=(), microphone=(), geolocation=(), payment=()');
 header('X-Frame-Options: DENY');
-header("Content-Security-Policy: default-src 'none'; frame-ancestors 'none'; style-src 'self'; script-src 'self'; font-src 'self'; connect-src 'self'; img-src 'self' data:; frame-src 'self'; base-uri 'none'; form-action 'self'; object-src 'none'");
+header("Content-Security-Policy: default-src 'none'; frame-ancestors 'none'; style-src 'self'; script-src 'self'; font-src 'self'; connect-src 'self'; img-src 'self' data: blob:; frame-src 'self'; base-uri 'none'; form-action 'self'; object-src 'none'");
 $method = $_SERVER['REQUEST_METHOD'];
 $path = explode('?', $_SERVER['REQUEST_URI'], 2)[0];
 
 if (in_array($method, ['HEAD','GET'], true)) {
-    $files = ['/theme.js' => 'application/javascript', '/app.js' => 'application/javascript', '/style.css' => 'text/css', '/logo.png' => 'image/png', '/challenge.js' => 'application/javascript'];
+    $files = ['/theme.js' => 'application/javascript', '/app.js' => 'application/javascript', '/style.css' => 'text/css',
+        '/effects.js' => 'application/javascript', '/elements.js' => 'application/javascript', '/media.js' => 'application/javascript', '/github.svg' => 'image/svg+xml',
+        '/logo.png' => 'image/png', '/challenge.js' => 'application/javascript'];
     $theme = [
         '/sky.webp' => 'image/webp', '/sky-dark.webp' => 'image/webp', '/guide.webp' => 'image/webp',
-        '/blueaka.css' => 'text/css', '/THEME-LICENSES' => 'text/plain'
+        '/blueaka.css' => 'text/css', '/THEME-LICENSES' => 'text/plain', '/EFFECT-LICENSES' => 'text/plain',
+        '/ba-click-fx-1.3.15.js' => 'application/javascript'
     ];
     if (preg_match('~^/Blueaka_Bold-[a-f0-9]{16}\.woff2$~D', $path) && is_file(__DIR__.$path)) {
         $theme[$path] = 'font/woff2';
+        header('Access-Control-Allow-Origin: *');
     }
     if (isset($theme[$path])) {
         header('Cache-Control: public, max-age=86400');
@@ -45,7 +58,7 @@ if (in_array($method, ['HEAD','GET'], true)) {
     if ($path === '/challenge') {
         header_remove('X-Frame-Options');
         $gt = 'https://*.geetest.com https://*.geevisit.com https://*.gsensebot.com';
-        header("Content-Security-Policy: default-src 'none'; frame-ancestors 'self'; script-src ".ORIGIN." $gt; style-src 'unsafe-inline' $gt; connect-src $gt; img-src data: blob: $gt; font-src data: $gt; frame-src $gt; media-src $gt; object-src 'none'; base-uri 'none'; form-action 'none'; sandbox allow-scripts allow-forms");
+        header("Content-Security-Policy: default-src 'none'; frame-ancestors 'self'; script-src ".ORIGIN." $gt; style-src 'unsafe-inline' ".ORIGIN." $gt; connect-src $gt; img-src data: blob: $gt; font-src data: ".ORIGIN." $gt; frame-src $gt; media-src $gt; object-src 'none'; base-uri 'none'; form-action 'none'; sandbox allow-scripts allow-forms");
         header('Content-Type: text/html; charset=utf-8');
         readfile(__DIR__.'/challenge.html');
         exit;
@@ -58,24 +71,39 @@ if (in_array($method, ['HEAD','GET'], true)) {
 }
 if (!str_starts_with($path, '/feedback/')) respond(['error' => 'missing'], 404);
 if (!in_array($method, ['GET','POST'], true)) respond(['error' => 'method'], 405);
+$upload = $method === 'POST' && $path === '/feedback/images';
 if ($method === 'POST' && (($_SERVER['HTTP_ORIGIN'] ?? '') !== ORIGIN ||
-    strtolower(trim(explode(';', $_SERVER['CONTENT_TYPE'] ?? '')[0])) !== 'application/json' ||
+    strtolower(trim(explode(';', $_SERVER['CONTENT_TYPE'] ?? '')[0])) !== ($upload ? 'image/jpeg' : 'application/json') ||
     ($_SERVER['HTTP_X_FEEDBACK_REQUEST'] ?? '') !== '1')) respond(['error' => 'csrf'], 403);
 
 try {
+    $view = $method === 'GET' && preg_match('~^/feedback/topics(?:/[1-9][0-9]{0,11})?$~D', $path);
+    $cache = null;
+    if ($view && !$_COOKIE) {
+        $cache = new FeedbackCache('guest', $path, $_GET);
+        if (($cached = $cache->read()) !== null) sendJson($cached);
+    }
     require __DIR__.'/bootstrap.php';
     $forum = new Forum($db, $container->make(Client::class), new Bridge());
     if ($path === '/feedback/health' && $method === 'GET') {
         $enabled = $db->table('settings')->where('key','allow_sign_up')->value('value');
         respond(['ok' => $enabled === '0'], $enabled === '0' ? 200 : 503);
     }
+    if ($method === 'GET' && preg_match('~^/feedback/images/([0-9a-f]{32})$~D', $path, $parts)) {
+        $forum->serveImage($parts[1]);
+    }
     $forum->authenticate($method === 'GET' && $path === '/feedback/session');
+    if ($upload) respond($forum->uploadImage($_SERVER['HTTP_X_CSRF_TOKEN'] ?? ''));
     if ($method === 'GET') {
         if ($path === '/feedback/session') respond($forum->sessionInfo());
-        if ($path === '/feedback/topics') respond($forum->listing($_GET));
+        if ($view && !$cache) {
+            $cache = new FeedbackCache($forum->viewScope(), $path, $_GET);
+            if (($cached = $cache->read()) !== null) sendJson($cached);
+        }
+        if ($path === '/feedback/topics') respond($forum->listing($_GET), 200, $cache);
         if (preg_match('~^/feedback/topics/([1-9][0-9]{0,11})(/logs)?$~D', $path, $parts)) {
             $id = (int) $parts[1];
-            if (!isset($parts[2])) respond($forum->topic($id, $_GET));
+            if (!isset($parts[2])) respond($forum->topic($id, $_GET), 200, $cache);
             $post = isset($_GET['post']) ? filter_var($_GET['post'], FILTER_VALIDATE_INT) : null;
             if ($post !== null && $post < 1) throw new FeedbackError(422, 'invalid');
             respond($forum->diagnostics($id, $post));
@@ -94,7 +122,10 @@ try {
         $forum->redeem($payload);
         respond(['ok' => true]);
     }
-    respond($forum->write($path, $payload));
+    $result = $forum->write($path, $payload);
+    if (in_array($path, ['/feedback/create', '/feedback/reply', '/feedback/delete-topic', '/feedback/delete-reply',
+        '/feedback/progress', '/feedback/follow'], true)) FeedbackCache::invalidate();
+    respond($result);
 } catch (FeedbackError $error) {
     respond(['error' => $error->getMessage()], $error->status);
 } catch (Throwable $error) {
