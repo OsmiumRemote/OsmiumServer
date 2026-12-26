@@ -22,6 +22,13 @@ CREATE TABLE IF NOT EXISTS wiki_credits (
     login TEXT NOT NULL,
     PRIMARY KEY(seq,github_id)
 );
+CREATE INDEX IF NOT EXISTS wiki_credit_users ON wiki_credits(github_id,seq);
+CREATE TABLE IF NOT EXISTS wiki_avatars (
+    github_id INTEGER PRIMARY KEY,
+    image TEXT CHECK(length(image)<=22000),
+    refresh INTEGER NOT NULL,
+    expires INTEGER NOT NULL
+);
 CREATE TABLE IF NOT EXISTS wiki_proposals (
     id TEXT PRIMARY KEY,
     slug TEXT NOT NULL,

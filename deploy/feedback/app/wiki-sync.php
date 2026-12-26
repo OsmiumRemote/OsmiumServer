@@ -3,6 +3,7 @@ declare(strict_types=1);
 
 require_once __DIR__.'/WikiStore.php';
 require_once __DIR__.'/WikiGithub.php';
+require_once __DIR__.'/WikiAvatars.php';
 
 final class WikiSync
 {
@@ -161,6 +162,7 @@ $store = new WikiStore('/wiki');
 $store->install();
 $github = new WikiGithub();
 $sync = new WikiSync($store, $github);
+$avatars = new WikiAvatars($store);
 $after = $retry = 0;
 do {
     try {
@@ -174,6 +176,11 @@ do {
         if ($retry === 1 || $retry % 5 === 0) {
             error_log('Document sync retry '.get_class($error).' '.$error->getCode().' at '.basename($error->getFile()).':'.$error->getLine());
         }
+    }
+    try {
+        $avatars->refresh();
+    } catch (Throwable $error) {
+        error_log('Document avatar cache update delayed '.get_class($error));
     }
     if (($argv[1] ?? '') === 'once') exit($retry ? 1 : 0);
     sleep($retry ? min(90, 5 * 2 ** min($retry, 5)) : 5);

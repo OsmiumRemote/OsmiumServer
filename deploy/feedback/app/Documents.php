@@ -56,18 +56,20 @@ trait Documents
         $page = $this->communityPage($params);
         $private = $this->db->table('feedback_suspensions')->pluck('user_id')->all();
         $hidden = json_encode(array_values(array_unique([...$private, ...$this->blocked])), JSON_THROW_ON_ERROR);
-        $rows = $wiki->rows("SELECT actor,NULL AS github_id,NULL AS login,min(seq) AS first_edit
+        $rows = $wiki->rows("SELECT c.*,a.image FROM (
+            SELECT actor,NULL AS github_id,NULL AS login,min(seq) AS first_edit
             FROM wiki_revisions WHERE slug=? AND actor IS NOT NULL AND actor NOT IN (SELECT value FROM json_each(?)) GROUP BY actor
             UNION ALL SELECT NULL,c.github_id,c.login,min(r.seq) FROM wiki_credits c JOIN wiki_revisions r ON r.seq=c.seq
-            WHERE r.slug=? GROUP BY c.github_id ORDER BY first_edit,github_id LIMIT 25 OFFSET ?",
-            [$slug,$hidden,$slug,($page-1)*24]);
+            WHERE r.slug=? GROUP BY c.github_id
+        ) AS c LEFT JOIN wiki_avatars a ON c.github_id=a.github_id AND a.expires>?
+        ORDER BY c.first_edit,c.github_id LIMIT 25 OFFSET ?", [$slug,$hidden,$slug,time(),($page-1)*24]);
         $visible = array_slice($rows, 0, 24);
         $people = $this->localCredits(array_filter(array_column($visible, 'actor')));
         $list = [];
         foreach ($visible as $row) {
             if ($row['github_id']) {
                 $list[] = ['source' => 'github', 'name' => $row['login'],
-                    'avatar' => 'https://avatars.githubusercontent.com/u/'.$row['github_id'].'?s=80',
+                    'avatar' => $row['image'],
                     'url' => 'https://github.com/'.$row['login']];
             } elseif (isset($people[$row['actor']])) {
                 $list[] = $people[$row['actor']];
