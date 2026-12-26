@@ -135,7 +135,6 @@ function picker(name, options, initial, prompt, label) {
         selected = index;
         [field.value, caption.textContent] = entries[index];
         rows.forEach((row, i) => row.setAttribute('aria-selected', String(selected === i)));
-        trigger.removeAttribute('aria-invalid');
         if (!user) return;
         close();
         trigger.focus({ preventScroll: true });
@@ -211,11 +210,80 @@ function picker(name, options, initial, prompt, label) {
     select(Math.max(0, entries.findIndex(([key]) => initial === key)), false);
     return { root, field, trigger };
 }
+function editorField(label, input, choice = null) {
+    const control = choice?.trigger ?? input;
+    const caption = el('label', '', label);
+    control.id = 'editor-' + input.name;
+    caption.htmlFor = control.id;
+    return el('div', 'field', caption, choice?.root ?? input);
+}
 function textField(name, label, placeholder, min, max, lines = 0, initial = '') {
     const input = el(lines ? 'textarea' : 'input');
     Object.assign(input, { name, placeholder, required: min > 0, minLength: min, maxLength: max, value: initial });
     if (lines) input.rows = lines;
-    return el('label', 'field', label, input);
+    return editorField(label, input);
+}
+function fieldError(input) {
+    if (input.name === 'platform') return input.value ? '' : messages.platform;
+    const value = input.value;
+    if (!value) return input.required ? '请填写此项。' : '';
+    if (/[\u0000-\u0008\u000b-\u001f\u007f\u202a-\u202e\u2066-\u2069]/u.test(value)) {
+        return '请移除文本中的特殊控制字符。';
+    }
+    const count = Array.from(value.replace(/[\p{Z}\p{C}]/gu, '')).length;
+    if (!count) return '不能只填写空格或换行。';
+    if (count < input.minLength) {
+        const excluded = /[\p{Z}\p{C}]/u.test(value) ? '空格和换行不计入字数。' : '';
+        return '至少输入' + input.minLength + '个字符，已输入' + count + '个。' + excluded;
+    }
+    if (input.maxLength >= 0 && (input.validity.tooLong || Array.from(value).length > input.maxLength)) {
+        return '最多输入' + input.maxLength + '个字符。';
+    }
+    return input.validity.valid ? '' : '请检查输入格式。';
+}
+function publishValidator(form) {
+    form.noValidate = true;
+    const hint = el('span', 'field-error');
+    hint.setAttribute('aria-live', 'polite');
+    hint.setAttribute('aria-atomic', 'true');
+    const fields = Array.from(form.querySelectorAll('.field'), root => {
+        const input = root.querySelector('input,textarea');
+        return { root, input, control: root.querySelector('.choice-trigger') ?? input };
+    });
+    let active;
+    function clear() {
+        if (!active) return;
+        active.control.removeAttribute('aria-invalid');
+        active.control.removeAttribute('aria-describedby');
+        hint.remove();
+        active = null;
+    }
+    function refresh(event) {
+        if (!active || event.target !== active.input || event.isComposing) return;
+        const message = fieldError(active.input);
+        if (!message) clear();
+        else if (hint.textContent !== message) hint.textContent = message;
+    }
+    form.addEventListener('input', refresh);
+    form.addEventListener('compositionend', refresh);
+    form.addEventListener('change', refresh);
+    return () => {
+        clear();
+        for (const field of fields) {
+            const message = fieldError(field.input);
+            if (!message) continue;
+            active = field;
+            hint.id = field.control.id + '-error';
+            hint.textContent = message;
+            field.root.append(hint);
+            field.control.setAttribute('aria-invalid', 'true');
+            field.control.setAttribute('aria-describedby', hint.id);
+            field.control.focus({ preventScroll: true });
+            field.root.scrollIntoView({ block: 'nearest' });
+            return false;
+        }
+        return true;
+    };
 }
 function stateTag(value) { return el('span', 'state ' + value, states[value]); }
 function loginButton(text = '登录') {
@@ -308,6 +376,7 @@ async function list() {
     const platform = picker('platform', platforms, params.get('platform'), '全部平台', '筛选平台');
     const state = picker('state', states, params.get('state'), '全部进度', '筛选进度');
     const controls = el('form', 'tools', search, platform.root, state.root, submit('搜索'));
+    controls.noValidate = true;
     controls.action = path;
     controls.method = 'get';
     controls.onchange = event => {
@@ -386,11 +455,12 @@ function challenge() {
     });
 }
 function enablePublish(form, route, fields) {
+    const validate = publishValidator(form);
     let nonce = '', previous = '';
     form.onsubmit = async event => {
         event.preventDefault();
         const send = form.querySelector('[type="submit"]');
-        if (send.disabled) return;
+        if (send.disabled || !validate()) return;
         const label = send.textContent;
         send.disabled = true;
         try {
@@ -456,7 +526,7 @@ function editor() {
     platform.trigger.setAttribute('aria-required', 'true');
     const form = el('form', 'panel editor',
         textField('title', '问题标题', '简要说明出现了什么问题', 4, 96),
-        el('div', 'split', el('label', 'field', '出现问题的平台', platform.root),
+        el('div', 'split', editorField('出现问题的平台', platform.field, platform),
             textField('version', 'Osmium版本', '例如1.4.1', 1, 32, 0, session.draft?.version || '')),
         textField('system', '系统环境', '例如Android 15控制Windows 11，使用中转连接', 2, 96),
         textField('steps', '复现步骤', '从哪一步开始，依次做了哪些操作？是否每次都出现？', 6, 2000, 4),
@@ -465,14 +535,7 @@ function editor() {
         textField('additional', '补充信息（可选）', '例如问题出现的频率、尝试过的解决方法或其他线索', 0, 2000, 3),
         log.ui,
         el('div', 'actions rule', el('small', 'hint', '正文将公开。请先检查并移除个人信息。'), link('/', '取消', 'btn'), submit('发布反馈')));
-    enablePublish(form, 'create', () => {
-        if (!platform.field.value) {
-            platform.trigger.setAttribute('aria-invalid', 'true');
-            platform.trigger.focus();
-            throw new Error('platform');
-        }
-        return { ...Object.fromEntries(new FormData(form)), ...log.fields() };
-    });
+    enablePublish(form, 'create', () => ({ ...Object.fromEntries(new FormData(form)), ...log.fields() }));
     main.replaceChildren(link('/', '← 返回反馈列表', 'back'), el('div', 'heading skyline compact', el('h1', '', '提交反馈'), link('/mine', '补充已有反馈', 'btn')),
         el('div', 'layout', form, guide()));
 }
