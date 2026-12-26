@@ -6,10 +6,12 @@ const props = defineProps({ content: { type: Object, required: true } });
 const entries = ref([]);
 const active = ref('');
 const list = ref();
+const indicator = ref();
 let headings = [];
 let start = 0;
 let frame = 0;
 let observer;
+let listObserver;
 
 function anchorTarget() {
     if (!location.hash) return null;
@@ -33,9 +35,10 @@ function update() {
         else low = index;
     }
     let current = headings[low];
-    if (bottom && window.scrollY > 0) {
+    if (bottom) {
         const target = anchorTarget();
-        current = headings.includes(target) && target.getBoundingClientRect().top >= start - 2 ? target : headings.at(-1);
+        if (headings.includes(target) && target.getBoundingClientRect().top >= start - 2) current = target;
+        else if (window.scrollY > 0) current = headings.at(-1);
     }
     active.value = current.id;
 }
@@ -49,12 +52,24 @@ function onResize() {
     onScroll();
 }
 
-watch(active, () => {
+function positionIndicator() {
     const item = list.value?.querySelector('[aria-current]');
-    if (!item || list.value.scrollHeight <= list.value.clientHeight) return;
+    if (!item?.offsetHeight || !indicator.value) return;
+    indicator.value.style.height = item.offsetHeight + 'px';
+    indicator.value.style.transform = 'translateY(' + item.offsetTop + 'px)';
+    if (list.value.scrollHeight <= list.value.clientHeight) return;
     const link = item.getBoundingClientRect();
     const pane = list.value.getBoundingClientRect();
     if (link.top < pane.top || link.bottom > pane.bottom) list.value.scrollTop += link.top - pane.top - 12;
+}
+
+watch(active, positionIndicator, { flush: 'post' });
+watch(list, panel => {
+    listObserver?.disconnect();
+    if (!panel) return;
+    listObserver = new ResizeObserver(positionIndicator);
+    listObserver.observe(panel);
+    positionIndicator();
 }, { flush: 'post' });
 
 onMounted(() => {
@@ -78,6 +93,7 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
     observer?.disconnect();
+    listObserver?.disconnect();
     cancelAnimationFrame(frame);
     window.removeEventListener('scroll', onScroll);
     window.removeEventListener('hashchange', onScroll);
@@ -88,8 +104,9 @@ onBeforeUnmount(() => {
 <template>
   <WikiRail v-if="entries.length" side="right" label="本页目录">
     <nav ref="list" class="wiki-outline" aria-label="本页章节">
+      <span ref="indicator" class="wiki-indicator" aria-hidden="true"></span>
       <a v-for="item in entries" :key="item.id" :href="'#' + encodeURIComponent(item.id)" :class="item.level"
-        :aria-current="active === item.id ? 'location' : null">{{ item.title }}</a>
+        :aria-current="active === item.id ? 'location' : null"><span>{{ item.title }}</span></a>
     </nav>
     <slot />
   </WikiRail>

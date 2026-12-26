@@ -12,6 +12,7 @@ export default defineUserConfig({
     theme: hopeTheme({
         hostname: 'https://feedback.osmium.org.cn',
         logo: '/logo.png',
+        focus: false,
         navbarAutoHide: 'none',
         navbar: [
             { text: '文档首页', link: '/' },
@@ -29,7 +30,10 @@ export default defineUserConfig({
         fullscreen: false,
         externalLinkIcon: false,
         plugins: { git: false, seo: false, sitemap: false },
-        footer: '<a href="https://beian.miit.gov.cn/" target="_blank" rel="noopener noreferrer">吉ICP备2026012278号-2</a>',
+        footer: [
+            '<span>基于<a href="https://vuejs.press/zh/" target="_blank" rel="noopener noreferrer">VuePress</a>和<a href="https://theme-hope.vuejs.press/zh/" target="_blank" rel="noopener noreferrer">Theme Hope</a>运行</span>',
+            '<a href="https://beian.miit.gov.cn/" target="_blank" rel="noopener noreferrer">吉ICP备2026012278号-2</a>'
+        ].join(''),
         displayFooter: true,
         copyright: false
     })

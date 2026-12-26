@@ -1,18 +1,23 @@
 .wiki {
     --wiki-side: 18rem;
     --wiki-gutter: clamp(2rem, 4.5vw, 4.75rem);
-    --wiki-height: calc(100dvh - var(--navbar-height));
+    --wiki-height: calc(100vh - var(--navbar-height));
     display:grid;
+    flex:1 0 auto;
     grid-template-columns:var(--wiki-side) minmax(0, 1fr) 14rem;
     grid-template-areas:"left reader right";
     align-items:start;
+    width:100%;
     max-width:var(--wiki-width);
-    min-height:calc(100vh - var(--navbar-height) - 4rem);
-    margin:auto;
+    margin-inline:auto;
+}
+@supports (height:100dvh) {
+    .wiki {--wiki-height:calc(100dvh - var(--navbar-height))}
 }
 .wiki-wide {grid-template-areas:"left reader reader"}
 .wiki-content {grid-area:reader;min-width:0;width:100%;padding:2.5rem var(--wiki-gutter) 4rem}
 .wiki-rail {position:sticky;top:var(--navbar-height);min-width:0;z-index:10}
+#markdown-content .wiki-rail :is(a,button) {text-decoration:none}
 .wiki-left {grid-area:left}
 .wiki-right {grid-area:right}
 .wiki-panel {margin:0;padding:0;border:none;color:inherit;line-height:1.5}
@@ -24,7 +29,10 @@
 }
 .wiki-panel-head button:hover,.wiki button.wiki-toggle:hover {background:var(--wiki-bg)}
 .wiki-left .wiki-panel {background:var(--wiki-nav);border-right:1px solid var(--wiki-line)}
-.wiki-left aside {height:100vh;height:var(--wiki-height)}
+@media(min-width:881px) {
+    .wiki-left {position:relative;top:auto;align-self:stretch;contain:size}
+    .wiki-left aside {position:sticky;top:var(--navbar-height);height:100%;max-height:var(--wiki-height)}
+}
 .wiki-left .wiki-panel-body {padding:1.5rem 1.25rem 0}
 .wiki-left aside .wiki-panel-head {display:none}
 .wiki-left aside::before {
@@ -65,33 +73,57 @@
 .wiki-group button.wiki-nav-link {font-weight:600}
 .wiki-group button .wiki-icon:last-child {margin-left:auto;width:15px;transition:transform .15s}
 .wiki-group button[aria-expanded=true] .wiki-icon:last-child {transform:rotate(90deg)}
-.wiki-children {padding-left:.55rem;border-left:1px solid var(--wiki-line);margin:.25rem 0 0 1.2rem}
+.wiki-fold {display:grid;grid-template-rows:1fr;transition:grid-template-rows .24s ease,opacity .2s ease}
+.wiki-fold[inert] {grid-template-rows:0fr;opacity:0}
+.wiki-children {min-height:0;overflow:clip;padding-left:.55rem;border-left:1px solid var(--wiki-line);margin:.25rem 0 0 1.2rem}
+.wiki-children .wiki-nav-link:focus-visible {outline-offset:-3px}
 .wiki-children a.wiki-nav-link {min-height:2.3rem;font-size:.9rem;color:var(--wiki-dim);text-wrap:pretty}
 .wiki-children a + a {margin-top:.125rem}
 .wiki-contribute,.wiki-account,.wiki-resources {border-top:1px solid var(--wiki-line);margin-top:1.25rem;padding-top:1rem}
 .wiki-account {padding:.8rem 0 max(.8rem, env(safe-area-inset-bottom));margin-top:.8rem}
 .wiki-account span.wiki-nav-link {color:var(--wiki-dim)}
 .wiki-right .wiki-panel-body {padding:2.75rem 1.25rem 2rem 0;max-height:var(--wiki-height)}
-.wiki-outline {margin-top:1rem;border-left:1px solid var(--wiki-line)}
+.wiki-outline {position:relative;margin-top:1rem;border-left:1px solid var(--wiki-line)}
+.wiki-indicator {
+    position:absolute;inset:0 auto auto 0;width:2px;height:0;border-radius:2px;
+    background:var(--wiki-accent);pointer-events:none;
+    transition:transform .24s cubic-bezier(.2,.75,.3,1),height .2s ease;
+}
 .wiki-right .wiki-outline a,.wiki-resources a {
     display:block;color:var(--wiki-dim);font-size:.9rem;
     line-height:1.6;padding:.35rem .8rem;transition:color .15s;
 }
-.wiki-right .wiki-outline a {border-left:2px solid transparent}
+.wiki-right .wiki-outline a {
+    padding-left:calc(.8rem + 2px);border-radius:0 .45rem .45rem 0;
+    transition:color .18s,background-color .18s;
+}
 .wiki-right .wiki-outline a.h3 {padding-left:1.6rem}
 .wiki-right .wiki-outline a.h4 {padding-left:2.4rem}
-.wiki-right .wiki-outline a[aria-current] {color:var(--wiki-accent);border-color:currentColor;font-weight:600}
+.wiki-right .wiki-outline a[aria-current] {color:var(--wiki-accent);font-weight:600}
+.wiki-right .wiki-outline a span {display:block;transition:transform .2s ease}
+.wiki-right .wiki-outline a:is(:hover,:focus-visible) {background:var(--wiki-bg)}
+.wiki-right .wiki-outline a:is(:hover,:focus-visible) span {transform:translateX(.25rem)}
 .wiki-right .wiki-outline a:hover,.wiki-right .wiki-resources a:hover {text-decoration:none;color:var(--wiki-accent)}
 .wiki-right .wiki-outline a:focus-visible {outline-offset:-2px}
 .wiki-right .wiki-resources a {display:flex;gap:.55rem;align-items:center;padding-inline:0}
 .wiki-resources .wiki-icon {height:16px;width:16px}
 dialog.wiki-panel {
+    --openness:0;
+    --offset:-100%;
     position:fixed;inset:0 auto 0 0;width:min(86vw,21rem);max-width:none;
     height:100vh;height:100dvh;max-height:none;background:var(--vp-c-bg);overflow:auto;
+    overscroll-behavior:contain;touch-action:pan-y pinch-zoom;
+    transform:translateX(calc(var(--offset) * (1 - var(--openness))));
+    transition:transform .26s cubic-bezier(.22,.75,.22,1);
 }
-.wiki-right dialog.wiki-panel {inset:0 0 0 auto}
-.wiki-rail dialog .wiki-panel-body {padding:1rem 1.25rem 0;max-height:none}
-.wiki-panel::backdrop {background:rgba(10,19,35,.42)}
+.wiki-right dialog.wiki-panel {inset:0 0 0 auto;--offset:100%}
+.wiki-rail dialog .wiki-panel-body {
+    padding:max(1rem,env(safe-area-inset-top)) max(1.25rem,env(safe-area-inset-right)) 0 max(1.25rem,env(safe-area-inset-left));
+    max-height:none;
+}
+.wiki-panel::backdrop {background:rgba(10,19,35,.42);opacity:var(--openness,1);transition:opacity .22s ease}
+.wiki-panel[data-dragging],.wiki-panel[data-dragging]::backdrop {transition:none}
+@media(prefers-reduced-motion:reduce) {.wiki-panel::backdrop {transition:none}}
 .wiki-panel[open] .wiki-panel-head {margin-bottom:1.2rem}
 .wiki-panel[open] .wiki-outline {margin:0}
 .wiki-panel[open] .wiki-outline a {padding-block:.65rem;font-size:1rem}

@@ -1,0 +1,80 @@
+.wiki-text {
+    max-width:100%;line-height:1.9;color:var(--vp-c-text);
+    font-family:"Segoe UI","PingFang SC","Microsoft YaHei UI","Microsoft YaHei",sans-serif;
+}
+.wiki-text :is(h1,h2,h3,h4,h5,h6,strong,dt) {font-family:var(--vp-font);font-weight:700}
+.wiki-text :is(p,li,dd) {line-height:1.9}
+.wiki-text :is(ul,ol) {padding-left:1.65em}
+.wiki-text li + li {margin-top:.42em}
+.wiki-text li::marker {color:var(--wiki-accent);font-weight:600}
+.wiki-text :is(h2,h3,h4,h5,h6) {margin:2rem 0 .8rem;line-height:1.5}
+.wiki-text h2 {font-size:1.5rem}
+.wiki-text h3 {font-size:1.24rem}
+.wiki-text :is(h4,h5,h6) {font-size:1.05rem}
+.wiki-text > :first-child {margin-top:0}
+.wiki-text :is(ul,ol) :is(ul,ol) {margin-block:.25rem}
+.wiki-text img {max-width:100%;height:auto;border-radius:12px}
+.wiki-text pre {
+    display:block;overflow:auto;padding:1rem 1.2rem;border:1px solid var(--wiki-line);border-radius:12px;
+    background:var(--wiki-bg);color:var(--vp-c-text);line-height:1.65;white-space:pre;tab-size:4;
+}
+.wiki-text code {font-family:Consolas,"SFMono-Regular",monospace}
+.wiki-text :not(pre) > code {padding:.14em .36em;background:var(--wiki-bg);color:var(--wiki-accent);border-radius:.32rem}
+.wiki-text mark {background:#ffed9b;color:#41330b;padding:.08em .22em;border-radius:.22rem}
+.wiki-text ins {text-decoration-color:var(--wiki-accent);text-underline-offset:.24em}
+.wiki-text :is(sub,sup) {font-size:.78em;line-height:0}
+.wiki-text dd {margin:.3em 0 1em 1.45em}
+.wiki-text .footnotes {font-size:.9em;color:var(--wiki-dim)}
+.wiki-text .footnotes :target,.wiki-text .footnote-ref :target {background:var(--wiki-select)}
+.wiki-text .footnote-backref {margin-left:.35em}
+.wiki-text blockquote {
+    margin:1.3em 0;padding:.85em 1.2em;background:var(--wiki-bg);color:var(--vp-c-text);
+    border:0;border-left:3px solid var(--callout,var(--wiki-dim));border-radius:0 .65rem .65rem 0;
+}
+.wiki-text blockquote > :first-child {margin-top:0}
+.wiki-text blockquote > :last-child {margin-bottom:0}
+.wiki-text blockquote[class] > p:first-child > strong:first-child {color:var(--callout)}
+.wiki-text .md-note {--callout:var(--wiki-accent)}
+.wiki-text .md-tip {--callout:#0e7a53}
+.wiki-text .md-important {--callout:#7743b9}
+.wiki-text .md-warning {--callout:#915009}
+.wiki-text .md-caution {--callout:#b82c3a}
+[data-theme=dark] .wiki-text .md-tip {--callout:#62ddba}
+[data-theme=dark] .wiki-text .md-important {--callout:#c3a0ff}
+[data-theme=dark] .wiki-text .md-warning {--callout:#ffc673}
+[data-theme=dark] .wiki-text .md-caution {--callout:#ff98a1}
+.wiki-text li:is(.md-checked,.md-unchecked) {
+    --check-size:max(19px,1.16em);
+    list-style:none;position:relative;padding-inline-start:.2em;
+}
+.wiki-text li:is(.md-checked,.md-unchecked)::before {
+    content:"";position:absolute;left:-1.6em;top:calc(.95em - var(--check-size) / 2);
+    box-sizing:border-box;width:var(--check-size);height:var(--check-size);border:2px solid var(--wiki-accent);
+    border-radius:30%;background:var(--wiki-bg);
+}
+.wiki-text li.md-checked::before {content:"" / "已选中";background:var(--wiki-accent)}
+.wiki-text li.md-unchecked::before {content:"" / "未选中"}
+.wiki-text li.md-checked::after {
+    content:"";position:absolute;left:calc(-1.6em + var(--check-size) / 2);top:.88em;
+    box-sizing:border-box;width:calc(var(--check-size) * .34);height:calc(var(--check-size) * .6);
+    transform:translate(-50%,-50%) rotate(45deg);border:solid var(--vp-c-bg);border-width:0 2px 2px 0;
+}
+.wiki-text .md-table {
+    width:fit-content;max-width:100%;overflow-x:auto;margin-block:1.2rem;border:1px solid var(--wiki-line);
+    border-radius:12px;overscroll-behavior-inline:contain;
+}
+.wiki-text .md-table table {
+    display:table;width:max-content;min-width:100%;margin:0;border:0;border-collapse:separate;border-spacing:0;
+}
+.wiki-text .md-table :is(tr,th,td) {border:0}
+.wiki-text .md-table :is(td,th) {padding:.5rem .9rem;max-width:min(28rem,72vw)}
+.wiki-text .md-table :is(td,th) + :is(td,th) {border-left:1px solid var(--wiki-line)}
+.wiki-text .md-table tbody td {border-top:1px solid var(--wiki-line)}
+.wiki-text th,.wiki-text tr:nth-child(even) {background:var(--wiki-bg)}
+.wiki-text .md-left {text-align:left}
+.wiki-text .md-center {text-align:center}
+.wiki-text .md-right {text-align:right}
+@media(max-width:680px) {
+    .wiki-text h2 {font-size:1.3rem}
+    .wiki-text h3 {font-size:1.16rem}
+}

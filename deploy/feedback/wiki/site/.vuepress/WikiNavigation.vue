@@ -5,6 +5,7 @@ import { login } from './client-api.js';
 import { docRoute } from './directory.js';
 import WikiIcon from './WikiIcon.vue';
 import WikiRail from './WikiRail.vue';
+import WikiReveal from './WikiReveal.vue';
 
 const props = defineProps({
     session: Object, directory: Object, groups: Array, current: Object, slug: String, view: String
@@ -84,10 +85,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', shortcut));
       <button v-else class="wiki-nav-link wiki-full-search" @click="search">
         <WikiIcon name="arrow" />搜索全部文档正文
       </button>
-      <div v-if="directory.loading && !directory.page" class="wiki-placeholder" aria-busy="true">
-        <i v-for="i in 5" :key="i"></i>
-      </div>
-      <template v-else>
+      <WikiReveal :pending="directory.loading && !directory.page" :lines="5" label="正在加载目录">
         <RouterLink v-if="outside && !needle" class="wiki-nav-link" :to="docRoute(slug)" aria-current="page">
           <WikiIcon name="guide" />{{ current.title }}
         </RouterLink>
@@ -97,16 +95,18 @@ onBeforeUnmount(() => window.removeEventListener('keydown', shortcut));
             :aria-controls="'nav-' + group.id" @click="toggle(group.id)">
             <WikiIcon :name="group.id" />{{ group.title }}<WikiIcon name="chevron" />
           </button>
-          <div v-show="!collapsed.has(group.id) || needle" :id="'nav-' + group.id" class="wiki-children">
-            <RouterLink v-for="item in group.pages" :key="item.slug" class="wiki-nav-link" :to="docRoute(item.slug)"
-              :aria-current="slug === item.slug ? 'page' : null">{{ item.title }}</RouterLink>
+          <div :id="'nav-' + group.id" class="wiki-fold" :inert="collapsed.has(group.id) && !needle">
+            <div class="wiki-children">
+              <RouterLink v-for="item in group.pages" :key="item.slug" class="wiki-nav-link" :to="docRoute(item.slug)"
+                :aria-current="slug === item.slug ? 'page' : null">{{ item.title }}</RouterLink>
+            </div>
           </div>
         </section>
         <p v-if="needle && !matches.length" class="wiki-muted" role="status">当前目录中没有匹配的标题。</p>
         <button v-if="!needle && (directory.more || directory.error)" class="wiki-nav-link" :disabled="directory.loading" @click="$emit('load')">
           {{ directory.error ? '重新加载目录' : directory.loading ? '加载中…' : '加载更多文档' }}
         </button>
-      </template>
+      </WikiReveal>
       <div v-if="!needle" class="wiki-contribute">
         <RouterLink v-for="item in menu" :key="item.view" :to="{ path: '/', query: { view: item.view } }"
           class="wiki-nav-link" :aria-current="view === item.view ? 'page' : null">

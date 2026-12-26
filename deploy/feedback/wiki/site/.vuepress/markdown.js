@@ -1,14 +1,28 @@
 import MarkdownIt from 'markdown-it';
-import sanitize from 'dompurify';
+import createDOMPurify from 'dompurify';
+import cjk from 'markdown-it-cjk-friendly';
+import definitionLists from 'markdown-it-deflist';
+import footnotes from 'markdown-it-footnote';
+import insertions from 'markdown-it-ins';
+import mark from 'markdown-it-mark';
+import subscript from 'markdown-it-sub';
+import superscript from 'markdown-it-sup';
 
-const parser = new MarkdownIt({ html: false, linkify: false, typographer: false });
+const parser = new MarkdownIt({ html: false, linkify: true, typographer: false, maxNesting: 32 })
+    .use(cjk).use(definitionLists).use(footnotes).use(insertions).use(mark).use(subscript).use(superscript);
+parser.linkify.set({ fuzzyLink: false, fuzzyEmail: false });
 const relative = /^(?:\.\/)?([a-z0-9]+(?:-[a-z0-9]+)*)\.md(?:#(.*))?$/u;
+const generatedId = /^(?:section-[\p{L}\p{N}_-]{1,108}|fn(?:ref)?[0-9]+(?::[0-9]+)?)$/u;
+const internalLink = /^\/docs\/\?doc=[a-z0-9-]{1,64}(?:#[\w%-]+)?$/;
+const allowedClass = /^(?:footnotes?(?:-sep|-list|-item|-ref|-backref)?|md-(?:table|checked|unchecked|left|right|center|note|tip|important|warning|caution)|language-[a-z0-9_+#.-]{1,32})$/i;
+const alerts = new Map([['NOTE', '说明'], ['TIP', '提示'], ['IMPORTANT', '重要'], ['WARNING', '警告'], ['CAUTION', '注意']]);
 const anchor = text => Array.from(text.toLowerCase().replace(/[^\p{L}\p{N}_-]+/gu, '-')).slice(0, 96).join('');
 const fragment = value => {
     if (!value) return '';
     try {
         const id = decodeURIComponent(value);
-        if (/^section-[\p{L}\p{N}_-]+$/u.test(id) || ['wiki-references','wiki-credits'].includes(id)) {
+        if (/^fn(?:ref)?[0-9]+(?::[0-9]+)?$/.test(id)) return '#' + id;
+        if (generatedId.test(id) || ['wiki-references','wiki-credits'].includes(id)) {
             return '#' + encodeURIComponent(id);
         }
         return '#section-' + encodeURIComponent(anchor(id));
@@ -16,26 +30,65 @@ const fragment = value => {
         return '';
     }
 };
-const href = raw => {
-    const match = relative.exec(raw);
-    if (match) return '/docs/?doc=' + match[1] + fragment(match[2]);
-    if (raw.startsWith('#')) return fragment(raw.slice(1));
+const external = raw => {
+    if (!/^https:\/\//i.test(raw) || /[\s\\\p{Cc}]/u.test(raw)) return '';
     try {
         const url = new URL(raw);
         if (url.protocol === 'https:' && !url.username && !url.password) return url.href;
     } catch {}
     return '';
 };
+const href = raw => {
+    if (raw.startsWith('#')) return fragment(raw.slice(1));
+    if (internalLink.test(raw)) return raw;
+    const match = relative.exec(raw);
+    if (match && match[1].length <= 64) return '/docs/?doc=' + match[1] + fragment(match[2]);
+    return external(raw);
+};
+parser.validateLink = raw => Boolean(href(raw));
+parser.core.ruler.after('inline', 'wiki-blocks', state => {
+    const { tokens, Token } = state;
+    for (let i = 0; i < tokens.length; i++) {
+        const block = tokens[i];
+        if (block.type === 'td_open' || block.type === 'th_open') {
+            const align = /^text-align:(left|center|right)$/.exec(block.attrGet('style') || '');
+            if (align) block.attrs = [['class', 'md-' + align[1]]];
+            continue;
+        }
+        if (block.type !== 'list_item_open' && block.type !== 'blockquote_open') continue;
+        if (tokens[i + 1]?.type !== 'paragraph_open' || tokens[i + 2]?.type !== 'inline') continue;
+        const inline = tokens[i + 2];
+        const first = inline.children[0];
+        if (first?.type !== 'text') continue;
+        if (block.type === 'list_item_open') {
+            const task = /^\[([ xX])\][ \t]+/.exec(inline.content);
+            if (!task || !first.content.startsWith(task[0])) continue;
+            block.attrSet('class', task[1] === ' ' ? 'md-unchecked' : 'md-checked');
+            first.content = first.content.slice(task[0].length);
+        } else {
+            const alert = /^\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\]$/i.exec(first.content);
+            if (!alert || !inline.content.startsWith(first.content)) continue;
+            const type = alert[1].toUpperCase();
+            block.attrSet('class', 'md-' + type.toLowerCase());
+            first.content = alerts.get(type);
+            inline.children.splice(0, 1, new Token('strong_open', 'strong', 1), first, new Token('strong_close', 'strong', -1));
+            if (inline.children[3]?.type === 'softbreak') inline.children[3] = new Token('hardbreak', 'br', 0);
+        }
+    }
+});
+parser.renderer.rules.table_open = () => '<div class="md-table"><table>';
+parser.renderer.rules.table_close = () => '</table></div>\n';
 parser.renderer.rules.link_open = (tokens, index, options, env, renderer) => {
     const token = tokens[index];
     token.attrSet('href', href(token.attrGet('href') || ''));
     token.attrSet('rel', 'noopener noreferrer nofollow');
+    token.attrSet('referrerpolicy', 'no-referrer');
     return renderer.renderToken(tokens, index, options);
 };
 parser.renderer.rules.image = (tokens, index, options, env, renderer) => {
     const token = tokens[index];
-    const url = href(token.attrGet('src') || '');
-    if (!url.startsWith('https://')) return parser.utils.escapeHtml(token.content);
+    const url = external(token.attrGet('src') || '');
+    if (!url) return parser.utils.escapeHtml(token.content);
     token.attrSet('src', url);
     token.attrSet('alt', token.content);
     token.attrSet('referrerpolicy', 'no-referrer');
@@ -54,12 +107,23 @@ parser.renderer.rules.heading_open = (tokens, index, options, env, renderer) => 
     return renderer.renderToken(tokens, index, options);
 };
 
+const purifier = typeof window === 'undefined' ? null : createDOMPurify(window);
+purifier?.addHook('uponSanitizeAttribute', (node, data) => {
+    const { attrName, attrValue } = data;
+    if (attrName === 'class') data.keepAttr = allowedClass.test(attrValue);
+    if (attrName === 'id') data.keepAttr = generatedId.test(attrValue);
+    if (attrName === 'href') data.keepAttr = node.nodeName === 'A' && href(attrValue) === attrValue && !!attrValue;
+    if (attrName === 'src') data.keepAttr = node.nodeName === 'IMG' && !!external(attrValue);
+});
+
 export function render(value) {
-    if (typeof window === 'undefined') return '';
-    return sanitize.sanitize(parser.render(value, { anchors: new Map() }), {
+    if (!purifier || !value) return '';
+    if (new TextEncoder().encode(value).length > 32768) return '文档内容超过32KiB，请缩短后预览。';
+    return purifier.sanitize(parser.render(value, { anchors: new Map() }), {
         ALLOWED_TAGS: ['p','h1','h2','h3','h4','h5','h6','blockquote','ul','ol','li','strong','em','s','img',
-            'table','thead','tbody','tr','th','td','pre','code','a','br','hr'],
-        ALLOWED_ATTR: ['href','src','alt','title','rel','referrerpolicy','loading','id','start'],
+            'div','table','thead','tbody','tr','th','td','pre','code','a','br','hr','section','dl','dt','dd','sup','sub','mark','ins'],
+        ALLOWED_ATTR: ['href','src','alt','title','rel','referrerpolicy','loading','id','start','class'],
+        ALLOW_ARIA_ATTR: false,
         ALLOW_DATA_ATTR: false
     });
 }

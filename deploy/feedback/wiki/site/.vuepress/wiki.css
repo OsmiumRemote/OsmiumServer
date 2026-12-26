@@ -51,17 +51,31 @@
 .wiki-index > p {color:var(--wiki-dim);line-height:1.8}
 .wiki-index h2 {margin:2.25rem 0 .35rem;padding-bottom:.75rem;border-bottom:1px solid var(--wiki-line)}
 .wiki-index a.wiki-back {display:inline-block;margin-bottom:1rem}
-.wiki-index a.wiki-entry {
+#markdown-content .wiki-index a.wiki-entry {
     display:flex;align-items:center;justify-content:space-between;gap:1rem;
     padding:1rem;margin-inline:-1rem;border-radius:.7rem;text-decoration:none;transition:background-color .16s;
 }
-.wiki-index a.wiki-entry:hover {background:var(--wiki-bg)}
+.wiki-index a.wiki-entry:is(:hover,:focus-visible) {background:var(--wiki-bg)}
+.wiki-entry :is(strong,small) {display:block;position:relative;width:fit-content}
+.wiki-entry :is(strong,small)::before {
+    content:"";position:absolute;inset:auto 50% -.12rem;
+    height:2px;border-radius:1px;background:var(--vp-c-accent-hover);pointer-events:none;
+}
+.wiki-entry:is(:hover,:focus-visible) :is(strong,small)::before {inset-inline:0}
+@media(prefers-reduced-motion:no-preference) {
+    .wiki-entry :is(strong,small)::before {transition:inset .2s ease-in-out}
+}
 .wiki-entry .wiki-icon {transition:transform .16s}
-.wiki-entry:hover .wiki-icon {transform:translateX(3px)}
+.wiki-entry:is(:hover,:focus-visible) .wiki-icon {transform:translateX(3px)}
 .wiki-entry strong {font-size:1.1rem}
-.wiki-entry small,.wiki-neighbors small {display:block;line-height:1.6}
-.wiki-entry small {margin-top:.4rem;font-size:.94rem}
+.wiki-neighbors small {display:block;line-height:1.6}
+.wiki-entry small {margin-top:.4rem;font-size:.94rem;line-height:1.6}
 .wiki-load {margin-top:1rem}
+@media(max-height:810px) {
+    .wiki .wiki-content:has(.wiki-index) {padding-block:1.5rem}
+    .wiki-index h2 {margin-top:1.6rem}
+    #markdown-content .wiki-index a.wiki-entry {padding-block:.8rem}
+}
 .wiki-neighbors {display:flex;gap:1rem;margin-top:2.5rem}
 .wiki-neighbors a {flex:1;max-width:50%;border:1px solid var(--wiki-line);border-radius:12px;padding:1rem}
 .wiki-neighbors a:hover {text-decoration:none;border-color:var(--wiki-accent)}
@@ -69,16 +83,8 @@
 .wiki-record {margin:12px 0}
 .wiki-record small {display:block;margin-top:8px}
 .wiki-state {font-size:.88rem;color:var(--wiki-accent);margin-left:10px}
-.wiki-text {max-width:100%;line-height:1.9}
-.wiki-text :is(p,li) {line-height:1.9}
-.wiki-text :is(ul,ol) {padding-left:1.6em}
-.wiki-text li + li {margin-top:.38em}
-.wiki-text ul {list-style-type:"-  "}
-.wiki-text :is(h2,h3,h4),.wiki-related h2 {margin-top:2rem}
-.wiki-text h2 {font-size:1.5rem}
-.wiki-text img {max-width:100%;border-radius:12px}
-.wiki-text pre,.wiki-compare pre {display:block;padding:16px;background:var(--wiki-bg);border-radius:15px;overflow:auto;line-height:1.65}
-.wiki-text table {display:block;overflow-x:auto}
+.wiki-related h2 {margin-top:2rem}
+.wiki-compare pre {display:block;padding:16px;background:var(--wiki-bg);border-radius:15px;overflow:auto;line-height:1.65}
 .wiki-actions,.wiki-tools {margin:18px 0}
 .wiki-actions small {margin-left:auto}
 .wiki-tools {font-size:.9rem}
@@ -98,7 +104,15 @@
 .wiki-dialog {max-width:min(92vw,485px);width:100%;color:var(--vp-c-text);border:0;border-radius:22px;padding:20px;background:var(--vp-c-bg)}
 .wiki-dialog::backdrop {background:#0b132268}
 .wiki-dialog iframe {width:100%;height:min(60vh,460px);display:block;background:white;border:0;border-radius:12px}
+.wiki-reveal {position:relative;display:flow-root;min-width:0}
 .wiki-placeholder {display:grid;gap:17px;margin-block:20px}
+.wiki-swap-leave-active {position:absolute;inset:0;margin:0;overflow:clip;pointer-events:none;transition:opacity .2s ease}
+.wiki-swap-enter-active {transition:opacity .3s ease,transform .32s cubic-bezier(.2,.75,.25,1)}
+.wiki-swap-leave-to,.wiki-swap-enter-from {opacity:0}
+.wiki-ready.wiki-swap-enter-from {transform:translateY(6px)}
+.wiki-reveal .wiki-placeholder {margin:0;padding-block:20px;align-content:start}
+.wiki-right,.wiki-account,.wiki-author,.wiki-reference,.wiki-avatar.ready {animation:wiki-show .28s ease-out}
+@keyframes wiki-show {from {opacity:0} to {opacity:1}}
 .wiki-placeholder i {display:block;width:90%;height:18px;border-radius:12px}
 .wiki-placeholder i:first-child {height:35px;width:56%}
 .wiki-placeholder i:nth-child(3n) {width:73%}

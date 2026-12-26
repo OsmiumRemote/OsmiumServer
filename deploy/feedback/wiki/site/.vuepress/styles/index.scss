@@ -4,10 +4,47 @@
     --font-family: var(--vp-font);
     --wiki-width: 92rem;
 }
+html:root {background-color:var(--vp-c-bg)}
+html[data-theme=dark] {color-scheme:dark}
+html[data-theme=light] {color-scheme:light}
+html:active-view-transition,html:active-view-transition * {transition-duration:0s!important}
+html[data-theme=dark]::view-transition-old(root) {clip-path:circle(0)}
+html::view-transition-group(root) {animation:none}
 .vp-page .vp-page-title, .vp-page .vp-page-meta, .vp-page .vp-breadcrumb.disable {display:none}
-.vp-page [vp-content]:not(.custom) {max-width:none;padding:0}
+.vp-page [vp-content]:not(.custom) {max-width:none;margin:0;padding:0}
 .vp-page:not(.not-found) + .vp-footer-wrapper {margin-top:0}
 .vp-page {padding-bottom:0}
+.theme-container.no-sidebar {min-height:100dvh}
+.vp-page:not(.not-found), .vp-page [vp-content], .vp-page #markdown-content {
+    display:flex;
+    flex:1 0 auto;
+    flex-direction:column;
+    min-width:0;
+}
+.theme-container .vp-footer-wrapper {
+    flex:none;
+    justify-content:center;
+    padding:.8rem 1rem max(.8rem, env(safe-area-inset-bottom));
+    border-color:var(--wiki-line);
+}
+.vp-footer-wrapper .vp-footer {
+    display:flex;
+    justify-content:center;
+    align-items:center;
+    flex-wrap:wrap;
+    gap:.25rem 0;
+    margin:0;
+    font-size:.83rem;
+    line-height:1.6;
+    color:var(--wiki-dim);
+}
+.vp-footer a {color:inherit;text-decoration:none}
+.vp-footer a:hover, .vp-footer a:focus-visible {color:var(--wiki-accent)}
+.vp-footer > a {
+    margin-inline-start:1rem;
+    padding-inline-start:1rem;
+    border-inline-start:1px solid var(--wiki-line);
+}
 .vp-navbar {
     border-bottom:1px solid var(--wiki-line);
     box-shadow:none;
@@ -24,4 +61,8 @@ html {scroll-padding-top:calc(var(--navbar-height, 4rem) + 1.3rem)}
 @media(max-width:880px) {
     .vp-navbar {padding-inline:1rem}
     .vp-brand .vp-site-name.hide-in-pad {display:inline-block!important;vertical-align:top;font-size:1.08rem}
+}
+@media(max-width:520px) {
+    .vp-footer-wrapper .vp-footer {flex-direction:column}
+    .vp-footer > a {margin:0;padding:0;border:0}
 }

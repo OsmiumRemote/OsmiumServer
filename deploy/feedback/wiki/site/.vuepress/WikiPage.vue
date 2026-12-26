@@ -8,6 +8,7 @@ import WikiEditor from './WikiEditor.vue';
 import WikiIcon from './WikiIcon.vue';
 import WikiOutline from './WikiOutline.vue';
 import WikiPeople from './WikiPeople.vue';
+import WikiReveal from './WikiReveal.vue';
 
 const props = defineProps({
     view: String, slug: String, directory: Object, groups: Array, session: Object, sessionError: String
@@ -104,10 +105,7 @@ onMounted(async () => {
 
 <template>
   <div ref="content" class="wiki-content">
-    <div v-if="pending" class="wiki-placeholder" aria-label="正在加载文档" aria-busy="true">
-      <i v-for="i in 7" :key="i"></i>
-    </div>
-    <template v-else>
+    <WikiReveal :pending="pending" :lines="7" label="正在加载文档">
       <section v-if="problem" class="wiki-card" role="alert">
         <h1>暂时无法打开</h1><p>{{ problem }}</p><a href="/docs/">返回文档中心</a>
       </section>
@@ -188,7 +186,7 @@ onMounted(async () => {
         <span>第{{ currentPage }}页</span>
         <RouterLink v-if="more" :to="pages(1)" :aria-current="null">下一页</RouterLink>
       </div>
-    </template>
+    </WikiReveal>
   </div>
   <WikiOutline v-if="reading && content" :key="listing.length" :content="content">
     <div class="wiki-resources">

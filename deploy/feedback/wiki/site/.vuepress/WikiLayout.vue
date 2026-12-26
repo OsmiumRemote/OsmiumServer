@@ -55,3 +55,4 @@ onMounted(async () => {
 
 <style src="./wiki.css"></style>
 <style src="./navigation.css"></style>
+<style src="./markdown.css"></style>
