@@ -4,7 +4,7 @@ declare(strict_types=1);
 trait GithubCatalogue
 {
     private const API = 'https://api.github.com/repos/'.GithubPublicText::REPOSITORY;
-    private const NORMALIZATION = 'profiles-progress-3';
+    private const NORMALIZATION = 'profiles-progress-4';
     private const AREA = [
         'area-win'=>'windows','area-mac'=>'macos','area-android'=>'android','area-ios'=>'ios',
         'area-linux'=>'linux','area-web'=>'web','area-harmony'=>'harmony'

@@ -11,7 +11,7 @@ final class GithubPublicText
         $text = preg_replace('/[\x00-\x08\x0b-\x1f\x7f\p{Cf}]/u', '', $text);
         $text = preg_replace('~(?:https?://)[^/\s]+@~iu', 'https://[已隐藏]@', $text);
         $text = preg_replace('/[\w.+-]+@[\w.-]+\.[a-z]{2,}/iu', '[邮箱已隐藏]', $text);
-        $text = preg_replace_callback('/(?:(?:版本(?:号)?|version|osmium|\bv)[\s:：#*\x60-]{0,16}v?)?(?<!\d)(?:\d{1,3}\.){3}\d{1,3}(?!\d)/iu',
+        $text = preg_replace_callback('/(?:(?:版本(?:号)?|version|osmium|(?<![a-z0-9])v)[\s:：#*\x60-]{0,16}v?|osmium[a-z0-9_-]{0,64}[_-]v?)?(?<!\d)(?:\d{1,3}\.){3}\d{1,3}(?!\d)/iu',
             static fn ($match) => preg_match('/^\d/',$match[0]) ? '[地址已隐藏]' : $match[0],$text);
         $text = preg_replace_callback('/(?<![a-f0-9:])(?:[a-f0-9]{0,4}:){2,7}[a-f0-9]{0,4}(?![a-f0-9:])/i',
             static fn ($match) => filter_var($match[0], FILTER_VALIDATE_IP, FILTER_FLAG_IPV6) ? '[地址已隐藏]' : $match[0], $text);

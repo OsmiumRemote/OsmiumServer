@@ -153,6 +153,9 @@ export function renderGithub(text,documents) {
         if (documents===null && !link.parentElement?.closest('a,pre,code')) previewUpload(link,url);
     }
     for (const pre of fragment.querySelectorAll('pre')) codeTools(pre);
+    for (const cell of fragment.querySelectorAll('td')) {
+        if (/^\d+(?:[.,]\d+)?\s*[kmgtp]?i?b$/i.test(cell.textContent.trim())) cell.classList.add('md-size');
+    }
     if (documents) {
         const walker = document.createTreeWalker(fragment,NodeFilter.SHOW_TEXT);
         const references = [];

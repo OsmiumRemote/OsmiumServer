@@ -76,19 +76,44 @@ a.github-author:hover {color:var(--blue);text-decoration:underline;text-underlin
     content:"";border:1.5px solid var(--muted);border-radius:5px;font-size:13px;line-height:1
 }
 .github-markdown li.task-done::before {content:"✓";color:var(--paper);background:var(--primary);border-color:var(--primary)}
-.github-markdown blockquote {border-inline-start:3px solid var(--blue);padding:.38rem .95rem;color:var(--muted);background:var(--wash);border-radius:0 12px 12px 0}
+.github-markdown blockquote {
+    margin-inline:0;padding:.64rem 1rem;color:var(--muted);border-radius:14px;
+    background:color-mix(in srgb,var(--wash) 70%,var(--paper));box-shadow:inset 3px 0 var(--blue);
+}
 .github-markdown strong {color:color-mix(in srgb,var(--ink) 68%,var(--blue));font-weight:750}
 .github-markdown a {color:var(--blue);text-decoration:underline;text-underline-offset:.18em}
 .github-markdown .sync-attachment {text-decoration:none}
 .github-markdown a:hover {text-decoration:underline}
 .github-markdown hr {margin:1rem 0;border:0;border-top:1px solid var(--rule)}
 .github-markdown summary {cursor:pointer;color:var(--blue)}
-.github-markdown .md-table {overflow:auto;max-width:100%;border:1px solid var(--rule);border-radius:13px}
-.github-markdown table {border-spacing:0;border-collapse:collapse;min-width:100%;font-size:.93em}
-.github-markdown th {background:var(--soft)}
-.github-markdown td,.github-markdown th {min-width:5rem;padding:.45rem .8rem;border:1px solid var(--rule);vertical-align:top}
+.github-markdown .md-table {
+    --table-corner:16px;
+    display:block;max-width:100%;padding:0;margin-block:1rem;overflow-x:auto;overflow-y:hidden;
+    border:1px solid var(--rule);border-radius:var(--table-corner);background:var(--paper);isolation:isolate;
+    overscroll-behavior-inline:contain;
+}
+.github-markdown .md-table:first-child {margin-top:0}
+.github-markdown .md-table:last-child {margin-bottom:0}
+.github-markdown table {
+    margin:0;padding:0;width:100%;border-spacing:0;border-collapse:separate;border:0;
+    font-size:.93em;font-variant-numeric:tabular-nums;line-height:1.7;
+}
+.github-markdown :is(td,th) {min-width:5rem;padding:.63rem .92rem;border:0;vertical-align:top;text-align:start}
+.github-markdown th {background:var(--soft);font-weight:700;vertical-align:middle}
+.github-markdown tr > :is(td,th) + :is(td,th) {border-inline-start:1px solid var(--rule)}
+.github-markdown :is(thead + tbody,tbody + tbody) > tr:first-child > *,
+.github-markdown tr + tr > * {border-top:1px solid var(--rule)}
+.github-markdown thead tr:first-child th:first-child {border-start-start-radius:calc(var(--table-corner) - 1px)}
+.github-markdown thead tr:first-child th:last-child {border-start-end-radius:calc(var(--table-corner) - 1px)}
+.github-markdown tbody:last-child tr:last-child td:first-child {border-end-start-radius:calc(var(--table-corner) - 1px)}
+.github-markdown tbody:last-child tr:last-child td:last-child {border-end-end-radius:calc(var(--table-corner) - 1px)}
+.github-markdown .md-size {width:1%;min-width:6.1rem;white-space:nowrap}
+.github-markdown td :is(code,kbd) {overflow-wrap:anywhere}
 .github-markdown :is(code,kbd) {font: .9em/1.7 ui-monospace,Consolas,monospace}
-.github-markdown :not(pre)>code,.github-markdown kbd {border-radius:6px;padding:.12rem .35rem;background:var(--soft);color:var(--blue)}
+.github-markdown :not(pre)>code,.github-markdown kbd {
+    border-radius:.52em;padding:.15em .44em;background:var(--soft);color:var(--blue);
+    -webkit-box-decoration-break:clone;box-decoration-break:clone;
+}
 .github-markdown .md-code-tools {padding:.35rem .8rem;background:var(--wash);color:var(--muted);font-size:.84rem;justify-content:space-between;border-radius:15px 15px 0 0}
 .github-markdown .md-copy {background:none;color:var(--blue);min-height:30px;padding:.25rem .48rem;font-size:.8rem}
 .github-markdown pre {margin:0;max-width:100%;white-space:pre;tab-size:4;overflow:auto;padding:.85rem 1rem;border-radius:0 0 15px 15px;background:var(--soft);direction:ltr}
@@ -111,6 +136,8 @@ a.github-author:hover {color:var(--blue);text-decoration:underline;text-underlin
     .community-pager {justify-content:center}
 }
 @media (max-width:620px) {
+    .github-markdown .md-table {--table-corner:13px}
+    .github-markdown :is(td,th) {padding:.55rem .68rem}
     .community-pager {padding:.75rem .6rem;gap:.6rem}
     .page-summary {flex-basis:100%;justify-content:center;font-size:.82rem}
     .page-numbers {column-gap:.12rem}

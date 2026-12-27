@@ -366,8 +366,8 @@ dialog::backdrop {background:#0f192a80}
 #verify .heading {margin-bottom:8px}
 iframe {border:0;width:100%;display:block;height:min(450px,65dvh);border-radius:10px}
 #toast {position:fixed;bottom:calc(24px + env(safe-area-inset-bottom));left:50%;transform:translateX(-50%);max-width:92vw;width:max-content;background:#202b3e;color:white;box-shadow:0 8px 26px #0002;border-radius:12px;padding:12px 19px;z-index:5}
-table {border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums;margin:14px 0 22px}
-td,th {text-align:left;padding:7px 10px;border-bottom:1px solid var(--rule);font-size:14px}
+#log-body table {border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums;margin:14px 0 22px}
+#log-body td,#log-body th {text-align:left;padding:7px 10px;border-bottom:1px solid var(--rule);font-size:14px}
 @media(max-width:1060px) {
     .bar {gap:18px}
     nav {gap:17px}
