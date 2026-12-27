@@ -26,6 +26,7 @@ export const legalManifest = Object.freeze({
 export const legalRevision = sha256(legalManifest.terms + legalManifest.privacy).slice(0, 24);
 export const consentPaths = new Set([
   "/api/auth/login", "/api/auth/login/2fa/verify", "/api/auth/login/key",
+  "/api/auth/login/2fa/email/send-code",
   "/api/auth/login/passkey/options", "/api/auth/login/passkey/verify",
   "/api/auth/login/2fa/phone/options", "/api/auth/login/2fa/phone/request",
   "/api/auth/login/2fa/phone/status", "/api/auth/login/2fa/phone/cancel",
@@ -33,7 +34,7 @@ export const consentPaths = new Set([
   "/api/auth/register/send-code", "/api/auth/register/confirm",
   "/api/auth/recovery-login/send-code", "/api/auth/recovery-login/confirm"
 ]);
-export const consentActions = new Set(["login", "login_2fa_verify", "login_key", "qr_create",
+export const consentActions = new Set(["login", "login_2fa_verify", "login_2fa_send_code", "login_key", "qr_create",
   "register_send_code", "register_confirm", "recovery_login_send_code"]);
 
 export function acceptedAgreements(headers) {

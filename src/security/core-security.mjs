@@ -360,6 +360,42 @@ export function createCoreSecurity(dependencies) {
     return hmacHex(keys.authPepperKey, secret);
   }
 
+  async function secondFactorEmailScope(keys, user, session, token) {
+    if (!user.totp_enabled || !user.totp_secret_enc || user.id !== session.user_id ||
+        Number(user.password_reset_at || 0) > Number(session.created_at) ||
+        Number(user.email_changed_at || 0) > Number(session.created_at)) throw new AppError(410, ERR.TWO_FA_EXPIRED);
+    if (!user.has_email || !user.email_hmac || !user.email_enc) throw new AppError(409, ERR.ACCOUNT_EMAIL_REQUIRED);
+    if (session.login_method === "recovery_login" && (!user.recovery_email_hmac ||
+        timingSafeEqualStr(user.recovery_email_hmac, user.email_hmac))) throw new AppError(403, ERR.FORBIDDEN);
+    const scope = await hmacHex(keys.authPepperKey, JSON.stringify(["login-email-factor-v1", token, user.id,
+      user.email_hmac, user.token_version, user.totp_secret_enc, session.token_scope, session.device_id, session.created_at]));
+    return "login-factor:" + scope;
+  }
+
+  async function sendSecondFactorEmail(hub, tracker, cfg, keys, payload) {
+    const token = validateOpaqueId(payload.twoFaToken);
+    const session = loginChallenge(hub, token, Date.now());
+    if (session.token_scope !== payload.scope || Number(session.failed_attempts) >= 12)
+      throw new AppError(403, ERR.FORBIDDEN);
+    const user = await securityUser(hub, tracker, session.user_id);
+    await requirePasskeySession(hub, tracker, session, token, user);
+    const scopeKey = await secondFactorEmailScope(keys, user, session, token);
+    const toEmail = await decryptField(keys.dataAesKey, user.email_enc, user.id);
+    const now = Date.now();
+    const fresh = loginChallenge(hub, token, now);
+    const otpMs = Math.min(180000, cfg.ttl.otpMs, Number(fresh.expires_at) - now);
+    if (otpMs < 10000 || fresh.user_id !== user.id) throw new AppError(410, ERR.TWO_FA_EXPIRED);
+    limitCredentialAction(hub, "send-login-factor:" + user.id, 1, Math.max(60000, cfg.ttl.otpCooldownMs), now);
+    const outcome = await hub._sendOtpEmailAfterCaptcha({ ...cfg, ttl: { ...cfg.ttl, otpMs } }, keys, {
+      purpose: "login_second_factor", scopeKey, toEmail, now
+    });
+    if (outcome.body?.ok) {
+      outcome.body.data.masked_email = maskEmailForDisplay(toEmail);
+      outcome.body.data.retry_after = Math.ceil(Math.max(60000, cfg.ttl.otpCooldownMs) / 1000);
+    }
+    return outcome;
+  }
+
   function activePhoneRequest(hub, userId, now) {
     const pending = hub.phoneRequests?.get(userId);
     if (!pending) return null;
@@ -722,14 +758,14 @@ export function createCoreSecurity(dependencies) {
   }
 
   async function requirePasskeySession(hub, tracker, session, token, user) {
-    if (session.login_method !== "passkey") return;
+    if (session.login_method !== "passkey" && session.login_method !== "login_key") return;
     const grant = hub.passkeySessions?.get(token);
     if (!grant || grant.expires <= Date.now() || grant.version !== user.token_version || grant.owner !== user.id) {
       throw new AppError(410, ERR.TWO_FA_EXPIRED);
     }
     const row = await hub._execD1(tracker, async () => tracker.recordResult(
       await hub.env.DB.prepare("SELECT id FROM user_login_keys WHERE id=? AND user_id=? AND key_prefix=?")
-        .bind(grant.id, user.id, passkeyPrefix).first()
+        .bind(grant.id, user.id, grant.prefix ?? passkeyPrefix).first()
     ));
     if (!row) throw new AppError(410, ERR.TWO_FA_EXPIRED);
   }
@@ -2378,6 +2414,12 @@ ${isAndroidHint ? `<script nonce="${nonce}">
   }
 
   var OTP_EMAIL_TEMPLATES = {
+    login_second_factor: {
+      subjectTag: "登录二步验证码",
+      headline: "登录二步验证",
+      description: () => "请在本人发起的登录页面输入验证码，不要转发给任何人。如非本人操作，请及时修改密码并检查登录记录。",
+      plainText: otp => "你的登录二步验证码为" + otp + "，仅限本次登录，最多3分钟内有效。如非本人操作，请立即检查账号安全。"
+    },
     release_login: {
       subjectTag: "版本发布登录验证码",
       headline: "版本发布登录验证",
@@ -5341,7 +5383,7 @@ ${isAndroidHint ? `<script nonce="${nonce}">
     async _challengeOrExecute(origin, cfg, keys, action, payload, ip, now) {
       if (consentActions.has(action)) payload = { ...payload, legalRevision };
       if (action.endsWith("_send_code") && !this.policy.sendEmailCodes) return errJson(403, ERR.FORBIDDEN);
-      if (this.policy.captcha) {
+      if (this.policy.captcha || action === "login_2fa_send_code") {
         const challenge = await this._createEncryptedChallenge(origin, cfg, keys, action, payload, ip, now);
         return okJson(ERR.CAPTCHA_REQUIRED, challenge, 202);
       }
@@ -6069,8 +6111,10 @@ ${isAndroidHint ? `<script nonce="${nonce}">
           }
         };
       }
+      if (action === "login_2fa_send_code") return sendSecondFactorEmail(this, tracker, cfg, keys, payload);
       if (action === "login_2fa_verify") {
-        return await this._verifyTwoFaLoginCode(tracker, cfg, keys, String(payload.twoFaToken || ""), String(payload.code || ""), payload.legacyClient, now);
+        return this._verifyTwoFaLoginCode(tracker, cfg, keys, String(payload.twoFaToken || ""),
+          String(payload.code || ""), payload.legacyClient, now, payload.factor);
       }
       if (action === "login_key") {
         return await this._verifyLoginKeyAndIssueSession(tracker, cfg, keys, {
@@ -6208,7 +6252,7 @@ ${isAndroidHint ? `<script nonce="${nonce}">
       throw new AppError(400, ERR.INVALID_INPUT);
     },
 
-    async _verifyTwoFaLoginCode(tracker, cfg, keys, twoFaToken, rawCode, legacyClient, now = Date.now()) {
+    async _verifyTwoFaLoginCode(tracker, cfg, keys, twoFaToken, rawCode, legacyClient, now = Date.now(), factor = "totp") {
       if (!this.inFlightTwoFaTokens) this.inFlightTwoFaTokens =   new Set();
       if (this.inFlightTwoFaTokens.has(twoFaToken)) {
         return { status: 409, body: { ok: false, code: ERR.CONCURRENT_OPERATION } };
@@ -6236,13 +6280,15 @@ ${isAndroidHint ? `<script nonce="${nonce}">
           this.ctx.storage.sql.exec("DELETE FROM two_fa_login_sessions WHERE token = ?", twoFaToken);
           return { status: 410, body: { ok: false, code: ERR.TWO_FA_EXPIRED } };
         }
-        let secretBase32;
-        try {
-          secretBase32 = await decryptField(keys.dataAesKey, user.totp_secret_enc, user.id);
-        } catch {
-          return { status: 500, body: { ok: false, code: ERR.INTERNAL_ERROR } };
+        let verifyRes;
+        if (factor === "email") {
+          const scopeKey = await secondFactorEmailScope(keys, user, sess, twoFaToken);
+          const codeHash = await hmacHex(keys.authPepperKey, scopeKey + ":" + rawCode);
+          verifyRes = this._verifyAndConsumeOtp(scopeKey, codeHash, Date.now());
+        } else {
+          const secret = await decryptField(keys.dataAesKey, user.totp_secret_enc, user.id);
+          verifyRes = await verifyTotpCode(secret, rawCode, now, Number(user.totp_last_step || 0));
         }
-        const verifyRes = await verifyTotpCode(secretBase32, rawCode, now, Number(user.totp_last_step || 0));
         if (!verifyRes.ok) {
           const curRows = this.ctx.storage.sql.exec("SELECT failed_attempts FROM two_fa_login_sessions WHERE token = ?", twoFaToken).toArray();
           if (!curRows.length) {
@@ -6271,6 +6317,17 @@ ${isAndroidHint ? `<script nonce="${nonce}">
           };
         }
         return await this._withUserWriteLock(user.id, async () => {
+          if (factor === "email") {
+            const current = await securityUser(this, tracker, user.id);
+            const fresh = loginChallenge(this, twoFaToken, Date.now());
+            const expected = await secondFactorEmailScope(keys, user, sess, twoFaToken);
+            if (!timingSafeEqualStr(expected, await secondFactorEmailScope(keys, current, fresh, twoFaToken))) {
+              throw new AppError(410, ERR.TWO_FA_EXPIRED);
+            }
+            await requirePasskeySession(this, tracker, fresh, twoFaToken, current);
+            consumeLogin(this, twoFaToken, fresh);
+            return completeTwoFa(this, tracker, cfg, keys, fresh, current, legacyClient);
+          }
           await requirePasskeySession(this, tracker, sess, twoFaToken, user);
           consumeLogin(this, twoFaToken, sess);
           const stepUpd = await this._execD1(
@@ -6380,7 +6437,7 @@ ${isAndroidHint ? `<script nonce="${nonce}">
       const keyRow = await this._execD1(
         tracker,
         async () => tracker.recordResult(
-          await this.env.DB.prepare("SELECT id, user_id FROM user_login_keys WHERE key_hmac = ?").bind(keyHmac).first()
+          await this.env.DB.prepare("SELECT id, user_id, key_prefix FROM user_login_keys WHERE key_hmac = ?").bind(keyHmac).first()
         )
       );
       if (!keyRow || !keyRow.user_id) {
@@ -6407,6 +6464,21 @@ ${isAndroidHint ? `<script nonce="${nonce}">
       );
       if (this.loginKeyFailMap && clientIp) {
         this.loginKeyFailMap.delete(clientIp);
+      }
+      if (user.totp_enabled) {
+        const grants = boundedChallenges(this, "passkeySessions", now);
+        if (grants.size >= 4096) throw new AppError(429, ERR.RATE_LIMITED);
+        const token = toBase64Url(randomBytes(24));
+        const expires = now + TWO_FA_LOGIN_TTL_MS;
+        const scope = tokenScope === "web" || isWebOsVersion(osVersion) ? "web" : "client";
+        this.ctx.storage.sql.exec("DELETE FROM two_fa_login_sessions WHERE expires_at <= ?", now);
+        this.ctx.storage.sql.exec(
+          "INSERT INTO two_fa_login_sessions (login_method, token, user_id, device_id, device_name, os_version, ip, failed_attempts, captcha_required, token_scope, device_secret_hmac, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?, ?, ?)",
+          "login_key", token, user.id, deviceId, deviceName, osVersion, clientIp, scope, deviceSecretHmac, now, expires
+        );
+        grants.set(token, { owner: user.id, id: keyRow.id, prefix: keyRow.key_prefix, version: user.token_version, expires });
+        return { status: 202, body: { ok: true, code: ERR.TWO_FA_REQUIRED,
+          data: { two_fa_token: token, expires_in: TWO_FA_LOGIN_TTL_MS / 1000 } } };
       }
       const sessRes = await this._issueSessionForDevice(tracker, cfg, keys, user, {
         agreementsAccepted: !legacyClient,
@@ -7997,12 +8069,26 @@ ${isAndroidHint ? `<script nonce="${nonce}">
           now
         );
       }
+      if (pathname === "/api/auth/login/2fa/email/send-code" && method === "POST") {
+        this._preFlightCheck(cfg, "auth_factor_mail:" + clientIp, 30, 15 * 60000, now);
+        const { parsed } = await readJsonBody(request, 1024);
+        validateAuthBody(parsed, ["two_fa_token"]);
+        const twoFaToken = validateOpaqueId(parsed.two_fa_token);
+        const session = loginChallenge(this, twoFaToken, now);
+        const scope = resolveRequestTokenScope(request);
+        if (legacyClient || session.token_scope !== scope) return errJson(403, ERR.FORBIDDEN);
+        limitCredentialAction(this, "factor-mail:" + session.user_id, 5, 60000, now);
+        return this._challengeOrExecute(url.origin, cfg, keys, "login_2fa_send_code",
+          { twoFaToken, scope, ip: clientIp }, clientIp, now);
+      }
       if (pathname === "/api/auth/login/2fa/verify" && method === "POST") {
         this._preFlightCheck(cfg, `auth_2fa:${clientIp}`, 60, 15 * 6e4, now);
         const {
           parsed
         } = await readJsonBody(request, 8192);
-        validateAuthBody(parsed, ["two_fa_token", "code"]);
+        validateAuthBody(parsed, ["two_fa_token", "code", "factor"]);
+        const factor = parsed.factor === undefined ? "totp" : parsed.factor;
+        if (factor !== "totp" && factor !== "email") return errJson(400, ERR.INVALID_INPUT);
         const twoFaToken = validateOpaqueId(parsed.two_fa_token);
         if (typeof parsed.code !== "string") {
           return errJson(400, ERR.INVALID_OTP_FORMAT);
@@ -8011,11 +8097,13 @@ ${isAndroidHint ? `<script nonce="${nonce}">
         if (!/^\d{6}$/.test(code)) {
           return errJson(400, ERR.INVALID_OTP_FORMAT);
         }
-        const rows = this.ctx.storage.sql.exec("SELECT failed_attempts, captcha_required, expires_at FROM two_fa_login_sessions WHERE token = ?", twoFaToken).toArray();
+        const rows = this.ctx.storage.sql.exec("SELECT failed_attempts, captcha_required, expires_at, token_scope FROM two_fa_login_sessions WHERE token = ?", twoFaToken).toArray();
         if (!rows.length) {
           return errJson(410, ERR.TWO_FA_EXPIRED);
         }
         const sess = rows[0];
+        if (factor === "email" && (legacyClient || sess.token_scope !== resolveRequestTokenScope(request)))
+          return errJson(403, ERR.FORBIDDEN);
         if (Number(sess.expires_at) <= now) {
           this.ctx.storage.sql.exec("DELETE FROM two_fa_login_sessions WHERE token = ?", twoFaToken);
           return errJson(410, ERR.TWO_FA_EXPIRED);
@@ -8028,6 +8116,7 @@ ${isAndroidHint ? `<script nonce="${nonce}">
             "login_2fa_verify",
             {
               legacyClient,
+              factor,
               twoFaToken,
               code,
               ip: clientIp
@@ -8038,7 +8127,7 @@ ${isAndroidHint ? `<script nonce="${nonce}">
         }
         const tracker = new D1UsageTracker();
         try {
-          const outcome = await this._verifyTwoFaLoginCode(tracker, cfg, keys, twoFaToken, code, legacyClient, now);
+          const outcome = await this._verifyTwoFaLoginCode(tracker, cfg, keys, twoFaToken, code, legacyClient, now, factor);
           return new Response(JSON.stringify(outcome.body), {
             status: outcome.status,
             headers: API_SECURITY_HEADERS
