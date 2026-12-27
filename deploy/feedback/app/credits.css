@@ -2,7 +2,7 @@
 .cloud-credit {gap:.32em;font-size:inherit;color:inherit}
 .cloud-credit .provider {gap:.26em;color:inherit}
 .cloud-credit .lambda-mark {font:700 1.1em/1 "Segoe UI",Arial,sans-serif}
-.cloud-credit img {display:block;width:1.22em;height:auto;padding:0;margin:0;border:0;box-shadow:none;border-radius:0}
+.cloud-credit img {display:block;width:1.52em;height:auto;padding:0;margin:0;border:0;box-shadow:none;border-radius:0}
 footer:has(.filing) {display:flex;align-items:center;justify-content:center;flex-wrap:wrap;gap:5px 22px}
 footer .licenses {margin-right:auto}
 footer .cloud-credit {margin-left:auto}

@@ -51,7 +51,7 @@ export function mentionEditor(input, topic, request, notice) {
     field.querySelector('label').after(open);
     input.before(tags, panel);
     field.classList.add('mention-field');
-    let timer, generation = 0, trigger = -1;
+    let timer, generation = 0, trigger = -1, composing = false;
 
     function hide(focus = true) {
         clearTimeout(timer);
@@ -66,7 +66,9 @@ export function mentionEditor(input, topic, request, notice) {
         if (selected.has(person.id)) return hide();
         if (selected.size >= 5) return notice('每条回复最多提及5人。');
         selected.set(person.id, person.proof);
-        const chip = el('button', 'person-chip', '@' + person.name, el('span', '', '×'));
+        const label = el('span', 'chip-label', '@' + person.name);
+        const chip = el('button', 'person-chip', label, el('span', '', '×'));
+        if (person.avatar) authorAvatar(person.avatar, person.name, label, 'candidate-avatar');
         chip.type = 'button';
         chip.setAttribute('aria-label', '移除对' + person.name + '的提及');
         chip.onclick = () => {
@@ -83,35 +85,54 @@ export function mentionEditor(input, topic, request, notice) {
         hide();
     }
 
-    function refresh(delay = 0) {
+    let fingerprint = '';
+    function refresh(delay = 0, background = false) {
         clearTimeout(timer);
         const version = ++generation;
-        results.setAttribute('aria-busy', 'true');
-        results.replaceChildren(...Array.from({ length: 2 }, () =>
-            el('div', 'line', el('span', 'skeleton sk-short'), el('span', 'skeleton sk-medium'))));
+        if (!background) {
+            fingerprint = '';
+            results.setAttribute('aria-busy', 'true');
+            results.replaceChildren(...Array.from({ length: 2 }, () =>
+                el('div', 'line', el('span', 'skeleton sk-short'), el('span', 'skeleton sk-medium'))));
+        }
         timer = setTimeout(async () => {
+            if (panel.hidden || !panel.isConnected) return;
             const name = search.value.trim();
             try {
+                if (document.hidden || composing) return;
                 const { people } = await request('people', { topic, name });
-                if (version !== generation) return;
-                const buttons = people.filter(person => !selected.has(person.id)).map(person => {
-                    const option = el('button', 'candidate', el('span', '', person.name),
+                if (version !== generation || name !== search.value.trim()) return;
+                const current = people.filter(person => !selected.has(person.id));
+                const next = JSON.stringify(current);
+                if (fingerprint === next) return;
+                fingerprint = next;
+                const focused = results.contains(document.activeElement) ? document.activeElement.dataset.person : null;
+                const scroll = results.scrollTop;
+                const buttons = current.map(person => {
+                    const label = el('span', 'candidate-name', person.name);
+                    const option = el('button', 'candidate', label,
                         el('small', '', (person.participant ? '本帖' : '全站') + ' #' + person.id));
+                    option.dataset.person = String(person.id);
                     option.type = 'button';
+                    if (person.avatar) authorAvatar(person.avatar, person.name, label, 'candidate-avatar');
                     option.onclick = () => pick(person);
                     return option;
                 });
                 if (!buttons.length) buttons.push(el('small', 'hint', name ?
                     '未找到可提及的用户，请核对完整用户名。' : '暂无可提及的本帖用户，可输入完整用户名查找。'));
                 reveal(results, ...buttons);
+                if (background) results.scrollTop = scroll;
+                if (focused) (buttons.find(item => item.dataset.person === focused) || search).focus({ preventScroll: true });
             } catch {
-                if (version === generation) reveal(results, el('small', 'hint', '候选人加载失败，请稍后重试。'));
+                if (version === generation && !background) reveal(results, el('small', 'hint', '候选人加载失败，请稍后重试。'));
             } finally {
-                if (version === generation) results.removeAttribute('aria-busy');
+                if (version === generation) {
+                    results.removeAttribute('aria-busy');
+                    if (!panel.hidden && panel.isConnected) timer = setTimeout(() => refresh(0, true), 5000);
+                }
             }
         }, delay);
     }
-
     function show(at = -1) {
         if (selected.size >= 5) return notice('每条回复最多提及5人。');
         trigger = at;
@@ -131,7 +152,11 @@ export function mentionEditor(input, topic, request, notice) {
     });
     input.addEventListener('focus', () => { if (!panel.hidden) hide(false); });
     search.oninput = event => { if (!event.isComposing) refresh(220); };
-    search.oncompositionend = () => refresh(220);
+    search.oncompositionstart = () => { composing = true; };
+    search.oncompositionend = () => { composing = false; refresh(180); };
+    document.addEventListener('visibilitychange', () => {
+        if (!document.hidden && !panel.hidden && panel.isConnected) refresh(0, true);
+    });
     panel.onkeydown = event => {
         if (event.isComposing) return;
         const options = [...results.querySelectorAll('button')];

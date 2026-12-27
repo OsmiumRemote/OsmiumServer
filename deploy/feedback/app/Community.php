@@ -139,34 +139,56 @@ trait Community
             ->join('feedback_people as u', 'u.user_id', '=', 'p.user_id')->where('p.discussion_id', $topic)
             ->whereNull('p.hidden_at')->where('p.is_private', 0)->where('p.type', 'comment')
             ->where('p.user_id', '<>', $this->actor->id);
-        if ($name !== '') $query->whereRaw('instr(lower(u.display_name),lower(?))>0', [$name]);
-        $participants = $query->groupBy('u.uid')->orderByRaw('min(p.number)=1 DESC,max(p.id) DESC')
-            ->limit(40)->pluck('u.uid')->all();
+        $ranked = (clone $query)->groupBy('u.uid')->orderByRaw('min(p.number)=1 DESC,max(p.id) DESC');
+        $participants = (clone $ranked)->limit(40)->pluck('u.uid')->all();
+        if ($name !== '' && count($participants) === 40) {
+            $matches = (clone $ranked)->whereRaw('instr(lower(u.display_name),lower(?))>0', [$name])->limit(20)->pluck('u.uid')->all();
+            $participants = array_slice(array_unique([...$matches, ...$participants]), 0, 40);
+        }
         $response = $this->bridge->call('people', ['grant' => $this->grant, 'ids' => $participants, 'name' => $name]);
         $people = $response['people'] ?? [];
-        $known = $this->db->table('feedback_people')->whereIn('uid', array_column($people, 'uid'))->pluck('user_id', 'uid')->all();
-        $banned = $this->db->table('feedback_suspensions')->whereIn('user_id', array_values($known))->pluck('user_id')->all();
-        $result = [];
+        if (!$people) return ['people' => []];
+        $uids = array_column($people, 'uid');
+        $known = $this->db->table('feedback_people')->whereIn('uid', $uids)->get(['uid','user_id','display_name'])->keyBy('uid');
+        $banned = $this->db->table('feedback_suspensions')->whereIn('user_id', $known->pluck('user_id')->all())->pluck('user_id')->all();
+        $participants = (clone $query)->whereIn('u.uid', $uids)->distinct()->pluck('u.uid')->all();
+        $local = $others = $renamed = [];
         foreach ($people as $person) {
             $uid = $person['uid'];
             $participant = in_array($uid, $participants, true);
             if (!$participant && ($name === '' || Normalizer::normalize($person['name']) !== $name)) continue;
-            $id = $known[$uid] ?? $this->db->transaction(fn () => $this->syncPerson($uid, $person['admin']), 3);
+            $existing = $known->get($uid);
+            $id = $existing?->user_id ?? $this->db->transaction(fn () => $this->syncPerson($uid, $person['admin'], $person['name']), 3);
             if ($id === $this->actor->id || in_array($id, $banned, true) || in_array($id, $this->blocked, true)) continue;
             $label = $person['name'] ?: 'Osmium-'.$id;
-            if ($participant && $name !== '' && mb_stripos($label, $name) === false) continue;
-            $result[] = ['id' => $id, 'name' => $label, 'participant' => $participant,
-                'proof' => $this->mentionProof($topic, $person)];
+            if ($existing && $existing->display_name !== $label) $renamed[$id] = [$existing->display_name, $label];
+            if ($participant && $name !== '' && mb_stripos(Normalizer::normalize($label), $name) === false) continue;
+            $candidate = ['id' => $id, 'name' => $label, 'participant' => $participant, 'proof' => $this->mentionProof($topic, $person)];
+            if ($participant) $local[] = $candidate;
+            else $others[] = $candidate;
+        }
+        if ($renamed) {
+            $this->db->transaction(function () use ($renamed) {
+                foreach ($renamed as $id => [$old, $label]) {
+                    $this->db->table('feedback_people')->where('user_id', $id)->where('display_name', $old)->update(['display_name' => $label]);
+                }
+            }, 3);
+            FeedbackCache::invalidate();
+        }
+        $result = [...$local, ...$others];
+        $profiles = $this->authorProfiles(array_column($result, 'id'));
+        foreach ($result as $i => $candidate) {
+            $avatar = $profiles['avatars']->{$candidate['id']} ?? null;
+            if ($avatar) $result[$i]['avatar'] = $avatar;
         }
         return ['people' => $result];
     }
-
     private function resolveMentions(int $topic, array $input, string $content): array
     {
         $values = $input['mentions'] ?? [];
         if (!is_array($values) || !array_is_list($values) || count($values) > 5) throw new FeedbackError(422, 'mention');
         if (!$values) return [];
-        if ($content === '[图片]' || !preg_match('/[\p{L}\p{N}]/u', $content)) throw new FeedbackError(422, 'mentionText');
+        if (in_array($content, ['[图片]', '[附件]'], true) || !preg_match('/[\p{L}\p{N}]/u', $content)) throw new FeedbackError(422, 'mentionText');
         $proofs = [];
         foreach ($values as $value) {
             $id = $value['id'] ?? null;
@@ -217,11 +239,13 @@ trait Community
         $items = $this->visibleAuthors($this->baseQuery(), 'p.user_id')
             ->join('feedback_mentions as m', 'm.topic', '=', 'f.topic')
             ->join('posts as p', 'p.id', '=', 'm.post')->join('feedback_people as u', 'u.user_id', '=', 'p.user_id')
-            ->where('m.recipient', $this->actor->id)->where('m.notified', 1)
+            ->where('m.recipient', $this->actor->id)
             ->whereNull('p.hidden_at')->where('p.is_private', 0)->where('p.type', 'comment')
             ->orderByDesc('m.post');
         $window = $this->communityWindow($items,$page,$this->pageSize($params));
         $visible = $items->get(['m.post', 'm.topic', 'm.created', 'd.title', 'u.display_name as author', 'u.user_id as owner']);
-        return $window + ['items'=>$visible] + $this->authorProfiles($visible->pluck('owner')->all());
+        $version = hash('sha256', serialize([$window, $visible->all()]));
+        if (($params['version'] ?? '') === $version) return ['unchanged' => true, 'version' => $version];
+        return $window + ['items'=>$visible, 'version'=>$version] + $this->authorProfiles($visible->pluck('owner')->all());
     }
 }

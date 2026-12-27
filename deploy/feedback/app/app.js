@@ -859,12 +859,13 @@ function personActions(actions, id, name, admin, owner) {
         leave();
     }));
 }
-async function communityList(moderation) {
+async function communityList(moderation, listing = null) {
     if (!session.user) return reveal(main, loginPanel());
     if (moderation && !session.user.admin) throw new Error('denied');
     const title = moderation ? '小黑屋' : '@我的';
     document.title = title + ' - Osmium反馈社区';
-    const listing = await request((moderation ? 'moderation' : 'mentions') + '?page=' + page + '&pageSize=' + sizeOf('listing'));
+    const path = (moderation ? 'moderation' : 'mentions') + '?page=' + page + '&pageSize=' + sizeOf('listing');
+    listing ??= await request(path);
     const { items, avatars, contributors } = listing;
     if (!moderation) rememberList(listing.page,listing.pageSize);
     const rows = items.map(item => {
@@ -889,6 +890,21 @@ async function communityList(moderation) {
     reveal(main, link('/', '← 返回反馈列表', 'back'),
         el('section', 'skyline compact heading', el('h1', '', title)),
         el('div', 'stack', el('section', 'panel list', ...rows), pagination(listing)));
+    if (!moderation && listing.version) {
+        const watch = async () => {
+            if (location.pathname !== '/mentions' || !session.user) return;
+            if (!document.hidden) {
+                try {
+                    const latest = await request(path + '&version=' + listing.version);
+                    if (!latest.unchanged) return communityList(false, latest);
+                } catch (error) {
+                    if (!session.user) return reveal(main, loginPanel());
+                }
+            }
+            setTimeout(watch, 8000);
+        };
+        setTimeout(watch, 8000);
+    }
     loadBanner();
 }
 function watchImages(topicId, currentPage) {
