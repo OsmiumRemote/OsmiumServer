@@ -99,6 +99,10 @@ CREATE TABLE IF NOT EXISTS feedback_git_links (
 CREATE UNIQUE INDEX IF NOT EXISTS feedback_git_auto ON feedback_git_links(topic) WHERE automatic=1;
 CREATE INDEX IF NOT EXISTS feedback_git_due ON feedback_git_links(status,due,lease_until);
 CREATE INDEX IF NOT EXISTS feedback_git_remote ON feedback_git_links(number);
+CREATE TABLE IF NOT EXISTS feedback_git_labels (
+    link TEXT PRIMARY KEY REFERENCES feedback_git_links(id) ON DELETE CASCADE,
+    labels TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS feedback_git_messages (
     id INTEGER PRIMARY KEY,
     link TEXT NOT NULL REFERENCES feedback_git_links(id) ON DELETE CASCADE,

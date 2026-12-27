@@ -48,11 +48,18 @@ final class GithubPublicText
     public static function issue(object $topic, string $body, string $id): array
     {
         $title = str_replace(['@','#'], ['＠','＃'], self::clean($topic->title));
-        $platform = strtoupper($topic->platform);
+        $platform = match ($topic->platform) {
+            'windows'=>'Windows','macos'=>'macOS','android'=>'Android','ios'=>'iOS',
+            'harmony'=>'鸿蒙','linux'=>'Linux','web'=>'Web',default=>'全平台通用'
+        };
+        $label = match ($topic->category) {
+            'feature'=>'新增功能','improvement'=>'优化现有功能',default=>'问题反馈'
+        };
         $version = preg_match('/^[a-z0-9._+-]{1,32}$/Di', $topic->version) ? ' '.$topic->version : '';
-        $text = '[反馈社区 #'.$topic->topic.']('.self::marker($topic->topic,$id).")\n\n**适用平台**  ".$platform.$version;
+        $text = '[反馈社区 #'.$topic->topic.']('.self::marker($topic->topic,$id).")\n\n**".$label.'** - '.$platform.$version;
         $text .= "\n\n".self::literal($body)."\n\n公开附件和最新进度可在反馈社区查看。";
-        return ['title' => $title ?: 'Osmium反馈 #'.$topic->topic, 'body' => $text];
+        return ['title' => $title ?: 'Osmium反馈 #'.$topic->topic, 'body' => $text,
+            'category'=>$topic->category, 'platform'=>$topic->platform];
     }
 
     public static function reply(int $topic, int $post, string $id, string $text, ?string $parent): string

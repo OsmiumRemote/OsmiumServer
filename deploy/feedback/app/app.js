@@ -4,7 +4,7 @@ import { contributor, featuredTag, profileMenu, mentionEditor } from './communit
 import { markedText, referencePicker } from './references.js';
 import { replyTree } from './replies.js';
 import { bindEffects } from './effects.js';
-import { githubActivity, issueOption } from './tracking.js';
+import { githubActivity, githubLabels, issueOption } from './tracking.js';
 
 const $ = id => document.getElementById(id);
 bindEffects($('pointer-effects'));
@@ -511,7 +511,7 @@ async function list() {
             el('span', 'author-name', row.author, contributor(contributors, row.owner)),
             el('span', '', Math.max(0, row.count - 1) + '条回复'), time(featured ? row.featuredAt : row.updated));
         const badge = row.featured || historyView ? featuredTag(row.featured) : null;
-        const tile = el('div', 'tile', el('h3', '', badge, row.title), tags);
+        const tile = el('div', 'tile', el('h3', '', badge, row.title), tags, githubLabels(row.githubLabels,4));
         a.append(tile, stateTag(row.state, row.category));
         authorAvatar(avatars?.[row.owner], row.author, tile);
         return a;
@@ -768,7 +768,7 @@ function editor(suggest = false) {
         textField('expected', '期望结果', '正常情况下应该发生什么？', 2, 1000, 2),
         textField('actual', '实际情况', '实际表现、错误提示与出现频率', 5, 2500, 4),
         textField('additional', '补充信息（可选）', '例如问题出现的频率、尝试过的解决方法或其他线索', 0, 2000, 3));
-    const sync = issueOption(suggest);
+    const sync = issueOption(suggest,platform.field);
     if (log?.ui) form.append(log.ui);
     form.append(sync.root);
     form.append(el('div', 'actions rule', el('small', 'hint', '正文将公开。请先检查并移除个人信息。'),

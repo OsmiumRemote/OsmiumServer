@@ -194,7 +194,8 @@ try {
         respond(['ok' => true]);
     }
     $result = $forum->write($path, $payload);
-    if (in_array($path, ['/feedback/reaction','/feedback/github/bind'],true)) FeedbackCache::invalidate($payload['topic']);
+    if ($path === '/feedback/reaction') FeedbackCache::invalidate($payload['topic']);
+    if ($path === '/feedback/github/bind') FeedbackCache::invalidate();
     if (in_array($path, ['/feedback/create', '/feedback/reply', '/feedback/delete-topic', '/feedback/delete-reply',
         '/feedback/progress', '/feedback/follow', '/feedback/feature', '/feedback/suspend'], true)) FeedbackCache::invalidate();
     respond($result);

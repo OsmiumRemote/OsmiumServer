@@ -95,7 +95,11 @@ trait Topics
         }
         $items = $query->orderByDesc('f.updated')->orderByDesc('f.topic')->offset(($page-1)*20)->limit(21)->get();
         $visible = $items->take(20)->values();
-        foreach ($visible as $item) $item->featured = $item->featuredAt !== null && $item->archivedAt === null;
+        $labels = $this->githubLabels($visible->pluck('topic')->all());
+        foreach ($visible as $item) {
+            $item->featured = $item->featuredAt !== null && $item->archivedAt === null;
+            $item->githubLabels = array_values($labels[$item->topic] ?? []);
+        }
         return ['items' => $visible, 'more' => count($items) > 20] + $this->authorProfiles($visible->pluck('owner')->all());
     }
 

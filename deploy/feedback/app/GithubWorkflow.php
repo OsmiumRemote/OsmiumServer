@@ -49,12 +49,15 @@ final class GithubWorkflow
     {
         return $this->db->table('feedback_git_links as l')
             ->join('feedback_topics as f','f.topic','=','l.topic')
+            ->leftJoin('feedback_suggestions as s','s.topic','=','l.topic')
+            ->leftJoin('feedback_git_labels as tags','tags.link','=','l.id')
             ->join('discussions as d','d.id','=','l.topic')
             ->join('posts as first','first.id','=','d.first_post_id')
             ->whereIn('l.status',['queued','active'])->whereNull('d.hidden_at')->where('d.is_private',0)
             ->where('first.type','comment')->whereNull('first.hidden_at')->where('first.is_private',0)
             ->whereNotIn('d.user_id',$this->db->table('feedback_suspensions')->select('user_id'))
-            ->select('l.*','f.state as local_state','f.platform','f.version','d.title as topic_title','d.first_post_id');
+            ->select('l.*','f.state as local_state','f.platform','f.version','s.category','tags.labels',
+                'd.title as topic_title','d.first_post_id');
     }
 
     private function update(object $link,array $fields): void
@@ -85,12 +88,29 @@ final class GithubWorkflow
                 $first = CommentPost::where('discussion_id',$link->topic)->find($link->first_post_id);
                 if (!$first) continue;
                 $job['issue'] = GithubPublicText::issue((object)['topic'=>$link->topic,'title'=>$link->topic_title,
-                    'platform'=>$link->platform,'version'=>$link->version],$first->content,$link->id);
+                    'platform'=>$link->platform,'version'=>$link->version,'category'=>$link->category ?? 'issue'],$first->content,$link->id);
             }
             $this->update($link,['lease'=>$lease,'lease_until'=>$this->now+300]);
             $jobs[] = $job;
         }
         return ['jobs'=>$jobs];
+    }
+
+    private function syncLabels(object $link, mixed $items): bool
+    {
+        if (!is_array($items) || !array_is_list($items) || count($items)>100) throw new FeedbackError(422,'invalid');
+        $labels = [];
+        foreach ($items as $item) {
+            $name = $item['name'] ?? null;
+            $color = $item['color'] ?? null;
+            if (!is_string($name) || !is_string($color) || !preg_match('/^[0-9a-f]{6}$/iD',$color) ||
+                mb_strlen($name)>100 || trim($name)==='') throw new FeedbackError(422,'invalid');
+            $labels[] = ['name'=>GithubPublicText::clean($name),'color'=>strtolower($color)];
+        }
+        $serialized = json_encode($labels,JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR);
+        if ($link->labels === $serialized) return false;
+        $this->db->table('feedback_git_labels')->updateOrInsert(['link'=>$link->id], ['labels'=>$serialized]);
+        return true;
     }
 
     private function resolve(object $link, array $input): array
@@ -109,7 +129,8 @@ final class GithubWorkflow
         }
         $this->update($link,['number'=>$number,'remote_id'=>$remote,'remote_state'=>$state,
             'title'=>$title,'status'=>'active','failure'=>null]);
-        $invalidate = $link->remote_state !== $state || $link->title !== $title;
+        $changed = isset($input['labels']) && $this->syncLabels($link,$input['labels']);
+        $invalidate = $changed || $link->remote_state !== $state || $link->title !== $title;
         if ($link->remote_state !== $state) $this->progress($link,$number,$state);
         $tasks = [];
         $rows = $this->db->table('feedback_git_outbox')->where('link',$link->id)->orderBy('created')->orderBy('rowid')->limit(6)->get();

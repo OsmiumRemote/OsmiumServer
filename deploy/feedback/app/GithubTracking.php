@@ -115,16 +115,33 @@ trait GithubTracking
         },3);
     }
 
+    private function githubLabels(array $topics): array
+    {
+        if (!$topics) return [];
+        $rows = $this->db->table('feedback_git_links as l')->join('feedback_git_labels as g','g.link','=','l.id')
+            ->whereIn('l.topic',$topics)->whereNotNull('l.remote_id')->orderByDesc('l.automatic')->orderBy('l.created')
+            ->get(['l.topic','g.labels']);
+        $map = [];
+        foreach ($rows as $row) {
+            foreach (json_decode($row->labels,true,6,JSON_THROW_ON_ERROR) as $label) {
+                $map[$row->topic][$label['name']] = $label;
+            }
+        }
+        return $map;
+    }
+
     public function githubThread(int $topic, array $params): array
     {
         $this->topicId(['topic'=>$topic]);
         $owner = $this->actor && $this->baseQuery()->where('f.topic',$topic)->value('d.user_id') === $this->actor->id;
         $manage = $this->admin || $owner;
-        $query = $this->db->table('feedback_git_links as l')->where('topic',$topic);
+        $query = $this->db->table('feedback_git_links as l')->leftJoin('feedback_git_labels as g','g.link','=','l.id')
+            ->where('l.topic',$topic);
         if (!$manage) $query->where('status','<>','requested');
         $links = $query->orderByDesc('automatic')->orderBy('created')
-            ->select(['id','kind','automatic','number','status','title','remote_state','checked','failure'])
+            ->select(['l.id','kind','automatic','number','status','title','remote_state','checked','failure','g.labels'])
             ->selectSub($this->db->table('feedback_git_outbox')->selectRaw('count(*)')->whereColumn('link','l.id'),'waiting')->get();
+        foreach ($links as $link) $link->labels = json_decode($link->labels ?? '[]',true,6,JSON_THROW_ON_ERROR);
         $page = $this->communityPage($params);
         $rows = $this->db->table('feedback_git_messages as m')->join('feedback_git_links as l','l.id','=','m.link')
             ->where('l.topic',$topic)->whereNotNull('l.remote_id')->orderByDesc('m.created')->orderByDesc('m.id')

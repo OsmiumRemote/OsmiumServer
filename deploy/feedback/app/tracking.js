@@ -1,6 +1,10 @@
 import { el, link, reveal } from './elements.js';
 
 const repository = 'https://github.com/OsmiumRemote/Osmium';
+const platformLabels = {
+    windows: 'area-Win', macos: 'area-Mac', linux: 'area-Linux', android: 'area-Android',
+    ios: 'area-iOS', harmony: 'area-Harmony', web: 'area-Web'
+};
 const feedback = { open: '开放中', draft: '草稿', closed: '已关闭', merged: '已合并' };
 const kinds = { description: '原文', comment: '留言', review: '代码审核', line: '行内评论' };
 const problems = {
@@ -33,20 +37,42 @@ export function githubReceipts(entries) {
     return row;
 }
 
-export function issueOption(suggest) {
+export function githubLabels(labels, limit = 100) {
+    if (!labels?.length) return null;
+    const tags = el('div','sync-labels');
+    tags.setAttribute('aria-label','GitHub标签');
+    for (const { name, color } of labels.slice(0,limit)) {
+        const item = el('span','sync-label',name);
+        if (/^[a-f0-9]{6}$/i.test(color)) item.style.setProperty('--sync-label','#' + color);
+        tags.append(item);
+    }
+    if (labels.length > limit) {
+        const more = el('span','sync-label','+' + (labels.length - limit));
+        more.title = labels.slice(limit).map(label => label.name).join(' / ');
+        tags.append(more);
+    }
+    return tags;
+}
+
+export function issueOption(suggest, platform) {
     const input = el('input');
     input.type = 'checkbox';
-    input.checked = !suggest;
-    const note = el('p','sync-warning','不创建GitHub Issue，问题可能得不到及时处理。');
+    input.checked = true;
+    const note = el('p','sync-warning','不创建GitHub Issue，' + (suggest ? '建议' : '问题') + '可能得不到及时处理。');
     note.setAttribute('role','status');
-    const explain = el('p','hint','将标题、平台和公开正文同步到Osmium仓库，自动关联后互通留言和进度。远控日志、邮箱和账户资料不会作为附件提交。');
+    const explain = el('p','hint','将标题、平台和公开正文同步到Osmium仓库，自动关联后互通留言和进度。不会附加远控日志和账户资料。');
+    const preview = el('div','sync-label-preview');
     const update = () => {
-        note.hidden = input.checked || suggest;
+        note.hidden = input.checked;
         explain.hidden = !input.checked;
+        preview.hidden = !input.checked;
+        const labels = [suggest ? 'enhancement' : 'bug', 'triage', platformLabels[platform.value]].filter(Boolean);
+        preview.replaceChildren(el('small','','GitHub标签'),githubLabels(labels.map(name => ({ name }))));
     };
     input.onchange = update;
+    platform.addEventListener('change',update);
     update();
-    const root = el('div','sync-option rule',el('label','',input,mark(),'同步创建GitHub Issue'),explain,note);
+    const root = el('div','sync-option rule',el('label','',input,mark(),'同步创建GitHub Issue'),explain,preview,note);
     return { root, input };
 }
 
@@ -85,6 +111,7 @@ export function githubActivity({ topic, user, aside, comments, selectReply, requ
         state.dataset.status = item.status === 'active' ? item.remote_state : item.status;
         const tile = el('article','sync-target',el('div','heading',heading,state));
         if (item.title) tile.append(el('div','sync-title',item.title));
+        if (item.labels?.length) tile.append(githubLabels(item.labels));
         if (item.failure) tile.append(el('small','sync-warning',problems[item.failure] || '暂未同步'));
         if (item.waiting) tile.append(el('small','',item.waiting + '条消息等待同步'));
         if (item.checked) tile.append(el('small','','已同步 ',time(item.checked)));
