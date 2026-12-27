@@ -57,7 +57,8 @@ final class GithubReactions
             $table->where($key)->delete();
             return;
         }
-        $table->updateOrInsert($key,['totals'=>json_encode($counts,JSON_THROW_ON_ERROR),'seen'=>$link->lease]);
+        $table->upsert([$key+['totals'=>json_encode($counts,JSON_THROW_ON_ERROR),'seen'=>$link->lease]],
+            ['link','kind','remote_id'],['totals','seen']);
     }
 
     public function schedulePost(int $topic, int $post, ?string $emoji = null): void
@@ -91,9 +92,9 @@ final class GithubReactions
                 $wanted = (int)in_array($name,$active,true);
                 $existing = $this->db->table('feedback_git_votes')->where($key)->first();
                 if (($existing->wanted ?? 0)===$wanted) continue;
-                $this->db->table('feedback_git_votes')->updateOrInsert($key,[
+                $this->db->table('feedback_git_votes')->upsert([$key+[
                     'wanted'=>$wanted,'revision'=>bin2hex(random_bytes(16)),'due'=>time(),'attempts'=>0
-                ]);
+                ]],['link','kind','remote_id','emoji'],['wanted','revision','due','attempts']);
                 $this->db->table('feedback_git_links')->where('id',$target->link)->where('attempts',0)->update(['due'=>0]);
             }
         }
@@ -122,7 +123,7 @@ final class GithubReactions
             !is_string($revision) || !preg_match('/^[a-f0-9]{32}$/D',$revision) ||
             ($reaction!==null && (!is_int($reaction) || $reaction<1))) throw new FeedbackError(422,'invalid');
         $row = $this->db->table('feedback_git_votes')->where(['link'=>$link->id,'kind'=>$kind,'remote_id'=>$id,'emoji'=>$name]);
-        $item = $row->first();
+        $item = (clone $row)->first();
         if (!$item) return ['ok'=>true];
         if (($input['failed'] ?? false) === true) {
             if ($item->revision===$revision) {

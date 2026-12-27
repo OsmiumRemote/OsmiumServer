@@ -100,12 +100,31 @@ final class GithubScanner
                 $confirmed[$candidate->remote_id] = $candidate->number;
             }
         }
-        $count = 0;
+        $count = $deferred = 0;
         $workflow = new GithubWorkflow($this->db);
         foreach ($issues as $number=>$issue) {
             $thread = $comments[$number] ?? [];
-            $this->db->transaction(fn () => $workflow->mirrorIssue($issue,$thread,$stamp,$batch),5);
+            try {
+                $this->db->transaction(fn () => $workflow->mirrorIssue($issue,$thread,$stamp,$batch),5);
+            } catch (Throwable $error) {
+                ++$deferred;
+                if ($deferred<=3) {
+                    $where = basename($error->getFile()).':'.$error->getLine();
+                    foreach ($error->getTrace() as $call) {
+                        if (dirname($call['file'] ?? '')!==__DIR__) continue;
+                        $where = basename($call['file']).':'.$call['line'];
+                        break;
+                    }
+                    error_log('GitHub issue '.$number.' deferred '.get_class($error).' '.(int)($error->errorInfo[1] ?? 0).' '.$where);
+                }
+                continue;
+            }
             $count += count($thread);
+        }
+        if ($deferred) {
+            FeedbackCache::invalidate();
+            FeedbackCache::githubChanged();
+            throw new RuntimeException('Partial catalogue',503);
         }
         $this->db->transaction(fn () => $workflow->finishCatalogue($ids,$stamp,$confirmed),5);
         $pulls = $this->db->table('feedback_git_links')->where('kind','pull')->whereNotNull('remote_id')
