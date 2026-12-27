@@ -32,7 +32,48 @@ frontend osmium_github
     acl permitted req.ssl_sni -i api.github.com avatars.githubusercontent.com token.actions.githubusercontent.com github.com
     tcp-request content accept if { req.ssl_hello_type 1 } permitted
     tcp-request content reject
-    default_backend tunnel
+    default_backend github_tunnel
+
+backend github_tunnel
+    timeout connect 2200ms
+    timeout check 3s
+    option redispatch 1
+    retries 1
+    server egress ${OSMIUM_GOOGLE_EGRESS_IP}:${OSMIUM_GOOGLE_EGRESS_PORT} ssl verify required ca-file /etc/osmium-google-egress/authority.pem crt /etc/osmium-google-egress/identity.pem sni str(${OSMIUM_GOOGLE_EGRESS_NAME}) verifyhost ${OSMIUM_GOOGLE_EGRESS_NAME} check check-sni ${OSMIUM_GOOGLE_EGRESS_NAME} inter 12s fastinter 4s downinter 18s rise 2 fall 1 observe layer4 error-limit 1 on-error mark-down
+    server local_gateway /run/osmium-google-egress/github-backup.sock backup
+
+resolvers github_dns
+    parse-resolv-conf
+    resolve_retries 3
+    timeout resolve 3s
+    timeout retry 1s
+    hold valid 60s
+    hold timeout 5m
+    hold refused 60s
+    hold other 60s
+
+frontend github_backup
+    bind /run/osmium-google-egress/github-backup.sock mode 600
+    tcp-request inspect-delay 3s
+    acl permitted req.ssl_sni -i api.github.com avatars.githubusercontent.com token.actions.githubusercontent.com github.com
+    tcp-request content accept if { req.ssl_hello_type 1 } permitted
+    tcp-request content reject
+    use_backend github_fallback_0 if { req.ssl_sni -i api.github.com }
+    use_backend github_fallback_1 if { req.ssl_sni -i avatars.githubusercontent.com }
+    use_backend github_fallback_2 if { req.ssl_sni -i token.actions.githubusercontent.com }
+    use_backend github_fallback_3 if { req.ssl_sni -i github.com }
+
+backend github_fallback_0
+    server endpoint api.github.com:443 resolvers github_dns resolve-prefer ipv4 init-addr libc,none
+
+backend github_fallback_1
+    server endpoint avatars.githubusercontent.com:443 resolvers github_dns resolve-prefer ipv4 init-addr libc,none
+
+backend github_fallback_2
+    server endpoint token.actions.githubusercontent.com:443 resolvers github_dns resolve-prefer ipv4 init-addr libc,none
+
+backend github_fallback_3
+    server endpoint github.com:443 resolvers github_dns resolve-prefer ipv4 init-addr libc,none
 
 backend tunnel
     server egress ${OSMIUM_GOOGLE_EGRESS_IP}:${OSMIUM_GOOGLE_EGRESS_PORT} ssl verify required ca-file /etc/osmium-google-egress/authority.pem crt /etc/osmium-google-egress/identity.pem sni str(${OSMIUM_GOOGLE_EGRESS_NAME}) verifyhost ${OSMIUM_GOOGLE_EGRESS_NAME}
