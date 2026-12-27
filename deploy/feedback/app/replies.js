@@ -2,6 +2,7 @@ import { el, link, authorAvatar } from './elements.js';
 import { contributor } from './community.js';
 import { githubCards, imageGallery } from './media.js';
 import { markedText } from './references.js';
+import { githubReceipts } from './tracking.js';
 
 const reactions = [
     ['like','👍','赞同'], ['dislike','👎','不赞同'], ['laugh','😄','开心'],
@@ -154,7 +155,7 @@ export function replyTree(view, options) {
             markedText(reply.content, view.documents));
         const actions = el('div', 'reply-actions');
         if (options.react || reply.reactions?.length) actions.append(reactionBar(reply, options));
-        const content = el('div', 'reply-content', header, body, githubCards(reply.github, reply.content),
+        const content = el('div', 'reply-content', header, githubReceipts(reply.githubSync), body, githubCards(reply.github, reply.content),
             imageGallery(reply.images, reply.id));
         const item = el('article', 'reply', content);
         item.id = 'post-' + reply.id;

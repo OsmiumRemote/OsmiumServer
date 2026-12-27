@@ -48,6 +48,8 @@
 .sync-pages {margin-top:10px;justify-content:center}
 .sync-pages:empty,.sync-feed[hidden],.sync-option [hidden] {display:none}
 .sync-progress {display:block}
+.sync-receipts {gap:5px 12px;margin-block:.5rem;flex-wrap:wrap}
+.sync-receipts .reply-context {margin:0;font-size:13px;overflow-wrap:anywhere;white-space:normal}
 @media(max-width:600px) {
     .sync-message {padding:13px}
     .sync-option label {gap:8px}

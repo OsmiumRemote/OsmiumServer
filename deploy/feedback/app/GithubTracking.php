@@ -32,6 +32,31 @@ trait GithubTracking
         $this->db->table('feedback_git_links')->whereIn('id',$ids)->where('attempts',0)->update(['due'=>0]);
     }
 
+    private function githubReceipts(int $topic, array $postIds): array
+    {
+        if (!$postIds) return [];
+        $receipt = $this->db->table('feedback_git_receipts')->whereIn('post',$postIds)
+            ->select('post','link','reply','comment');
+        $waiting = $this->db->table('feedback_git_outbox')->whereIn('post',$postIds)
+            ->selectRaw('post,link,reply,NULL AS comment');
+        $rows = $this->db->query()->fromSub($receipt->unionAll($waiting),'r')
+            ->join('feedback_git_links as l','l.id','=','r.link')
+            ->leftJoin('feedback_git_messages as m','m.id','=','r.reply')->where('l.topic',$topic)
+            ->orderBy('l.created')->get(['r.post','r.comment','l.kind','l.number','l.status',
+                'm.remote_id','m.kind as origin','m.author']);
+        $links = [];
+        foreach ($rows as $row) {
+            $base = $row->number ? GithubPublicText::target($row->kind,$row->number) : null;
+            $links[$row->post][] = [
+                'kind'=>$row->kind, 'number'=>$row->number, 'failed'=>!$row->comment && $row->status==='failed',
+                'url'=>$base && $row->comment ? $base.GithubPublicText::anchor('comment',$row->comment) : null,
+                'parent'=>$base && $row->remote_id ? $base.GithubPublicText::anchor($row->origin,$row->remote_id) : null,
+                'author'=>$row->author
+            ];
+        }
+        return $links;
+    }
+
     private function githubBinding(array $input): array
     {
         $topic = $this->topicId($input);

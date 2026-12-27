@@ -126,11 +126,13 @@ trait Topics
         $links = $this->publishedLinks($postIds);
         $mentions = $this->mentionedPeople($postIds);
         $images = $this->publishedImages($postIds);
+        $receipts = $this->githubReceipts($id,$replyIds);
         $record->github = $links[$record->first_post_id] ?? [];
         $record->images = $images[$record->first_post_id] ?? [];
         $replies = [];
         foreach ($visible as $post) {
             $replies[] = ['id' => $post->id, 'name' => $post->speaker, 'admin' => $this->staffReply($post),
+                'githubSync' => $receipts[$post->id] ?? [],
                 'authorId' => $post->user_id, 'canDelete' => $this->canDeleteReply($record->owner, $post),
                 'github' => $links[$post->id] ?? [], 'mentions' => $mentions[$post->id] ?? [],
                 'images' => $images[$post->id] ?? [],

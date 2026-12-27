@@ -21,6 +21,18 @@ function mark() {
     return node;
 }
 
+export function githubReceipts(entries) {
+    if (!entries?.length) return null;
+    const row = el('div','line sync-receipts');
+    for (const entry of entries) {
+        const name = (entry.kind === 'pull' ? 'PR' : 'Issue') + (entry.number ? ' #' + entry.number : '');
+        if (entry.parent) row.append(external(entry.parent,'回复 ' + entry.author + '（GitHub）','reply-context'));
+        if (entry.url) row.append(external(entry.url, name + '上的留言','reply-context'));
+        else row.append(el('small',entry.failed ? 'sync-warning' : '',name + (entry.failed ? '同步失败' : '待同步')));
+    }
+    return row;
+}
+
 export function issueOption(suggest) {
     const input = el('input');
     input.type = 'checkbox';

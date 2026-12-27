@@ -39,7 +39,7 @@ final class GithubWorkflow
             };
         },3);
         if (!empty($result['invalidate'])) {
-            FeedbackCache::invalidate();
+            FeedbackCache::invalidate(is_int($result['invalidate']) ? $result['invalidate'] : null);
             unset($result['invalidate']);
         }
         return $result;
@@ -185,8 +185,17 @@ final class GithubWorkflow
     {
         $task = $input['task'] ?? null;
         if (!is_string($task) || !preg_match('/^[a-f0-9]{32}$/D',$task)) throw new FeedbackError(422,'invalid');
-        $this->db->table('feedback_git_outbox')->where('link',$link->id)->where('id',$task)->delete();
-        return ['ok'=>true];
+        $comment = $input['comment'] ?? null;
+        if ($comment !== null && (!is_int($comment) || $comment < 1)) throw new FeedbackError(422,'invalid');
+        $queue = $this->db->table('feedback_git_outbox')->where('link',$link->id)->where('id',$task);
+        $row = $queue->first();
+        if ($row && $row->post && $comment) {
+            $this->db->table('feedback_git_receipts')->insert([
+                'link'=>$link->id,'post'=>$row->post,'reply'=>$row->reply,'comment'=>$comment
+            ]);
+        }
+        $queue->delete();
+        return ['ok'=>true,'invalidate'=>$link->topic];
     }
 
     private function finish(object $link,array $input): array

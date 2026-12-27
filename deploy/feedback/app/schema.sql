@@ -124,6 +124,16 @@ CREATE TABLE IF NOT EXISTS feedback_git_outbox (
     UNIQUE(link,change_id)
 );
 CREATE INDEX IF NOT EXISTS feedback_git_pending ON feedback_git_outbox(link,created);
+CREATE INDEX IF NOT EXISTS feedback_git_post_pending ON feedback_git_outbox(post) WHERE post IS NOT NULL;
+CREATE TABLE IF NOT EXISTS feedback_git_receipts (
+    link TEXT NOT NULL REFERENCES feedback_git_links(id) ON DELETE CASCADE,
+    post INTEGER NOT NULL REFERENCES posts(id) ON DELETE CASCADE,
+    reply INTEGER REFERENCES feedback_git_messages(id) ON DELETE SET NULL,
+    comment INTEGER NOT NULL CHECK(comment>0),
+    PRIMARY KEY (link,post),
+    UNIQUE (link,comment)
+);
+CREATE INDEX IF NOT EXISTS feedback_git_receipts_post ON feedback_git_receipts(post);
 CREATE TABLE IF NOT EXISTS feedback_git_transitions (
     change_id INTEGER PRIMARY KEY REFERENCES feedback_changes(id) ON DELETE CASCADE,
     kind TEXT NOT NULL,
