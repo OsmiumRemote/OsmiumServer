@@ -186,9 +186,19 @@ $avatars = new WikiAvatars($store);
 $comments = new WikiCommentSync($store, $github);
 $workflowKeys = new GithubActionKeys();
 $after = $retry = 0;
+$nextIdentity = 0;
 do {
     if (isset($dispatch) && pcntl_waitpid($dispatch,$status,WNOHANG)!==0) {
         throw new RuntimeException('Dispatch process stopped');
+    }
+    if ($nextIdentity<=time() && isset($dispatch)) {
+        try {
+            $github->refreshCatalogueIdentity();
+            $nextIdentity = time()+120;
+        } catch (Throwable $error) {
+            $nextIdentity = time()+45;
+            error_log('GitHub catalogue identity delayed '.(int)$error->getCode());
+        }
     }
     try {
         $refresh = $after <= time();

@@ -4,7 +4,7 @@ import { contributor, featuredTag, profileMenu, mentionEditor } from './communit
 import { markedText, referencePicker } from './references.js';
 import { replyTree, reactionBar } from './replies.js';
 import { bindEffects } from './effects.js';
-import { githubActivity, githubLabels, issueOption, feedbackNumber } from './tracking.js';
+import { githubActivity, githubLabels, issueOption, feedbackNumber, githubBody, githubSource } from './tracking.js';
 
 const $ = id => document.getElementById(id);
 bindEffects($('pointer-effects'));
@@ -82,7 +82,7 @@ const pages = { '/': '全部反馈', '/featured': '精选问题', '/mine': '我�
 const platforms = { windows: 'Windows', macos: 'macOS', linux: 'Linux', android: 'Android', ios: 'iOS', harmony: '鸿蒙', web: 'Web' };
 const targets = { ...platforms, general: '全平台通用' };
 const suggestions = { feature: '新增功能', improvement: '优化现有功能' };
-const categories = { issue: '问题反馈', suggestion: '全部建议', ...suggestions };
+const categories = { issue: '问题反馈', suggestion: '全部建议', ...suggestions, github: '来自GitHub' };
 const states = { submitted: '已提交', reviewing: '排查中', need_info: '待补充', in_progress: '处理中', fixed: '已解决', closed: '已关闭' };
 const suggestionStates = {
     submitted: '已提交', reviewing: '评估中', need_info: '待补充', planned: '已采纳',
@@ -458,7 +458,7 @@ async function list() {
     const category = picker('category', categories, params.get('category'), '全部分类', '筛选分类');
     const kind = category.field.value;
     const platform = picker('platform', kind === 'issue' ? platforms : targets, params.get('platform'), '全部平台', '筛选平台');
-    const progress = kind === 'issue' ? states : kind ? suggestionStates : allStates;
+    const progress = kind === 'issue' ? states : kind && kind !== 'github' ? suggestionStates : allStates;
     const state = picker('state', progress, params.get('state'), '全部进度', '筛选进度');
     const controls = el('form', 'tools', search, category.root, platform.root, state.root, submit('搜索'));
     controls.noValidate = true;
@@ -507,9 +507,9 @@ async function list() {
     const { items, more, avatars, contributors } = await request('topics?' + qs);
     const rows = items.map(row => {
         const a = link('/d/' + row.topic, '', 'row');
-        const tags = el('div', 'details', categoryTag(row.category), el('span', '', feedbackNumber(row)), el('span', '', targets[row.platform]),
+        const tags = el('div', 'details', categoryTag(row.category), githubSource(row), el('span', '', feedbackNumber(row)), el('span', '', targets[row.platform]),
             el('span', 'author-name', row.author, contributor(contributors, row.owner)),
-            el('span', '', Math.max(0, row.count - 1) + '条回复'), time(featured ? row.featuredAt : row.updated));
+            el('span', '', (Math.max(0, row.count - 1) + (row.githubCount || 0)) + '条回复'), time(featured ? row.featuredAt : row.updated));
         const badge = row.featured || historyView ? featuredTag(row.featured) : null;
         const tile = el('div', 'tile', el('h3', '', badge, row.title), tags, githubLabels(row.githubLabels,4));
         a.append(tile, stateTag(row.state, row.category));
@@ -890,10 +890,10 @@ async function thread(topicId) {
     const t = data.topic;
     const suggest = Object.hasOwn(suggestions, t.category);
     const progress = suggest ? suggestionStates : states;
-    document.title = t.title + ' - Osmium反馈社区';
+    document.title = feedbackNumber(t) + ' ' + t.title + ' - Osmium反馈社区';
     const author = el('strong', '', t.author);
     const meta = el('div', 'avatarline', author, contributor(data.contributors, t.owner),
-        t.admin ? el('span', 'badge', '管理员') : null, time(t.created));
+        t.admin ? el('span', 'badge', '管理员') : null, githubSource(t,true), time(t.created));
     const featured = featuredTag();
     featured.hidden = !t.featured;
     const number = el('small', '', feedbackNumber(t));
@@ -901,8 +901,8 @@ async function thread(topicId) {
     const details = el('section', 'panel stack',
         el('div', 'tags', categoryTag(t.category), stateTag(t.state, t.category), featured,
             el('span', 'platform', [targets[t.platform], t.version].filter(Boolean).join(' ')), number),
-        el('h1', 'topic-title', t.title), meta, formattedBody(t.body, data.documents, suggest),
-        githubCards(t.github, t.body), imageGallery(t.images, t.first_post_id));
+        el('h1', 'topic-title', t.title), meta, t.importedNumber ? githubBody(t.body) : formattedBody(t.body, data.documents, suggest),
+        t.importedNumber ? null : githubCards(t.github, t.body), imageGallery(t.images, t.first_post_id));
     authorAvatar(data.avatars?.[t.owner], t.author, author);
     if (react || t.reactions?.length || Object.keys(t.githubReactions || {}).length) {
         details.append(reactionBar({ id:t.first_post_id, reactions:t.reactions, githubReactions:t.githubReactions }, { react, failure }));
@@ -910,7 +910,7 @@ async function thread(topicId) {
     if (session.user) {
         const actions = el('div', 'line rule');
         if (t.hasLogs) actions.append(button('查看脱敏日志', '', () => showLogs('topics/' + topicId + '/logs', { topic: topicId })));
-        personActions(actions, t.owner, t.author, t.admin, t.owner);
+        if (!t.importedNumber) personActions(actions, t.owner, t.author, t.admin, t.owner);
         if (t.canDelete) actions.append(button('删除帖子', 'ghost remove-action', async () => {
             if (!await confirmRemoval(true,t.tracking,t.automaticIssue)) return;
             await request('delete-topic', { topic: topicId });

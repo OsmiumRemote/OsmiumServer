@@ -64,6 +64,12 @@
     @keyframes sync-sending {to {transform:rotate(1turn)}}
 }
 .sync-message-body {white-space:pre-wrap;margin:9px 0 0;overflow-wrap:anywhere;font-size:15px}
+.panel > .sync-message-body {font-size:16px;line-height:1.85}
+.sync-source {display:inline-flex;align-items:center;gap:.36em;color:var(--blue);font-size:13px;white-space:nowrap}
+.sync-source .sync-mark {width:1.12em;height:1.12em}
+.sync-attachment {display:inline-flex;max-width:100%;margin:.2em 0;padding:.4em .9em;color:var(--blue);background:var(--wash);
+    border-radius:14px;line-height:1.55;text-decoration:none;white-space:normal;overflow-wrap:anywhere}
+.sync-attachment:hover,.sync-attachment:focus-visible {text-decoration:underline;text-underline-offset:.22em}
 .sync-count,.sync-reply-info {line-height:1.6}
 .sync-pages {margin-top:10px;justify-content:center}
 .sync-pages:empty,.sync-feed[hidden],.sync-option [hidden] {display:none}

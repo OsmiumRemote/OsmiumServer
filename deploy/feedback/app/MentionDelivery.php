@@ -21,14 +21,16 @@ final class MentionDelivery
         return $this->db->table('feedback_mentions as m')->join('posts as p', 'm.post', '=', 'p.id')
             ->join('discussions as d', 'm.topic', '=', 'd.id')->whereColumn('d.id', 'p.discussion_id')
             ->join('feedback_people as sender', 'sender.user_id', '=', 'p.user_id')
-            ->join('feedback_people as owner', 'owner.user_id', '=', 'd.user_id')
+            ->leftJoin('feedback_people as owner', 'owner.user_id', '=', 'd.user_id')
+            ->leftJoin('feedback_git_imports as original','original.topic','=','d.id')
+            ->where(fn ($visible) => $visible->whereNotNull('owner.uid')->orWhereNotNull('original.topic'))
             ->join('feedback_people as target', 'target.user_id', '=', 'm.recipient')
             ->leftJoin('feedback_staff_posts as staff', 'staff.post', '=', 'p.id')
             ->whereNull('d.hidden_at')->whereNull('p.hidden_at')->where('d.is_private', 0)
             ->where('p.is_private', 0)->where('p.type', 'comment')->where('p.number', '>', 1)
             ->whereRaw('NOT EXISTS (SELECT 1 FROM feedback_suspensions WHERE user_id IN (p.user_id, d.user_id, m.recipient))')
             ->where('m.recipient', $recipient)->where('m.post', $post)->whereNotNull('m.due')
-            ->first(['sender.uid as author', 'target.uid as recipient', 'owner.uid as owner', 'staff.post as staff']);
+            ->selectRaw('COALESCE(owner.uid,sender.uid) AS owner,sender.uid AS author,target.uid AS recipient,staff.post AS staff')->first();
     }
 
     private function claim(array $key, int $day): ?object

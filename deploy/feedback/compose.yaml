@@ -20,6 +20,31 @@ x-base: &base
       max-size: 8m
       max-file: "3"
 services:
+  catalogue:
+    <<: *base
+    entrypoint: ["php","/opt/feedback/github-catalogue.php"]
+    volumes:
+      - ./data:/data
+      - ./sockets:/ipc
+      - catalogue-identity:/run/catalogue:ro
+      - type: bind
+        source: ./wiki-credentials/github-egress.sock
+        target: /run/wiki-credentials/github-egress.sock
+        read_only: true
+        bind:
+          create_host_path: false
+    depends_on:
+      forum:
+        condition: service_healthy
+    mem_limit: 256m
+    cpus: 0.45
+    pids_limit: 8
+    healthcheck:
+      test: ["CMD","php","-r","exit(is_file('/tmp/catalogue-pulse') && filemtime('/tmp/catalogue-pulse') > time()-300 ? 0 : 1);"]
+      interval: 30s
+      timeout: 4s
+      retries: 3
+      start_period: 90s
   documents:
     image: osmium/feedback:${FEEDBACK_IMAGE:-local}
     restart: unless-stopped
@@ -34,6 +59,7 @@ services:
     volumes:
       - ./data/wiki:/wiki
       - ./wiki-credentials:/run/wiki-credentials:ro
+      - catalogue-identity:/run/catalogue
     depends_on:
       forum:
         condition: service_healthy
@@ -110,3 +136,10 @@ services:
       timeout: 6s
       retries: 3
       start_period: 30s
+volumes:
+  catalogue-identity:
+    driver: local
+    driver_opts:
+      type: tmpfs
+      device: tmpfs
+      o: "size=1m,mode=0700,uid=33,gid=33,noexec,nosuid,nodev"

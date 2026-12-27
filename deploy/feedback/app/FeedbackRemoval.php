@@ -53,6 +53,10 @@ trait FeedbackRemoval
             if ($wholeTopic) {
                 if (!$this->canDeleteTopic($record->user_id)) throw new FeedbackError(403, 'denied');
                 $discussion = Discussion::findOrFail($topic);
+                $source = $this->db->table('feedback_git_imports')->where('topic',$topic)->value('remote_id');
+                if ($source) $this->db->table('feedback_git_excluded')->insertOrIgnore(['remote_id'=>$source,'created'=>time()]);
+                $this->db->table('feedback_git_snapshots')->whereIn('remote_id',$this->db->table('feedback_git_links')
+                    ->where('topic',$topic)->where('kind','issue')->select('remote_id'))->delete();
                 $this->queueIssueRemoval($record->user_id, $topic);
                 $protected = !$this->admin && $replies->where(function ($query) {
                     $query->whereNotNull('staff.post')->orWhereNotNull('admins.user_id');

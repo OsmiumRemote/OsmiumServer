@@ -124,6 +124,9 @@ trait GithubTracking
             }
             $link = $links->where('id',$input['link'])->first();
             if (!$link) throw new FeedbackError(404,'missing');
+            if ($action==='unlink' && $this->db->table('feedback_git_imports')->where('link',$link->id)->exists()) {
+                throw new FeedbackError(403,'denied');
+            }
             if ($action === 'approve' || $action === 'reject' || $action === 'cancel') {
                 if ($link->status !== 'requested') throw new FeedbackError(409,'trackingChanged');
                 if ($action === 'cancel' && $link->actor !== $this->actor->id) throw new FeedbackError(403,'denied');
@@ -136,6 +139,8 @@ trait GithubTracking
                 $links->update(['status'=>'queued','failure'=>null,'attempts'=>0,'due'=>0]);
             } else {
                 if ($link->status === 'requested' || $link->lease_until > time()) throw new FeedbackError(409,'trackingBusy');
+                if ($link->kind==='issue' && $link->remote_id) $this->db->table('feedback_git_snapshots')
+                    ->where('remote_id',$link->remote_id)->delete();
                 $links->delete();
             }
             return ['ok'=>true];
@@ -163,10 +168,11 @@ trait GithubTracking
         $owner = $this->actor && $this->baseQuery()->where('f.topic',$topic)->value('d.user_id') === $this->actor->id;
         $manage = $this->admin || $owner;
         $query = $this->db->table('feedback_git_links as l')->leftJoin('feedback_git_labels as g','g.link','=','l.id')
+            ->leftJoin('feedback_git_imports as i','i.link','=','l.id')
             ->where('l.topic',$topic);
         if (!$manage) $query->where('status','<>','requested');
-        $links = $query->orderByDesc('automatic')->orderBy('created')
-            ->select(['l.id','kind','automatic','number','status','title','remote_state','checked','failure','g.labels'])
+        $links = $query->orderByDesc('automatic')->orderByDesc('i.number')->orderBy('created')
+            ->select(['l.id','kind','automatic','l.number','status','title','remote_state','l.checked','failure','g.labels','i.topic as imported'])
             ->selectSub($this->db->table('feedback_git_outbox')->selectRaw('count(*)')->whereColumn('link','l.id'),'waiting')->get();
         foreach ($links as $link) $link->labels = json_decode($link->labels ?? '[]',true,6,JSON_THROW_ON_ERROR);
         $page = $this->communityPage($params);

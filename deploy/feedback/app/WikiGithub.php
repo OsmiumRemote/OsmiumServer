@@ -34,9 +34,8 @@ final class WikiGithub
         return rtrim(strtr(base64_encode($value), '+/', '-_'), '=');
     }
 
-    private function access(): ?string
+    private function installationToken(array $permissions): array
     {
-        if ($this->token && $this->renew > time()) return $this->token;
         $app = json_decode(file_get_contents(self::APP), true, 8, JSON_THROW_ON_ERROR);
         $claims = ['iat' => time()-60, 'exp' => time()+480, 'iss' => $app['client']];
         $body = self::url64('{"alg":"RS256","typ":"JWT"}').'.'.self::url64(json_encode($claims, JSON_THROW_ON_ERROR));
@@ -49,9 +48,34 @@ final class WikiGithub
             }
             $this->installation = (int) $entry['id'];
         }
-        $data = $this->request('/app/installations/'.$this->installation.'/access_tokens', $jwt, 'POST', [
-            'repository_ids' => [$app['repo']], 'permissions' => ['contents' => 'write', 'pull_requests' => 'read']
+        return $this->request('/app/installations/'.$this->installation.'/access_tokens', $jwt, 'POST', [
+            'repository_ids' => [$app['repo']], 'permissions' => $permissions
         ]);
+    }
+
+    public function refreshCatalogueIdentity(): void
+    {
+        $path = '/run/catalogue/reader';
+        if (!is_dir('/run/catalogue')) return;
+        clearstatcache(true,$path);
+        $current = is_file($path) ? json_decode((string)file_get_contents($path),true) : null;
+        if (($current['expires'] ?? 0)>time()+600) return;
+        $data = $this->installationToken(['metadata'=>'read']);
+        $expires = strtotime($data['expires_at'] ?? '');
+        if (($data['permissions'] ?? null)!==['metadata'=>'read'] || $expires<time()+600 || $expires>time()+3700 ||
+            !is_string($data['token'] ?? null) || !preg_match('/^[a-zA-Z0-9_.-]{30,1024}$/D',$data['token'])) {
+            throw new RuntimeException('Invalid catalogue scope');
+        }
+        $encoded = json_encode(['token'=>$data['token'],'expires'=>$expires],JSON_THROW_ON_ERROR);
+        if (file_put_contents($path.'.new',$encoded,LOCK_EX)!==strlen($encoded) || !rename($path.'.new',$path)) {
+            throw new RuntimeException('Catalogue identity unavailable');
+        }
+    }
+
+    private function access(): ?string
+    {
+        if ($this->token && $this->renew>time()) return $this->token;
+        $data = $this->installationToken(['contents'=>'write','pull_requests'=>'read']);
         if (empty($data['token']) || ($data['permissions']['contents'] ?? null) !== 'write') {
             throw new RuntimeException('Token scope');
         }

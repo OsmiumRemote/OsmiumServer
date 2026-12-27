@@ -90,6 +90,43 @@ if (in_array($method, ['HEAD','GET'], true)) {
 }
 if (!str_starts_with($path, '/feedback/')) respond(['error' => 'missing'], 404);
 if (!in_array($method, ['GET','POST'], true)) respond(['error' => 'method'], 405);
+if ($path === '/feedback/github/webhook') {
+    if ($method!=='POST' || $_COOKIE || strtolower(trim(explode(';',$_SERVER['CONTENT_TYPE'] ?? '')[0]))!=='application/json') {
+        respond(['error'=>'denied'],403);
+    }
+    try {
+        $signature = $_SERVER['HTTP_X_HUB_SIGNATURE_256'] ?? '';
+        $delivery = $_SERVER['HTTP_X_GITHUB_DELIVERY'] ?? '';
+        $event = $_SERVER['HTTP_X_GITHUB_EVENT'] ?? '';
+        if (!preg_match('/^sha256=[a-f0-9]{64}$/D',$signature) ||
+            !preg_match('/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/Di',$delivery) ||
+            !in_array($event,['ping','issues','issue_comment'],true)) respond(['error'=>'denied'],403);
+        $body = file_get_contents('php://input',false,null,0,2097153);
+        if (!is_string($body) || strlen($body)>2097152) respond(['error'=>'limit'],413);
+        $secret = trim((string)@file_get_contents('/bridge/github-webhook.key'));
+        if (!preg_match('/^[a-f0-9]{96}$/D',$secret) || !hash_equals('sha256='.hash_hmac('sha256',$body,$secret),$signature)) {
+            respond(['error'=>'denied'],403);
+        }
+        unset($secret);
+        $data = json_decode($body,true,64,JSON_THROW_ON_ERROR);
+        $repo = $data['repository'] ?? [];
+        if (($repo['id'] ?? null)!==1466886638 || ($repo['owner']['id'] ?? null)!==359910785 ||
+            ($repo['full_name'] ?? null)!=='OsmiumRemote/Osmium' || ($repo['private'] ?? true)!==false ||
+            ($event==='ping' && !isset($data['zen'])) || ($event==='issue_comment')!==isset($data['comment'])) {
+            respond(['error'=>'denied'],403);
+        }
+        require __DIR__.'/bootstrap.php';
+        require_once __DIR__.'/GithubWorkflow.php';
+        $changed = (new GithubWorkflow($db))->webhook($event,strtolower($delivery),hash('sha256',$body),$data);
+        if ($changed && $event!=='ping') FeedbackCache::invalidate();
+        respond(['ok'=>true]);
+    } catch (FeedbackError $error) {
+        respond(['error'=>$error->getMessage()],$error->status);
+    } catch (Throwable $error) {
+        error_log('Feedback webhook failed: '.get_class($error).' '.basename($error->getFile()).':'.$error->getLine());
+        respond(['error'=>'unavailable'],503);
+    }
+}
 if ($path === '/feedback/github/workflow') {
     if ($method !== 'POST' || ($_SERVER['HTTP_ORIGIN'] ?? '') !== '' || $_COOKIE ||
         strtolower(trim(explode(';', $_SERVER['CONTENT_TYPE'] ?? '')[0])) !== 'application/json') respond(['error'=>'denied'],403);

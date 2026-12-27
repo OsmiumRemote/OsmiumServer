@@ -17,7 +17,8 @@ final class GithubReactions
         $original = $this->db->table('feedback_git_links as l')->join('discussions as d','d.id','=','l.topic')
             ->join('feedback_git_counts as c',function ($join) {
                 $join->on('c.link','=','l.id')->on('c.remote_id','=','l.remote_id')->where('c.kind','description');
-            })->where('l.topic',$topic)->where('l.automatic',1)->whereIn('d.first_post_id',$posts)
+            })->where('l.topic',$topic)->whereRaw('(l.automatic=1 OR EXISTS(SELECT 1 FROM feedback_git_imports i WHERE i.link=l.id))')
+            ->whereIn('d.first_post_id',$posts)
             ->select('d.first_post_id as post','c.totals');
         $replies = $this->db->table('feedback_git_receipts as r')->join('feedback_git_links as l','l.id','=','r.link')
             ->join('feedback_git_counts as c',function ($join) {
@@ -62,7 +63,8 @@ final class GithubReactions
     public function schedulePost(int $topic, int $post, ?string $emoji = null): void
     {
         $targets = $this->db->table('feedback_git_links as l')->join('discussions as d','d.id','=','l.topic')
-            ->where('l.topic',$topic)->where('l.automatic',1)->where('d.first_post_id',$post)->whereNotNull('l.remote_id')
+            ->where('l.topic',$topic)->whereRaw('(l.automatic=1 OR EXISTS(SELECT 1 FROM feedback_git_imports i WHERE i.link=l.id))')
+            ->where('d.first_post_id',$post)->whereNotNull('l.remote_id')
             ->selectRaw("l.id AS link,'description' AS kind,l.remote_id");
         $comments = $this->db->table('feedback_git_receipts as r')->join('feedback_git_links as l','l.id','=','r.link')
             ->where('l.topic',$topic)->where('r.post',$post)

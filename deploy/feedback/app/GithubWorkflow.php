@@ -8,9 +8,12 @@ require_once __DIR__.'/GithubPublicText.php';
 require_once __DIR__.'/GithubReactions.php';
 require_once __DIR__.'/GithubCleanup.php';
 require_once __DIR__.'/GithubCommentCleanup.php';
+require_once __DIR__.'/GithubCatalogue.php';
 
 final class GithubWorkflow
 {
+    use GithubCatalogue;
+
     private int $now;
     private GithubReactions $reactions;
     private GithubCleanup $cleanup;
@@ -64,13 +67,14 @@ final class GithubWorkflow
             ->join('feedback_topics as f','f.topic','=','l.topic')
             ->leftJoin('feedback_suggestions as s','s.topic','=','l.topic')
             ->leftJoin('feedback_git_labels as tags','tags.link','=','l.id')
+            ->leftJoin('feedback_git_imports as source','source.link','=','l.id')
             ->join('discussions as d','d.id','=','l.topic')
             ->join('posts as first','first.id','=','d.first_post_id')
             ->whereIn('l.status',['queued','active'])->whereNull('d.hidden_at')->where('d.is_private',0)
             ->where('first.type','comment')->whereNull('first.hidden_at')->where('first.is_private',0)
             ->whereNotIn('d.user_id',$this->db->table('feedback_suspensions')->select('user_id'))
             ->select('l.*','f.state as local_state','f.platform','f.version','s.category','tags.labels',
-                'd.title as topic_title','d.first_post_id');
+                'd.title as topic_title','d.first_post_id','source.topic as imported');
     }
 
     private function update(object $link,array $fields): void
@@ -93,7 +97,11 @@ final class GithubWorkflow
                 });
             });
         } else {
-            $query->where('l.due','<=',$this->now);
+            $query->where('l.due','<=',$this->now)->where(function ($work) {
+                $work->whereNull('source.topic')->orWhere('l.status','queued')
+                    ->orWhereRaw('EXISTS(SELECT 1 FROM feedback_git_outbox o WHERE o.link=l.id)')
+                    ->orWhereRaw('EXISTS(SELECT 1 FROM feedback_git_votes v WHERE v.link=l.id AND v.due<=?)',[$this->now]);
+            });
         }
         $rows = $query->orderByRaw('EXISTS(SELECT 1 FROM feedback_git_outbox o WHERE o.link=l.id AND o.post IS NOT NULL) DESC')
             ->orderByRaw("CASE WHEN l.status='queued' THEN 0 WHEN EXISTS(SELECT 1 FROM feedback_git_outbox o WHERE o.link=l.id)
@@ -211,7 +219,7 @@ final class GithubWorkflow
         return ['tasks'=>$tasks,'votes'=>$this->reactions->pending($link,$this->now),'invalidate'=>$invalidate];
     }
 
-    private function progress(object $link, int $number, string $remote): void
+    private function progress(object $link, int $number, string $remote, ?int $updated = null): void
     {
         $complete = ($link->kind === 'issue' && $remote === 'closed') || ($link->kind === 'pull' && $remote === 'merged');
         if ($complete) {
@@ -225,12 +233,13 @@ final class GithubWorkflow
             $state = 'in_progress';
         } else return;
         if ($link->local_state === $state) return;
-        $this->db->table('feedback_topics')->where('topic',$link->topic)->update(['state'=>$state,'updated'=>$this->now]);
-        $id = $this->db->table('feedback_changes')->insertGetId(['topic'=>$link->topic,'actor'=>1,'state'=>$state,'created'=>$this->now]);
+        $stamp = $updated ?? $this->now;
+        $this->db->statement('UPDATE feedback_topics SET state=?,updated=MAX(updated,?) WHERE topic=?',[$state,$stamp,$link->topic]);
+        $id = $this->db->table('feedback_changes')->insertGetId(['topic'=>$link->topic,'actor'=>1,'state'=>$state,'created'=>$stamp]);
         $this->db->table('feedback_git_transitions')->insert(['change_id'=>$id,'kind'=>$link->kind,'number'=>$number,'remote_state'=>$remote]);
     }
 
-    private function receive(object $link, array $input): array
+    private function receive(object $link, array $input, bool $catalogue = false): array
     {
         $items = $input['items'] ?? null;
         if (!is_array($items) || !array_is_list($items) || count($items)>60) throw new FeedbackError(422,'invalid');
@@ -244,8 +253,11 @@ final class GithubWorkflow
             if (!in_array($kind,['comment','review','line','description'],true) || !is_int($id) || $id<1 ||
                 ($link->kind !== 'pull' && in_array($kind,['review','line'],true)) ||
                 !is_string($author) || !preg_match('/^[a-z0-9_-]{1,64}(?:\[bot\])?$/iD',$author) ||
-                !is_string($body) || strlen($body)>24576 || !is_int($created) || !is_int($updated) ||
+                !is_string($body) || strlen($body)>($catalogue ? 300000 : 24576) || !is_int($created) || !is_int($updated) ||
                 $created<1 || $updated<$created || $updated > $this->now+600) throw new FeedbackError(422,'invalid');
+            if ($kind==='description' && !empty($link->imported)) continue;
+            if ($kind==='comment' && $this->db->table('feedback_git_retired_comments')->where('remote_id',$id)->exists()) continue;
+            if ($kind==='comment' && !empty($link->imported) && !$catalogue) continue;
             if (isset($item['reactions']) && $kind!=='description') $this->reactions->record($link,$kind,$id,$item['reactions']);
             if ($author === 'github-actions[bot]' && preg_match('~https://feedback\.osmium\.org\.cn/d/[0-9]+#sync-[0-9a-f]{32}~',$body)) continue;
             $this->db->table('feedback_git_messages')->updateOrInsert(['link'=>$link->id,'kind'=>$kind,'remote_id'=>$id],[
@@ -279,7 +291,7 @@ final class GithubWorkflow
         $full = $input['full'] ?? null;
         $updated = $input['updated'] ?? null;
         if (!is_bool($full) || !is_int($updated) || $updated<1 || $updated>$this->now+600) throw new FeedbackError(422,'invalid');
-        if ($full) {
+        if ($full && !$link->imported) {
             $this->db->table('feedback_git_messages')->where('link',$link->id)->where('seen','<>',$link->lease)->delete();
             if (($input['version'] ?? null)===2) {
                 $this->db->table('feedback_git_counts')->where('link',$link->id)->where('seen','<>',$link->lease)->delete();

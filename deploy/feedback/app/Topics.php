@@ -32,7 +32,9 @@ trait Topics
     {
         return $this->visibleAuthors($this->db->table('feedback_topics as f'), 'd.user_id')
             ->join('discussions as d', 'd.id', '=', 'f.topic')
-            ->join('feedback_people as author', 'd.user_id', '=', 'author.user_id')
+            ->leftJoin('feedback_people as author', 'd.user_id', '=', 'author.user_id')
+            ->leftJoin('feedback_git_imports as imported','imported.topic','=','f.topic')
+            ->where(fn ($visible) => $visible->whereNotNull('author.user_id')->orWhereNotNull('imported.topic'))
             ->whereNull('d.hidden_at')->where('d.is_private', 0);
     }
 
@@ -46,11 +48,14 @@ trait Topics
             ->leftJoin('feedback_suggestions as suggestion', 'suggestion.topic', '=', 'f.topic')
             ->leftJoin('feedback_stars as stars', function ($join) {
                 $join->on('stars.topic', '=', 'f.topic')->where('stars.user_id', '=', $this->actor?->id ?? 0);
-            })->select('f.topic', 'f.platform', 'f.version', 'f.state', 'f.updated', 'author.display_name as author',
+            })->select('f.topic', 'f.platform', 'f.version', 'f.state', 'f.updated','imported.number as importedNumber',
                 'd.title', 'd.user_id as owner', 'stars.topic as followed', 'featured.created as featuredAt',
                 'featured.archived as archivedAt','n.number as issueNumber')->selectRaw("COALESCE(suggestion.category, 'issue') AS category")
             ->selectSub($this->db->table('feedback_git_links')->selectRaw('1')->whereColumn('topic','f.topic')
                 ->where('automatic',1)->where('status','queued')->whereNull('number')->limit(1),'pendingIssue')
+            ->selectRaw('COALESCE(imported.author,author.display_name) AS author')
+            ->selectSub($this->db->table('feedback_git_messages as gm')->join('feedback_git_links as gl','gm.link','=','gl.id')
+                ->whereColumn('gl.topic','f.topic')->where('gm.kind','<>','description')->selectRaw('count(*)'),'githubCount')
             ->selectSub($count, 'count');
     }
 
@@ -97,6 +102,7 @@ trait Topics
         }
         $category = $params['category'] ?? '';
         if ($category === 'issue') $query->whereNull('suggestion.topic');
+        elseif ($category === 'github') $query->whereNotNull('imported.topic');
         elseif ($category === 'suggestion') $query->whereNotNull('suggestion.topic');
         elseif (in_array($category, self::SUGGESTION_CATEGORIES, true)) $query->where('suggestion.category', $category);
         elseif ($category !== '') throw new FeedbackError(422, 'invalid');
@@ -121,7 +127,8 @@ trait Topics
 
     public function topic(int $id, array $params): array
     {
-        $record = $this->selectedTopics()->where('f.topic', $id)->addSelect('f.purge_at', 'd.first_post_id', 'd.created_at')->first();
+        $record = $this->selectedTopics()->where('f.topic', $id)->addSelect('f.purge_at', 'd.first_post_id', 'd.created_at',
+            'imported.body as originalBody')->first();
         if (!$record) throw new FeedbackError(404, 'missing');
         $record->featured = $record->featuredAt !== null && $record->archivedAt === null;
         $record->admin = $this->moderator($record->owner);
@@ -132,7 +139,8 @@ trait Topics
         $record->hasLogs = ($this->admin || $this->actor?->id === $record->owner) && $record->purge_at > time();
         unset($record->purge_at);
         $first = CommentPost::where('discussion_id', $id)->whereNull('hidden_at')->findOrFail($record->first_post_id);
-        $record->body = $first->content;
+        $record->body = $record->originalBody ?? $first->content;
+        unset($record->originalBody);
         $record->created = $first->created_at->getTimestamp();
         $page = $this->communityPage($params);
         $posts = $this->visibleReplies($id, $record->first_post_id);

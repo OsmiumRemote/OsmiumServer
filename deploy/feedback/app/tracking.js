@@ -25,6 +25,46 @@ function mark() {
     return node;
 }
 
+export function githubSource(row, open = false) {
+    if (!row.importedNumber) return null;
+    const label = el('span','sync-source',mark(),open ? '查看GitHub原帖' : 'GitHub');
+    return open ? external(repository + '/issues/' + row.importedNumber,label) : label;
+}
+
+function attachment(value, title) {
+    let url;
+    try { url = new URL(value); } catch { return null; }
+    if (url.protocol !== 'https:' || url.username || url.password || url.port || value.length > 2048 ||
+        /[\x00-\x20\\]|%(?:00|0a|0d|2f|5c|2e)|\/\.\.?\//i.test(value)) return null;
+    const file = url.hostname === 'github.com' && /^\/(?:user-attachments\/(?:files|assets)\/|[^/]+\/[^/]+\/(?:files|assets|releases\/download)\/)/i.test(url.pathname);
+    const uploaded = ['user-images.githubusercontent.com','private-user-images.githubusercontent.com','github-production-user-asset-6210df.s3.amazonaws.com'].includes(url.hostname);
+    if (!file && !uploaded && url.hostname !== 'github.com' && url.hostname !== 'raw.githubusercontent.com') return null;
+    let name = url.pathname.split('/').filter(Boolean).pop() || 'GitHub';
+    try { name = decodeURIComponent(name); } catch {}
+    if (/^[a-f0-9-]{30,}$/i.test(name)) name = '查看原附件';
+    const hint = title?.trim().replace(/[\u0000-\u001f\u202a-\u202e\u2066-\u2069]/g,'').slice(0,100);
+    const label = file || uploaded ? 'GitHub附件 - ' + (hint || name) : value;
+    const card = external(url.href,label,file || uploaded ? 'sync-attachment' : 'link');
+    card.title = url.hostname + url.pathname;
+    return card;
+}
+
+export function githubBody(value) {
+    const body = el('div','sync-message-body');
+    if (!value) return el('p','hint','原帖未填写正文。');
+    const pattern = /!?\[([^\]\n]{0,240})\]\((https:\/\/[^\s"'<>()]+)\)|<(?:img|video|source)\b[^<>]{0,680}?\bsrc=["'](https:\/\/[^\s"'<>()]+)["'][^<>]{0,680}>|https:\/\/[^\s"'<>()[\]，。！？、；]+/gi;
+    let offset = 0;
+    for (const found of value.matchAll(pattern)) {
+        const raw = found[2] || found[3] || found[0].replace(/[.,;:!]+$/,'');
+        const item = attachment(raw,found[1]);
+        if (!item) continue;
+        body.append(value.slice(offset,found.index),item);
+        offset = found.index + (found[2] || found[3] ? found[0].length : raw.length);
+    }
+    body.append(value.slice(offset));
+    return body;
+}
+
 export function githubReceipts(entries) {
     if (!entries?.length) return null;
     const row = el('div','line sync-receipts');
@@ -135,7 +175,7 @@ export function githubActivity({ topic, user, aside, comments, selectReply, requ
             } else if (owner) controls.append(button('撤回','ghost',() => act(item,'cancel','撤回申请','该申请将不再进入审核。')));
         } else if (admin || owner) {
             if (item.status === 'failed') controls.append(button('重试','ghost',() => act(item,'retry','重试同步','将重新核对关联目标并继续同步。')));
-            controls.append(button('解除关联','ghost',() => act(item,'unlink','解除关联','停止双向同步并移除本站的相关GitHub动态。' +
+            if (!item.imported) controls.append(button('解除关联','ghost',() => act(item,'unlink','解除关联','停止双向同步并移除本站的相关GitHub动态。' +
                 (item.automatic ? '本帖被删除或作者被加入小黑屋时，自动创建的Issue仍将删除。' : 'GitHub上已发布的内容会保留。'))));
         }
         if (controls.childElementCount) tile.append(controls);
@@ -155,7 +195,7 @@ export function githubActivity({ topic, user, aside, comments, selectReply, requ
         if (user) actions.append(button('回复','ghost reply-button',() => selectReply({
             githubId:item.id, source:item.source, name:item.author + '（GitHub）'
         })));
-        const article = el('article','sync-message',meta,el('p','sync-message-body',item.body));
+        const article = el('article','sync-message',meta,githubBody(item.body));
         if (actions.childElementCount) article.append(actions);
         return article;
     }
@@ -189,6 +229,7 @@ export function githubActivity({ topic, user, aside, comments, selectReply, requ
             topic.issueNumber = data.issueNumber;
             topic.pendingIssue = data.links.some(item => item.automatic && !item.number && item.status === 'queued');
             number.textContent = feedbackNumber(topic);
+            document.title = feedbackNumber(topic) + ' ' + topic.title + ' - Osmium反馈社区';
             for (const row of waiting) {
                 const post = row.closest('.reply')?.id.slice(5);
                 const updated = data.receipts?.[post];

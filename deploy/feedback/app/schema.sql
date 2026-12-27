@@ -238,6 +238,40 @@ CREATE TABLE IF NOT EXISTS feedback_git_tokens (
     expires INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS feedback_git_expiry ON feedback_git_tokens(expires);
+CREATE TABLE IF NOT EXISTS feedback_git_imports (
+    topic INTEGER PRIMARY KEY REFERENCES feedback_topics(topic) ON DELETE CASCADE,
+    link TEXT NOT NULL UNIQUE REFERENCES feedback_git_links(id) ON DELETE CASCADE,
+    remote_id INTEGER NOT NULL UNIQUE,
+    number INTEGER NOT NULL UNIQUE,
+    author TEXT NOT NULL,
+    body TEXT NOT NULL,
+    remote_stamp INTEGER NOT NULL,
+    checked INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS feedback_git_absences (
+    remote_id INTEGER PRIMARY KEY,
+    number INTEGER NOT NULL,
+    first_seen INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS feedback_git_snapshots (
+    remote_id INTEGER PRIMARY KEY,
+    digest TEXT NOT NULL CHECK(length(digest)=64)
+);
+CREATE TABLE IF NOT EXISTS feedback_git_excluded (
+    remote_id INTEGER PRIMARY KEY,
+    created INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS feedback_git_deliveries (
+    delivery TEXT PRIMARY KEY,
+    digest TEXT NOT NULL UNIQUE,
+    event TEXT NOT NULL,
+    created INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS feedback_git_delivered ON feedback_git_deliveries(created);
+CREATE TABLE IF NOT EXISTS feedback_git_retired_comments (
+    remote_id INTEGER PRIMARY KEY,
+    created INTEGER NOT NULL
+);
 CREATE TABLE IF NOT EXISTS feedback_stars (
     user_id INTEGER NOT NULL REFERENCES users(id),
     topic INTEGER NOT NULL REFERENCES feedback_topics(topic) ON DELETE CASCADE,
