@@ -73,6 +73,7 @@
 
     document.addEventListener('DOMContentLoaded', () => {
         toggle = document.getElementById('theme');
+        if (!toggle) return;
         toggle.addEventListener('click', switchTheme);
         apply();
     }, { once: true });

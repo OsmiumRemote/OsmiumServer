@@ -94,13 +94,13 @@ final class Forum
         $this->grant = '';
     }
 
-    public function authenticate(bool $includeAvatar = false): void
+    public function authenticate(bool $includeAvatar = false, bool $replacing = false): void
     {
         $token = $_COOKIE[self::COOKIE] ?? '';
         if (!is_string($token) || !preg_match('/^[0-9a-f]{64}$/D', $token)) return;
         $sid = hash('sha256', $token);
         $this->session = $this->db->table('feedback_sessions')->where('sid', $sid)->where('expires', '>', time())->first();
-        if (!$this->session) return;
+        if (!$this->session || $replacing) return;
         $this->grant = $this->bridge->open('grant:'.$sid, $this->session->grant_data);
         try {
             $account = $this->bridge->call('account', ['grant' => $this->grant, 'includeAvatar' => $includeAvatar]);
@@ -139,15 +139,22 @@ final class Forum
         return ($this->admin ? 'admin:' : 'user:').$this->actor->id.':'.hash('sha256', implode(',', $this->blocked));
     }
 
-    public function redeem(array $input): void
+    public function redeem(array $input, bool $native = false): void
     {
         $ticket = $input['ticket'] ?? '';
         if (!is_string($ticket) || !preg_match('/^fb_[a-zA-Z0-9_-]{43}$/D', $ticket)) throw new FeedbackError(401, 'login');
-        $profile = $this->bridge->call('redeem', ['ticket' => $ticket]);
+        $profile = $this->bridge->call('redeem', ['ticket' => $ticket, 'native' => $native]);
         $draft = $profile['draft'];
         $grant = $draft['grant'];
-        unset($draft['grant'], $draft['expires']);
+        $transfer = $draft['transfer'] ?? null;
+        if ($native !== is_array($transfer) || ($native && $draft['platform'] === 'web')) throw new FeedbackError(403, 'denied');
+        unset($draft['grant'], $draft['expires'], $draft['transfer']);
         $draft['logs'] = $this->validateLogs($draft['logs']);
+        if ($native) {
+            $person = $this->db->table('feedback_people')->where('uid', $profile['uid'])->value('user_id');
+            if ($person && !$profile['admin'] && $this->suspended($person)) throw new FeedbackError(403, 'suspended');
+            $draft['logs'] = $this->receiveLogSources($ticket, $draft['logs'], $transfer);
+        }
         $token = bin2hex(random_bytes(32));
         $sid = hash('sha256', $token);
         $expires = time() + 43200;
@@ -162,6 +169,13 @@ final class Forum
                 'draft' => $this->bridge->seal('draft:'.$sid, $draft),
                 'draft_until' => time() + 1800, 'expires' => $expires
             ]);
+            foreach ($draft['logs'] as $log) {
+                if (!isset($log['source'])) continue;
+                $bound = $this->db->table('feedback_log_objects')->where('id', $log['source']['id'])
+                    ->whereNull('sid')->whereNull('topic')->where('expires', '>', time())
+                    ->update(['sid' => $sid, 'expires' => time() + 1800]);
+                if (!$bound) throw new FeedbackError(503, 'unavailable');
+            }
         }, 3);
         FeedbackCache::invalidate();
         $this->cookie($token, $expires);
@@ -171,6 +185,7 @@ final class Forum
     {
         if (!$this->actor) return ['user' => null];
         $draft = $this->readDraft();
+        $draft['logs'] = $this->logSummaries($draft['logs']);
         return [
             'user' => ['id' => $this->actor->id, 'name' => $this->identity['name'] ?: 'Osmium-'.$this->actor->id,
                 'avatar' => $this->identity['avatar'] ?? null, 'admin' => $this->admin],
@@ -205,7 +220,7 @@ final class Forum
             return [];
         }
         if ($path === '/feedback/clear') {
-            $this->discardDraft();
+            $this->db->transaction(fn () => $this->discardDraft(), 3);
             return [];
         }
         if ($path === '/feedback/follow') {

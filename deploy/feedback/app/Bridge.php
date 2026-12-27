@@ -62,15 +62,40 @@ final class Bridge
         return $photo;
     }
 
+    public function storeLogPart(string $id, int $part, int $total, string $bytes): void
+    {
+        $nonce = random_bytes(SODIUM_CRYPTO_AEAD_XCHACHA20POLY1305_IETF_NPUBBYTES);
+        $sealed = $nonce.sodium_crypto_aead_xchacha20poly1305_ietf_encrypt(
+            $bytes, "feedback-log:v1:$id:$part:$total", $nonce, $this->storageKey);
+        $result = $this->call('log-put', ['id' => $id, 'part' => $part, 'blob' => base64_encode($sealed)]);
+        if (!hash_equals(hash('sha256', $sealed), $result['digest'] ?? '')) throw new FeedbackError(503, 'unavailable');
+    }
+
+    public function readLogPart(string $id, int $part, int $total): string
+    {
+        $result = $this->call('log-read', ['id' => $id, 'part' => $part]);
+        $sealed = base64_decode($result['blob'] ?? '', true);
+        if (!$sealed || strlen($sealed) <= 40 || strlen($sealed) > 3000040) throw new FeedbackError(503, 'unavailable');
+        $n = SODIUM_CRYPTO_AEAD_XCHACHA20POLY1305_IETF_NPUBBYTES;
+        $plain = sodium_crypto_aead_xchacha20poly1305_ietf_decrypt(substr($sealed, $n),
+            "feedback-log:v1:$id:$part:$total", substr($sealed, 0, $n), $this->storageKey);
+        if ($plain === false) throw new FeedbackError(503, 'unavailable');
+        return $plain;
+    }
+
     public function call(string $action, array $params = []): array
     {
         $body = json_encode(['action' => $action] + $params, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
-        $review = $action === 'image-review';
-        if (strlen($body) > ($review ? 6668000 : 16384)) throw new FeedbackError(413, 'limit');
+        [$route, $maxBody] = match ($action) {
+            'image-review' => ['/image', 6668000],
+            'log-put' => ['/log', 4001024],
+            default => ['', 16384]
+        };
+        if (strlen($body) > $maxBody) throw new FeedbackError(413, 'limit');
         $stamp = time();
         $nonce = bin2hex(random_bytes(16));
         $signature = hash_hmac('sha256', "osmium-feedback-v1\n$stamp\n$nonce\n".hash('sha256', $body), $this->secret);
-        $request = curl_init('http://localhost/api/internal/feedback'.($review ? '/image' : ''));
+        $request = curl_init('http://localhost/api/internal/feedback'.$route);
         curl_setopt_array($request, [
             CURLOPT_UNIX_SOCKET_PATH => '/bridge/main.sock',
             CURLOPT_PROXY => '',
@@ -80,7 +105,8 @@ final class Bridge
                 'avatars' => 2,
                 'github' => 4,
                 'image-review' => 160,
-                'image-read' => 22,
+                'log-put' => 28,
+                'image-read', 'log-read' => 22,
                 default => 13
             },
             CURLOPT_FOLLOWLOCATION => false,
@@ -104,6 +130,7 @@ final class Bridge
             'avatars' => 26 * 92160,
             'github' => 98304,
             'image-read' => 6668000,
+            'log-read' => 4001024,
             'account', 'redeem' => 2097152,
             default => 65536
         };

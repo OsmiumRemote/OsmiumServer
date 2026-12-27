@@ -78,6 +78,28 @@ CREATE TABLE IF NOT EXISTS feedback_supplements (
     purge_at INTEGER
 );
 CREATE INDEX IF NOT EXISTS feedback_supplement_expiry ON feedback_supplements(purge_at);
+CREATE TABLE IF NOT EXISTS feedback_log_objects (
+    id TEXT PRIMARY KEY,
+    parts INTEGER NOT NULL CHECK(parts BETWEEN 1 AND 4),
+    expires INTEGER NOT NULL,
+    sid TEXT REFERENCES feedback_sessions(sid) ON DELETE CASCADE,
+    topic INTEGER REFERENCES feedback_topics(topic) ON DELETE CASCADE,
+    post INTEGER REFERENCES feedback_supplements(post) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS feedback_logs_expiry ON feedback_log_objects(expires);
+CREATE INDEX IF NOT EXISTS feedback_logs_session ON feedback_log_objects(sid);
+CREATE INDEX IF NOT EXISTS feedback_logs_topic ON feedback_log_objects(topic);
+CREATE INDEX IF NOT EXISTS feedback_logs_post ON feedback_log_objects(post);
+CREATE TABLE IF NOT EXISTS feedback_log_removals (
+    id TEXT PRIMARY KEY,
+    parts INTEGER NOT NULL,
+    due INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS feedback_log_removals_due ON feedback_log_removals(due);
+CREATE TRIGGER IF NOT EXISTS feedback_logs_deleted AFTER DELETE ON feedback_log_objects
+BEGIN
+    INSERT OR IGNORE INTO feedback_log_removals(id,parts) VALUES(OLD.id,OLD.parts);
+END;
 CREATE TABLE IF NOT EXISTS feedback_reply_links (
     post INTEGER PRIMARY KEY REFERENCES posts(id) ON DELETE CASCADE,
     topic INTEGER NOT NULL REFERENCES feedback_topics(topic) ON DELETE CASCADE,

@@ -2614,6 +2614,51 @@ ${isAndroidHint ? `<script nonce="${nonce}">
     }
   }
 
+  async function feedbackLogObject(env, settings, data) {
+    const { id, part, action } = data;
+    if (typeof id !== "string" || !/^[0-9a-f]{32}$/.test(id) ||
+        !Number.isSafeInteger(part) || part < 0 || part >= 4) return errJson(400, ERR.INVALID_INPUT);
+    const pool = env.ACCOUNT_STORAGE?.pool;
+    if (!pool?.call) return errJson(503, ERR.INTERNAL_ERROR);
+    const objectId = createHmac("sha256", settings.secret).update("feedback-log:v1:" + id + ":" + part).digest("hex").slice(0, 32);
+    try {
+      if (action === "log-remove") {
+        const result = await pool.call("feedback-remove", { id: objectId }, 10000);
+        return okJson(ERR.OK, { deleted: result.deleted === true });
+      }
+      if (action === "log-read") {
+        const { blob } = await pool.call("feedback-read", { id: objectId }, 18000);
+        if (typeof blob !== "string" || blob.length > 4_000_056) return errJson(503, ERR.INTERNAL_ERROR);
+        return okJson(ERR.OK, { blob }, 200, { "Cache-Control": "private, no-store" });
+      }
+      if (action !== "log-put" || typeof data.blob !== "string" || data.blob.length > 4_000_056) {
+        return errJson(400, ERR.INVALID_INPUT);
+      }
+      const bytes = Buffer.from(data.blob, "base64");
+      if (bytes.length <= 40 || bytes.length > 3_000_040 || bytes.toString("base64") !== data.blob) {
+        return errJson(400, ERR.INVALID_INPUT);
+      }
+      const result = await pool.call("feedback-put", { id: objectId, blob: data.blob }, 24000);
+      if (result.digest !== createHash("sha256").update(bytes).digest("hex")) return errJson(503, ERR.INTERNAL_ERROR);
+      return okJson(ERR.OK, { digest: result.digest });
+    } catch {
+      return errJson(503, ERR.INTERNAL_ERROR);
+    }
+  }
+
+  function feedbackTransfer(value, count) {
+    if (value === undefined) return null;
+    if (!isPlainObject(value)) throw new AppError(400, ERR.INVALID_INPUT);
+    validateAuthBody(value, ["lengths", "sha256", "gzip"]);
+    const { lengths, sha256, gzip } = value;
+    if (!Array.isArray(lengths) || lengths.length !== count ||
+        lengths.some(length => !Number.isSafeInteger(length) || length <= 0) ||
+        lengths.reduce((total, length) => total + length, 0) > 10_000_000 ||
+        typeof sha256 !== "string" || !/^[a-f0-9]{64}$/.test(sha256) || typeof gzip !== "boolean" ||
+        (!count && gzip)) throw new AppError(400, ERR.INVALID_INPUT);
+    return { lengths, sha256, gzip, key: secureRandom(32).toString("base64url") };
+  }
+
   function feedbackDiagnostics(logs, now) {
     const invalid = () => { throw new AppError(400, ERR.INVALID_INPUT); };
     if (!Array.isArray(logs) || logs.length > 6) invalid();
@@ -2848,9 +2893,11 @@ ${isAndroidHint ? `<script nonce="${nonce}">
     if (web !== (request.headers.get("Origin") === "https://web.osmium.org.cn") ||
         (web && request.headers.get("X-Osmium-Client-Scope") !== "web")) return errJson(403, ERR.FORBIDDEN);
     const { parsed } = await readJsonBody(request, 16384);
-    validateAuthBody(parsed, ["platform", "logs"]);
+    validateAuthBody(parsed, ["platform", "logs", "transfer"]);
     if (!feedbackPlatforms.has(parsed.platform) || web !== (parsed.platform === "web")) return errJson(400, ERR.INVALID_INPUT);
+    if (web && parsed.transfer !== undefined) return errJson(403, ERR.FORBIDDEN);
     const logs = feedbackDiagnostics(parsed.logs ?? [], now);
+    const transfer = feedbackTransfer(parsed.transfer, logs.length);
     const row = await feedbackAccount(hub.env, auth.userId, auth.deviceId, now);
     if (!row || row.token_scope !== auth.scope) return errJson(403, ERR.FORBIDDEN);
     pruneFeedback(feedbackTickets, now);
@@ -2863,8 +2910,9 @@ ${isAndroidHint ? `<script nonce="${nonce}">
       uid: row.id, device: auth.deviceId, version: row.token_version, binding: row.stoken_hmac, expires: now + 43200000
     }), "osmium:feedback:v1");
     feedbackTickets.set(createHash("sha256").update(ticket).digest("hex"),
-      { grant, logs, platform: parsed.platform, version, expires: now + 90000 });
-    return okJson(ERR.OK, { ticket, expires_in: 90 }, 200, { "Cache-Control": "private, no-store" });
+      { grant, logs, transfer, platform: parsed.platform, version, expires: now + 90000 });
+    const credential = transfer ? ticket + "." + transfer.key : ticket;
+    return okJson(ERR.OK, { ticket: credential, expires_in: 90 }, 200, { "Cache-Control": "private, no-store" });
   }
 
   async function authorizeFeedback(env, keys, grant, now, includeAvatar) {
@@ -2964,15 +3012,19 @@ ${isAndroidHint ? `<script nonce="${nonce}">
         !/^[a-f0-9]{32}$/.test(nonce) || !/^[a-f0-9]{64}$/.test(signature)) return denied();
     const settings = feedbackSettings(env);
     if (!settings) return denied();
-    const imageUpload = new URL(request.url).pathname === "/api/internal/feedback/image";
-    const { parsed: data, bytes } = await readJsonBody(request, imageUpload ? 6_668_000 : 16384);
-    if (!isPlainObject(data) || imageUpload !== (data.action === "image-review")) return denied();
+    const path = new URL(request.url).pathname;
+    const imageUpload = path === "/api/internal/feedback/image";
+    const logUpload = path === "/api/internal/feedback/log";
+    const { parsed: data, bytes } = await readJsonBody(request, imageUpload ? 6_668_000 : logUpload ? 4_001_024 : 16384);
+    if (!isPlainObject(data) || imageUpload !== (data.action === "image-review") ||
+        logUpload !== (data.action === "log-put")) return denied();
     const signed = "osmium-feedback-v1\n" + stamp + "\n" + nonce + "\n" + createHash("sha256").update(bytes).digest("hex");
     const mac = await hmacSha256RawHex(settings.secret, signed);
     if (!timingSafeEqualStr(mac, signature)) return denied();
     pruneFeedback(feedbackNonces, now);
     if (feedbackNonces.has(nonce) || feedbackNonces.size > 20000) return denied();
     feedbackNonces.set(nonce, { expires: now + 65000 });
+    if (["log-put", "log-read", "log-remove"].includes(data.action)) return feedbackLogObject(env, settings, data);
     if (data.action === "sync") {
       if (!Number.isSafeInteger(data.after) || data.after < 0) return denied();
       refreshFeedbackContributors();
@@ -2994,7 +3046,7 @@ ${isAndroidHint ? `<script nonce="${nonce}">
       const digest = createHash("sha256").update(data.ticket).digest("hex");
       draft = feedbackTickets.get(digest);
       feedbackTickets.delete(digest);
-      if (!draft || draft.expires <= now) return denied();
+      if (!draft || draft.expires <= now || Boolean(draft.transfer) !== (data.native === true)) return denied();
     }
     const includeAvatar = data.action === "account" && data.includeAvatar === true;
     const row = await authorizeFeedback(env, keys, draft?.grant || data.grant, now, includeAvatar);

@@ -260,7 +260,6 @@ trait Topics
             ]);
             if (!$claimed) return json_decode($this->db->table('feedback_submissions')->where('nonce', $key)->value('result'), true, 8, JSON_THROW_ON_ERROR);
             if ($this->suspended($this->actor->id)) throw new FeedbackError(403, 'suspended');
-            if ($logs || ($new && $this->session->draft && $this->session->draft_until > time())) $this->discardDraft();
             if ($new) {
                 $topic = $this->publish('discussions', ['attributes' => ['title' => $title, 'content' => $content]]);
                 $this->db->table('feedback_topics')->insert([
@@ -299,6 +298,10 @@ trait Topics
                     }
                 }
                 $result = ['topic' => $topic, 'post' => $post];
+            }
+            if ($logs || ($new && $this->session->draft && $this->session->draft_until > time())) {
+                $this->attachLogObjects($logs, $topic, $new ? null : $post);
+                $this->discardDraft();
             }
             if ($previews || $images || $references) {
                 $postId = $new ? $this->db->table('discussions')->where('id', $topic)->value('first_post_id') : $post;

@@ -3,8 +3,10 @@ import { githubURL, githubCards, githubLines, imageEditor, imageGallery } from '
 import { contributor, featuredTag, profileMenu, mentionEditor } from './community.js';
 import { markedText, referencePicker } from './references.js';
 import { replyTree } from './replies.js';
+import { bindEffects } from './effects.js';
 
 const $ = id => document.getElementById(id);
+bindEffects($('pointer-effects'));
 const header = document.querySelector('header');
 imageLoading(header.querySelector('.brand img'));
 function syncHeaderHeight() {
@@ -493,7 +495,46 @@ function logLabel(log) {
         el('small', '', (log.duration ? Math.floor(log.duration / 60) + '分' + (log.duration % 60) + '秒' : '时长未知'),
             ' / ', log.events.length + '条事件'));
 }
-async function showLogs(source) {
+function logSource(params, bytes) {
+    const content = el('div');
+    const details = el('details', '', el('summary', '', '查看日志原文（' + bytes.toLocaleString() + '字节）'), content);
+    let pending;
+    async function load() {
+        const controller = new AbortController();
+        pending = controller;
+        const timer = setTimeout(() => controller.abort(), 95000);
+        const close = () => controller.abort();
+        $('private').addEventListener('close', close, { once: true });
+        content.setAttribute('aria-busy', 'true');
+        content.replaceChildren(el('div', 'sk-lines', el('div', 'skeleton sk-long'), el('div', 'skeleton sk-medium')));
+        try {
+            const result = await fetch('/feedback/source', {
+                method: 'POST', body: JSON.stringify(params),
+                headers: { 'Content-Type': 'application/json', 'X-Feedback-Request': '1', 'X-CSRF-Token': session.csrf },
+                signal: controller.signal, cache: 'no-store', credentials: 'same-origin', redirect: 'error'
+            });
+            if (!result.ok || !result.headers.get('content-type')?.startsWith('text/plain')) throw new Error();
+            const raw = await result.text();
+            if (content.isConnected && pending === controller) reveal(content, el('pre', 'log-text', raw));
+        } catch {
+            if (content.isConnected && pending === controller) {
+                reveal(content, el('p', 'hint', '日志读取失败或已过期。'), button('重试', 'ghost', load));
+            }
+        } finally {
+            clearTimeout(timer);
+            $('private').removeEventListener('close', close);
+            if (pending === controller) {
+                pending = null;
+                content.removeAttribute('aria-busy');
+            }
+        }
+    }
+    details.ontoggle = () => {
+        if (details.open && !content.hasChildNodes()) load();
+    };
+    return details;
+}
+async function showLogs(source, scope) {
     const root = $('log-body');
     const dialog = $('private');
     if (!dialog.open) dialog.showModal();
@@ -511,7 +552,7 @@ async function showLogs(source) {
         } catch (error) {
             if (dialog.open && placeholder.parentNode === root) {
                 reveal(root, el('p', 'hint', messages[error.message] || messages.unavailable),
-                    button('重新加载', 'ghost', () => showLogs(source)));
+                    button('重新加载', 'ghost', () => showLogs(source, scope)));
             }
             return;
         } finally {
@@ -520,8 +561,10 @@ async function showLogs(source) {
         }
         if (!dialog.open || placeholder.parentNode !== root) return;
     }
-    const sections = [el('p', 'hint', '仅发帖人和管理员可见。页面只显示已脱敏的诊断事件。')];
-    for (const log of logs) {
+    const sections = [el('p', 'hint', '仅发帖人和管理员可见。')];
+    for (const [index, log] of logs.entries()) {
+        sections.push(logLabel(log));
+        if (log.sourceBytes) sections.push(logSource({ index, ...scope }, log.sourceBytes));
         const table = el('table');
         table.append(el('thead', '', el('tr', '', el('th', '', '开始后'), el('th', '', '事件'), el('th', '', '数值'))));
         const body = el('tbody');
@@ -530,7 +573,7 @@ async function showLogs(source) {
             body.append(el('tr', '', el('td', '', offset + '秒'), el('td', '', metricNames[code]), el('td', '', metric)));
         }
         table.append(body);
-        sections.push(logLabel(log), table);
+        sections.push(table);
     }
     reveal(root, ...sections);
 }
@@ -636,13 +679,9 @@ function attachments(preselect) {
     const list = el('div', 'attachment-list');
     const count = el('span', 'hint');
     const update = () => { count.textContent = '已选择' + selected.size + '/' + drafts.length; };
-    const hint = el('p', 'hint', '如需附上日志，请在发生问题的设备上打开Osmium的反馈入口，选择本地远控记录。');
     const ui = el('div', 'stack rule', el('div', 'line', el('h3', '', '本地远控日志（可选）'), count));
     const fields = () => ({ logs: [...selected], draft: session.draft?.id });
-    if (!drafts.length) {
-        ui.append(hint);
-        return { fields, ui };
-    }
+    if (!drafts.length) return { fields, ui: null };
     drafts.forEach((log, i) => {
         const input = el('input');
         input.type = 'checkbox';
@@ -653,16 +692,18 @@ function attachments(preselect) {
             else selected.delete(i);
             update();
         };
-        list.append(el('div', 'log-item', el('label', '', input, logLabel(log)), button('预览', 'ghost', () => showLogs([log]))));
+        list.append(el('div', 'log-item', el('label', '', input, logLabel(log)),
+            button('预览', 'ghost', () => showLogs([log], { draft: session.draft.id, index: i }))));
     });
     const clear = button('清除暂存', 'ghost', async () => {
         await request('clear', {});
         selected.clear();
         session.draft = null;
-        ui.replaceChildren(hint);
+        ui.remove();
     });
     update();
-    ui.append(el('p', 'hint', '仅包含时间、时长、角色、连接事件与性能指标。只有你和管理员可见。未提交的日志暂存30分钟，提交后保留30天。'),
+    const description = drafts.some(log => log.sourceBytes) ? '原文已移除公网IP，保留内网IP。' : '包含远控事件与性能指标。';
+    ui.append(el('p', 'hint', description + '仅你和管理员可见。暂存30分钟，随帖提交后保留30天。'),
         list, el('div', 'line', clear));
     return { fields, ui };
 }
@@ -805,7 +846,7 @@ async function thread(topicId) {
     authorAvatar(data.avatars?.[t.owner], t.author, author);
     if (session.user) {
         const actions = el('div', 'line rule');
-        if (t.hasLogs) actions.append(button('查看脱敏日志', '', () => showLogs('topics/' + topicId + '/logs')));
+        if (t.hasLogs) actions.append(button('查看脱敏日志', '', () => showLogs('topics/' + topicId + '/logs', { topic: topicId })));
         personActions(actions, t.owner, t.author, t.admin, t.owner);
         if (t.canDelete) actions.append(button('删除帖子', 'ghost remove-action', async () => {
             if (!await confirmRemoval(true)) return;
@@ -885,7 +926,8 @@ async function thread(topicId) {
             react: session.user && ((post, kind, active) => request('reaction', { topic: topicId, post, kind, active })),
             actions(actions, reply, item) {
                 if (selectReply) actions.append(button('回复', 'ghost reply-button', () => selectReply(reply)));
-                if (reply.hasLogs) actions.append(button('查看补充日志', 'ghost', () => showLogs('topics/' + topicId + '/logs?post=' + reply.id)));
+                if (reply.hasLogs) actions.append(button('查看补充日志', 'ghost', () =>
+                    showLogs('topics/' + topicId + '/logs?post=' + reply.id, { topic: topicId, post: reply.id })));
                 personActions(actions, reply.authorId, reply.name, reply.admin, t.owner);
                 if (reply.canDelete) actions.append(button('删除留言', 'ghost remove-action', async () => {
                     if (!await confirmRemoval(false)) return;

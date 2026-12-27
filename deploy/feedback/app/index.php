@@ -32,6 +32,12 @@ $method = $_SERVER['REQUEST_METHOD'];
 $path = explode('?', $_SERVER['REQUEST_URI'], 2)[0];
 
 if (in_array($method, ['HEAD','GET'], true)) {
+    if ($path === '/client') {
+        header("Content-Security-Policy: default-src 'none'; frame-ancestors 'none'; script-src 'self'; style-src 'self'; font-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'");
+        header('Content-Type: text/html; charset=utf-8');
+        readfile(__DIR__.'/client.html');
+        exit;
+    }
     if ($path === '/docs') {
         header('Location: /docs/', true, 308);
         exit;
@@ -40,6 +46,7 @@ if (in_array($method, ['HEAD','GET'], true)) {
         require __DIR__.'/docs-static.php';
     }
     $files = ['/theme.js' => 'application/javascript', '/app.js' => 'application/javascript', '/style.css' => 'text/css',
+        '/client.js' => 'application/javascript',
         '/replies.js' => 'application/javascript', '/replies.css' => 'text/css',
         '/skeleton.css' => 'text/css', '/community.js' => 'application/javascript', '/references.js' => 'application/javascript',
         '/effects.js' => 'application/javascript', '/elements.js' => 'application/javascript', '/media.js' => 'application/javascript', '/github.svg' => 'image/svg+xml',
@@ -83,9 +90,12 @@ if (in_array($method, ['HEAD','GET'], true)) {
 if (!str_starts_with($path, '/feedback/')) respond(['error' => 'missing'], 404);
 if (!in_array($method, ['GET','POST'], true)) respond(['error' => 'method'], 405);
 $upload = $method === 'POST' && $path === '/feedback/images';
+$native = $method === 'POST' && $path === '/feedback/client-session';
+$contentType = $native ? 'application/octet-stream' : ($upload ? 'image/jpeg' : 'application/json');
 if ($method === 'POST' && (($_SERVER['HTTP_ORIGIN'] ?? '') !== ORIGIN ||
-    strtolower(trim(explode(';', $_SERVER['CONTENT_TYPE'] ?? '')[0])) !== ($upload ? 'image/jpeg' : 'application/json') ||
+    strtolower(trim(explode(';', $_SERVER['CONTENT_TYPE'] ?? '')[0])) !== $contentType ||
     ($_SERVER['HTTP_X_FEEDBACK_REQUEST'] ?? '') !== '1')) respond(['error' => 'csrf'], 403);
+if ($native && (int) ($_SERVER['CONTENT_LENGTH'] ?? 0) > 10000000) respond(['error' => 'limit'], 413);
 
 try {
     $view = $method === 'GET' && preg_match('~^/feedback/topics(?:/[1-9][0-9]{0,11})?$~D', $path);
@@ -100,7 +110,12 @@ try {
         $enabled = $db->table('settings')->where('key','allow_sign_up')->value('value');
         respond(['ok' => $enabled === '0'], $enabled === '0' ? 200 : 503);
     }
-    $forum->authenticate($method === 'GET' && $path === '/feedback/session');
+    $forum->authenticate($method === 'GET' && $path === '/feedback/session',
+        $native || ($method === 'POST' && $path === '/feedback/session'));
+    if ($native) {
+        $forum->redeem(['ticket' => $_SERVER['HTTP_X_FEEDBACK_TICKET'] ?? ''], true);
+        respond(['ok' => true]);
+    }
     if ($method === 'GET' && preg_match('~^/feedback/images/([0-9a-f]{32})$~D', $path, $parts)) {
         $forum->serveImage($parts[1]);
     }
@@ -141,6 +156,14 @@ try {
         throw new FeedbackError(400, 'invalid');
     }
     if (!is_array($payload)) throw new FeedbackError(400, 'invalid');
+    if ($path === '/feedback/source') {
+        $forum->validateWrite($_SERVER['HTTP_X_CSRF_TOKEN'] ?? '');
+        $text = $forum->source($payload);
+        header("Content-Security-Policy: default-src 'none'; frame-ancestors 'none'; sandbox");
+        header('Content-Type: text/plain; charset=utf-8');
+        echo $text;
+        exit;
+    }
     if ($path === '/feedback/session') {
         $forum->redeem($payload);
         respond(['ok' => true]);

@@ -14,6 +14,11 @@ export default defineUserConfig({
         logo: '/logo.png',
         focus: false,
         navbarAutoHide: 'none',
+        navbarLayout: {
+            start: ['Brand'],
+            center: ['Links'],
+            end: ['Language', 'Repo', 'WikiEffects', 'Outlook', 'Search']
+        },
         navbar: [
             { text: '文档首页', link: '/' },
             { text: '反馈社区', link: 'https://feedback.osmium.org.cn/', target: '_self' },

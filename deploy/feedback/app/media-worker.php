@@ -5,6 +5,21 @@ require __DIR__.'/bootstrap.php';
 require_once __DIR__.'/FeedbackCache.php';
 $bridge = new Bridge();
 
+function processLogRemoval(): bool
+{
+    global $db, $bridge;
+    $item = $db->table('feedback_log_removals')->where('due', '<=', time())->orderBy('due')->first();
+    if (!$item) return false;
+    $query = $db->table('feedback_log_removals')->where('id', $item->id);
+    if (!(clone $query)->where('due', '<=', time())->update(['due' => time() + 90])) return false;
+    for ($part = 0; $part < $item->parts; ++$part) {
+        $result = $bridge->call('log-remove', ['id' => $item->id, 'part' => $part]);
+        if (($result['deleted'] ?? false) !== true) return false;
+    }
+    $query->delete();
+    return true;
+}
+
 function processImageRemoval(): bool
 {
     global $db, $bridge;
@@ -57,10 +72,13 @@ do {
     try {
         touch('/tmp/pulse');
         if (time() >= $nextClean) {
+            $db->table('feedback_log_objects')->where('expires', '<=', time())->delete();
             $db->table('feedback_images')->where('state', 'draft')->where('due', '<=', time())->delete();
             $nextClean = time() + 60;
         }
-        $worked = processImageRemoval() || processImageReview();
+        $removed = processLogRemoval();
+        touch('/tmp/pulse');
+        $worked = processImageRemoval() || processImageReview() || $removed;
     } catch (Throwable $error) {
         error_log('Feedback media unavailable: '.get_class($error));
         $worked = false;
