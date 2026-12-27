@@ -324,6 +324,56 @@ CREATE INDEX IF NOT EXISTS feedback_logs_expiry ON feedback_log_objects(expires)
 CREATE INDEX IF NOT EXISTS feedback_logs_session ON feedback_log_objects(sid);
 CREATE INDEX IF NOT EXISTS feedback_logs_topic ON feedback_log_objects(topic);
 CREATE INDEX IF NOT EXISTS feedback_logs_post ON feedback_log_objects(post);
+CREATE TABLE IF NOT EXISTS feedback_files (
+    id TEXT PRIMARY KEY,
+    owner INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    sid TEXT,
+    post INTEGER REFERENCES posts(id) ON DELETE CASCADE,
+    position INTEGER NOT NULL DEFAULT 0,
+    name TEXT NOT NULL,
+    bytes INTEGER NOT NULL CHECK(bytes BETWEEN 1 AND 30000000),
+    parts INTEGER NOT NULL CHECK(parts BETWEEN 1 AND 10),
+    received INTEGER NOT NULL DEFAULT 0 CHECK(received BETWEEN 0 AND parts),
+    checksums TEXT NOT NULL DEFAULT '[]',
+    risky INTEGER NOT NULL DEFAULT 0,
+    created INTEGER NOT NULL,
+    busy_until INTEGER NOT NULL DEFAULT 0,
+    expires INTEGER
+);
+CREATE INDEX IF NOT EXISTS feedback_files_post ON feedback_files(post);
+CREATE INDEX IF NOT EXISTS feedback_files_expires ON feedback_files(expires);
+CREATE INDEX IF NOT EXISTS feedback_files_owner ON feedback_files(owner,created);
+CREATE TABLE IF NOT EXISTS feedback_file_removals (
+    id TEXT PRIMARY KEY,
+    part INTEGER NOT NULL DEFAULT 0,
+    parts INTEGER NOT NULL,
+    due INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS feedback_file_removals_due ON feedback_file_removals(due);
+CREATE TRIGGER IF NOT EXISTS feedback_files_deleted AFTER DELETE ON feedback_files
+BEGIN
+    INSERT OR IGNORE INTO feedback_file_removals(id,parts,due)
+        VALUES(OLD.id,MIN(OLD.parts,OLD.received + 1),OLD.busy_until);
+END;
+CREATE TABLE IF NOT EXISTS feedback_file_tickets (
+    ticket TEXT PRIMARY KEY,
+    file TEXT NOT NULL REFERENCES feedback_files(id) ON DELETE CASCADE,
+    sid TEXT NOT NULL,
+    expires INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS feedback_file_tickets_expiry ON feedback_file_tickets(expires);
+CREATE TABLE IF NOT EXISTS feedback_file_transfers (
+    id TEXT PRIMARY KEY,
+    account INTEGER NOT NULL,
+    peer TEXT NOT NULL,
+    direction TEXT NOT NULL CHECK(direction IN ('upload','download')),
+    bytes INTEGER NOT NULL,
+    started INTEGER NOT NULL,
+    active_until INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS feedback_file_active ON feedback_file_transfers(direction,active_until);
+CREATE INDEX IF NOT EXISTS feedback_file_account ON feedback_file_transfers(account,direction,started);
+CREATE INDEX IF NOT EXISTS feedback_file_history ON feedback_file_transfers(started);
 CREATE TABLE IF NOT EXISTS feedback_log_removals (
     id TEXT PRIMARY KEY,
     parts INTEGER NOT NULL,

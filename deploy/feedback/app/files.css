@@ -1,0 +1,24 @@
+.file-editor {display:grid;gap:8px;min-width:0}
+.file-rows {display:grid;gap:8px;min-width:0}
+.file-rows:empty {display:none}
+.file-row {
+    display:grid;grid-template-columns:42px minmax(0,1fr) auto;align-items:center;gap:8px 12px;
+    min-width:0;padding:11px 14px;border:1px solid var(--rule);border-radius:17px;background:var(--soft)
+}
+.file-row .file-type {
+    display:grid;place-items:center;aspect-ratio:1;border-radius:13px;
+    background:var(--wash);color:var(--blue);font-size:.72rem;line-height:1.1
+}
+.file-row .file-info {display:grid;min-width:0;line-height:1.5}
+.file-name {overflow-wrap:anywhere;color:var(--ink);unicode-bidi:isolate}
+.file-row small {font-size:.82rem}
+.file-row.file-risk .file-type,.file-row.file-risk small {color:var(--warn)}
+.file-row.file-risk .file-type {background:color-mix(in srgb,var(--warn) 12%,var(--paper))}
+.file-row button,.file-row .btn {white-space:nowrap;min-width:0;padding:.5rem .9rem}
+.file-progress {grid-column:1/-1;width:100%;height:6px;accent-color:var(--blue)}
+#remove-description {overflow-wrap:anywhere}
+@media(max-width:540px) {
+    .file-row {grid-template-columns:34px minmax(0,1fr) auto;gap:8px;padding:10px}
+    .file-row .file-type {font-size:.62rem;border-radius:10px}
+    .file-row button,.file-row .btn {font-size:.85rem;padding:.5rem .65rem}
+}

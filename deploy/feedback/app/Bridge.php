@@ -64,21 +64,41 @@ final class Bridge
 
     public function storeLogPart(string $id, int $part, int $total, string $bytes): void
     {
-        $nonce = random_bytes(SODIUM_CRYPTO_AEAD_XCHACHA20POLY1305_IETF_NPUBBYTES);
-        $sealed = $nonce.sodium_crypto_aead_xchacha20poly1305_ietf_encrypt(
-            $bytes, "feedback-log:v1:$id:$part:$total", $nonce, $this->storageKey);
-        $result = $this->call('log-put', ['id' => $id, 'part' => $part, 'blob' => base64_encode($sealed)]);
-        if (!hash_equals(hash('sha256', $sealed), $result['digest'] ?? '')) throw new FeedbackError(503, 'unavailable');
+        $this->savePart('log', $id, $part, $total, $bytes);
     }
 
     public function readLogPart(string $id, int $part, int $total): string
     {
-        $result = $this->call('log-read', ['id' => $id, 'part' => $part]);
+        return $this->loadPart('log', $id, $part, $total);
+    }
+
+    public function storeFilePart(string $id, int $part, int $total, string $bytes, string $grant): void
+    {
+        $this->savePart('file', $id, $part, $total, $bytes, $grant);
+    }
+
+    public function readFilePart(string $id, int $part, int $total, string $grant): string
+    {
+        return $this->loadPart('file', $id, $part, $total, $grant);
+    }
+
+    private function savePart(string $kind, string $id, int $part, int $total, string $bytes, string $grant = ''): void
+    {
+        $nonce = random_bytes(SODIUM_CRYPTO_AEAD_XCHACHA20POLY1305_IETF_NPUBBYTES);
+        $sealed = $nonce.sodium_crypto_aead_xchacha20poly1305_ietf_encrypt(
+            $bytes, "feedback-{$kind}:v1:$id:$part:$total", $nonce, $this->storageKey);
+        $result = $this->call($kind.'-put', ['grant' => $grant, 'id' => $id, 'part' => $part, 'blob' => base64_encode($sealed)]);
+        if (!hash_equals(hash('sha256', $sealed), $result['digest'] ?? '')) throw new FeedbackError(503, 'unavailable');
+    }
+
+    private function loadPart(string $kind, string $id, int $part, int $total, string $grant = ''): string
+    {
+        $result = $this->call($kind.'-read', ['grant' => $grant, 'id' => $id, 'part' => $part]);
         $sealed = base64_decode($result['blob'] ?? '', true);
         if (!$sealed || strlen($sealed) <= 40 || strlen($sealed) > 3000040) throw new FeedbackError(503, 'unavailable');
         $n = SODIUM_CRYPTO_AEAD_XCHACHA20POLY1305_IETF_NPUBBYTES;
         $plain = sodium_crypto_aead_xchacha20poly1305_ietf_decrypt(substr($sealed, $n),
-            "feedback-log:v1:$id:$part:$total", substr($sealed, 0, $n), $this->storageKey);
+            "feedback-{$kind}:v1:$id:$part:$total", substr($sealed, 0, $n), $this->storageKey);
         if ($plain === false) throw new FeedbackError(503, 'unavailable');
         return $plain;
     }
@@ -88,7 +108,7 @@ final class Bridge
         $body = json_encode(['action' => $action] + $params, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
         [$route, $maxBody] = match ($action) {
             'image-review' => ['/image', 6668000],
-            'log-put' => ['/log', 4001024],
+            'log-put', 'file-put' => ['/log', 4001024],
             default => ['', 16384]
         };
         if (strlen($body) > $maxBody) throw new FeedbackError(413, 'limit');
@@ -105,8 +125,8 @@ final class Bridge
                 'avatars' => 2,
                 'github' => 4,
                 'image-review' => 160,
-                'log-put' => 28,
-                'image-read', 'log-read' => 22,
+                'log-put', 'file-put' => 28,
+                'image-read', 'log-read', 'file-read' => 22,
                 default => 13
             },
             CURLOPT_FOLLOWLOCATION => false,
@@ -130,7 +150,7 @@ final class Bridge
             'avatars' => 26 * 92160,
             'github' => 98304,
             'image-read' => 6668000,
-            'log-read' => 4001024,
+            'log-read', 'file-read' => 4001024,
             'account', 'redeem' => 2097152,
             default => 65536
         };

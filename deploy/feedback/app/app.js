@@ -1,5 +1,6 @@
 import { el, link, authorAvatar, imageLoading, reveal } from './elements.js';
 import { githubURL, githubCards, githubLines, imageEditor, imageGallery } from './media.js';
+import { fileEditor, downloads, guardFileLinks } from './files.js';
 import { contributor, featuredTag, profileMenu, mentionEditor } from './community.js';
 import { markedText, referencePicker } from './references.js';
 import { replyTree, reactionBar } from './replies.js';
@@ -11,6 +12,7 @@ import { bindSelection, replyMarkdown } from './selection.js';
 
 const $ = id => document.getElementById(id);
 bindEffects($('pointer-effects'));
+guardFileLinks($('main'), confirmAction);
 const header = document.querySelector('header');
 imageLoading(header.querySelector('.brand img'));
 function syncHeaderHeight() {
@@ -94,6 +96,10 @@ const suggestionStates = {
 const allStates = { ...suggestionStates, reviewing: '排查或评估中', in_progress: '处理中', fixed: '已完成' };
 const roles = { controller: '主控端', host: '被控端', unknown: '远控记录' };
 const messages = {
+    file: '请选择非空文件，每个文件不能超过30MB。', fileName: '文件名过长或含有不支持的字符，请重命名。',
+    fileExpired: '附件暂存已过期，请重新提交。', useImage: '请使用“添加图片”上传图片。',
+    fileBusy: '当前文件传输较多，请等待其他传输完成再试。', fileQuota: '文件传输量已达到限制，请稍后再试。',
+    fileTicket: '下载授权已过期，请重新点击下载。', fileWarning: '请确认文件风险后再下载。',
     platform: '请选择适用平台。',
     category: '请选择新增功能或优化现有功能。',
     github: '请输入完整的GitHub仓库链接，不要附带查询参数。',
@@ -403,20 +409,21 @@ function navigation() {
 }
 async function request(path, data = null) {
     const headers = { Accept: 'application/json' };
-    const image = data instanceof Blob;
+    const binary = data instanceof Blob;
+    const image = binary && path === 'images';
     if (data) {
-        headers['Content-Type'] = image ? 'image/jpeg' : 'application/json';
+        headers['Content-Type'] = image ? 'image/jpeg' : binary ? 'application/octet-stream' : 'application/json';
         headers['X-Feedback-Request'] = '1';
         if (session.csrf) headers['X-CSRF-Token'] = session.csrf;
     }
     const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), image ? 90000 : 38000);
+    const timeout = setTimeout(() => controller.abort(), binary ? 90000 : 38000);
     try {
         const res = await fetch('/feedback/' + path, {
             method: data ? 'POST' : 'GET', credentials: 'same-origin', redirect: 'error', headers,
-            body: image ? data : data ? JSON.stringify(data) : undefined, cache: 'no-store', signal: controller.signal
+            body: binary ? data : data ? JSON.stringify(data) : undefined, cache: 'no-store', signal: controller.signal
         });
-        if (res.status === 413 && image) throw new Error('image');
+        if (res.status === 413 && binary) throw new Error(image ? 'image' : 'file');
         const json = await res.json();
         if (!res.ok) {
             if (res.status === 401) { session = {}; navigation(); }
@@ -683,7 +690,8 @@ function enablePublish(form, route, fields, topic) {
     };
     github.append(preview);
     const images = imageEditor(form, notice);
-    form.querySelector('.rule, .actions').before(github, images.root);
+    const files = fileEditor(form, notice);
+    form.querySelector('.rule, .actions').before(github, images.root, files.root);
     const validate = publishValidator(form);
     const recipients = topic ? mentionEditor(form.elements.content, topic, request, notice) : null;
     referencePicker(form, request);
@@ -697,12 +705,15 @@ function enablePublish(form, route, fields, topic) {
         send.disabled = true;
         send.setAttribute('aria-busy', 'true');
         images.lock(true);
+        files.lock(true);
         try {
             const body = { ...fields(), github: githubLines(url.value) };
             if (recipients) {
                 body.mentions = recipients();
                 if (body.mentions.length && !/[\p{L}\p{N}]/u.test(body.content)) throw new Error('mentionText');
             }
+            body.files = await files.upload(request, send);
+            send.textContent = label;
             const validation = await challenge();
             body.images = await images.upload(request, send);
             const current = JSON.stringify(body);
@@ -715,9 +726,11 @@ function enablePublish(form, route, fields, topic) {
             location.assign('/d/' + result.topic + (result.post ? '?post=' + result.post : ''));
         } catch (error) {
             if (error.message === 'imageExpired') images.expire();
+            if (error.message === 'fileExpired') files.expire();
             failure(error);
         } finally {
             images.lock(false);
+            files.lock(false);
             send.disabled = false;
             send.removeAttribute('aria-busy');
             send.textContent = label;
@@ -804,6 +817,9 @@ function formattedBody(value, names, suggest) {
     if (parts[titles.length + 1]) titles.push('补充信息');
     return el('div', '', ...titles.map((title, i) => el('section', 'topic-section',
         el('h3', '', title), el('p', 'body', markedText(parts[i + 1], names)))));
+}
+function attachedFiles(files) {
+    return downloads(files, { loggedIn: !!session.user, loginButton, confirmAction, request, failure });
 }
 function confirmRemoval(wholeTopic, linked, automatic = false) {
     const detail = wholeTopic ?
@@ -928,7 +944,7 @@ async function thread(topicId) {
         el('div', 'tags', categoryTag(t.category), status, featured,
             el('span', 'platform', [targets[t.platform], t.version].filter(Boolean).join(' ')), number),
         title, meta, articleBody,
-        t.importedNumber ? null : githubCards(t.github, t.body), imageGallery(t.images, t.first_post_id));
+        t.importedNumber ? null : githubCards(t.github, t.body), imageGallery(t.images, t.first_post_id), attachedFiles(t.files));
     authorAvatar(t.importedNumber ? profile?.avatar : data.avatars?.[t.owner],profile?.name || t.author,author);
     const postTools = el('div','reply-actions');
     if (t.tracking) postTools.title='支持同步的表情由社区机器人合并发送至GitHub，小丑表情仅在本站显示。';
@@ -1041,6 +1057,7 @@ async function thread(topicId) {
         const panel = el('section', 'panel reply-panel', el('h2', '', '留言与回复',el('small','reply-total',String(view.total))));
         if (!view.replies.length) panel.append(el('p', 'muted', '还没有留言。'));
         else panel.append(replyTree(view, {
+            attachedFiles,
             failure,
             react,
             picker,

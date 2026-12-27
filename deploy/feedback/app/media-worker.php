@@ -5,6 +5,20 @@ require __DIR__.'/bootstrap.php';
 require_once __DIR__.'/FeedbackCache.php';
 $bridge = new Bridge();
 
+function processFileRemoval(): bool
+{
+    global $db, $bridge;
+    $item = $db->table('feedback_file_removals')->where('due', '<=', time())->orderBy('due')->first();
+    if (!$item) return false;
+    $query = $db->table('feedback_file_removals')->where('id', $item->id)->where('part', $item->part);
+    if (!(clone $query)->where('due', '<=', time())->update(['due' => time() + 60])) return false;
+    $deleted = $bridge->call('file-remove', ['id' => $item->id, 'part' => $item->part]);
+    if (($deleted['deleted'] ?? false) !== true) return false;
+    if ($item->part + 1 === $item->parts) $query->delete();
+    else $query->update(['part' => $item->part + 1, 'due' => time()]);
+    return true;
+}
+
 function processLogRemoval(): bool
 {
     global $db, $bridge;
@@ -72,11 +86,15 @@ do {
     try {
         touch('/tmp/pulse');
         if (time() >= $nextClean) {
+            $db->table('feedback_file_tickets')->where('expires', '<=', time())->delete();
+            $db->table('feedback_files')->where('expires', '<=', time())->where('busy_until', '<=', time())->delete();
+            $db->table('feedback_file_transfers')->where('started', '<=', time() - 86400)->delete();
             $db->table('feedback_log_objects')->where('expires', '<=', time())->delete();
             $db->table('feedback_images')->where('state', 'draft')->where('due', '<=', time())->delete();
             $nextClean = time() + 60;
         }
         $removed = processLogRemoval();
+        $removed = processFileRemoval() || $removed;
         touch('/tmp/pulse');
         $worked = processImageRemoval() || processImageReview() || $removed;
     } catch (Throwable $error) {

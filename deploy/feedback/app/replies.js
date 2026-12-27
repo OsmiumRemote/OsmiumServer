@@ -172,7 +172,8 @@ export function replyTree(view, options) {
         }
         const content = el('div', 'reply-content', header, githubReceipts(reply.githubSync),
             ...(reply.mentions || []).map(value => el('span','mentioned','@' + value)), body,
-            remote ? null : githubCards(reply.github,reply.content), remote ? null : imageGallery(reply.images,reply.id));
+            remote ? null : githubCards(reply.github,reply.content), remote ? null : imageGallery(reply.images,reply.id),
+            remote ? null : options.attachedFiles(reply.files));
         const item = el('article', 'reply', content);
         item.id = (remote ? 'github-' : 'post-') + reply.id;
         authorAvatar(remote ? profile?.avatar : view.avatars?.[reply.authorId],profile?.name || reply.name,content);

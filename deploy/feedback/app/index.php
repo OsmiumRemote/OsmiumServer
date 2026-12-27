@@ -50,7 +50,8 @@ if (in_array($method, ['HEAD','GET'], true)) {
     $files = ['/theme.js' => 'application/javascript', '/app.js' => 'application/javascript', '/style.css' => 'text/css',
         '/client.js' => 'application/javascript', '/scrollbars.css'=>'text/css', '/community-tools.css'=>'text/css',
         '/pagination.js'=>'application/javascript','/translate.js'=>'application/javascript','/github-md.js'=>'application/javascript',
-        '/selection.js'=>'application/javascript',
+        '/selection.js'=>'application/javascript', '/files.js'=>'application/javascript', '/files.css'=>'text/css',
+        '/credits.css'=>'text/css', '/credits.js'=>'application/javascript', '/aliyun.png'=>'image/png',
         '/tracking.js' => 'application/javascript', '/tracking.css' => 'text/css',
         '/replies.js' => 'application/javascript', '/replies.css' => 'text/css',
         '/skeleton.css' => 'text/css', '/community.js' => 'application/javascript', '/references.js' => 'application/javascript',
@@ -158,7 +159,8 @@ if ($path === '/feedback/github/workflow') {
 }
 $upload = $method === 'POST' && $path === '/feedback/images';
 $native = $method === 'POST' && $path === '/feedback/client-session';
-$contentType = $native ? 'application/octet-stream' : ($upload ? 'image/jpeg' : 'application/json');
+$partUpload = $method === 'POST' && preg_match('~^/feedback/files/part/([a-f0-9]{32})/([0-9])$~D', $path, $filePart);
+$contentType = ($native || $partUpload) ? 'application/octet-stream' : ($upload ? 'image/jpeg' : 'application/json');
 if ($method === 'POST' && (($_SERVER['HTTP_ORIGIN'] ?? '') !== ORIGIN ||
     strtolower(trim(explode(';', $_SERVER['CONTENT_TYPE'] ?? '')[0])) !== $contentType ||
     ($_SERVER['HTTP_X_FEEDBACK_REQUEST'] ?? '') !== '1')) respond(['error' => 'csrf'], 403);
@@ -185,6 +187,10 @@ try {
     }
     if ($method === 'GET' && preg_match('~^/feedback/images/([0-9a-f]{32})$~D', $path, $parts)) {
         $forum->serveImage($parts[1]);
+    }
+    if ($partUpload) respond($forum->uploadFilePart($_SERVER['HTTP_X_CSRF_TOKEN'] ?? '', $filePart[1], (int) $filePart[2]));
+    if ($method === 'GET' && preg_match('~^/feedback/files/download/([a-f0-9]{32})/([a-f0-9]{64})$~D', $path, $fileDownload)) {
+        $forum->serveFile($fileDownload[1], $fileDownload[2]);
     }
     if ($upload) respond($forum->uploadImage($_SERVER['HTTP_X_CSRF_TOKEN'] ?? ''));
     if ($method === 'GET') {

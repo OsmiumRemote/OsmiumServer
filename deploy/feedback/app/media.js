@@ -138,14 +138,16 @@ export function imageEditor(form, notice) {
     function render() {
         choose.disabled = processing || sending || files.length >= maxImages;
         const reply = form.elements.namedItem('content');
-        if (reply && reply.required !== !files.length) {
-            reply.required = !files.length;
+        const required = !files.length && !Number(form.dataset.fileCount);
+        if (reply && reply.required !== required) {
+            reply.required = required;
             reply.dispatchEvent(new Event('input', { bubbles: true }));
         }
         hint.textContent = processing ? '正在压缩图片…' : files.length ?
             '已添加' + files.length + '/' + maxImages + '张，审核通过后公开显示。' : '最多4张，自动压缩至每张5MB以下。';
         for (const button of list.querySelectorAll('.remove-image')) button.disabled = sending || processing;
     }
+    form.addEventListener('attachmentschange', render);
     async function add(picked) {
         if (processing || sending) return;
         processing = true;

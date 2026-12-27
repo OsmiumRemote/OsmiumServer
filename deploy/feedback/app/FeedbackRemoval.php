@@ -67,6 +67,7 @@ trait FeedbackRemoval
                     $this->db->table('feedback_supplements')->whereIn('post', $postIds)->delete();
                     $this->db->table('feedback_github')->whereIn('post', $postIds)->delete();
                     $this->db->table('feedback_images')->whereIn('post', $postIds)->delete();
+                    $this->db->table('feedback_files')->whereIn('post', $postIds)->delete();
                     $this->db->table('feedback_topics')->where('topic', $topic)->delete();
                 } else {
                     $this->events->dispatch(new DeletingDiscussion($discussion, $this->actor));

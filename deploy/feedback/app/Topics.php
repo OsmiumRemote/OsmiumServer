@@ -184,9 +184,11 @@ trait Topics
         $links = $this->publishedLinks($postIds);
         $mentions = $this->mentionedPeople($postIds);
         $images = $this->publishedImages($postIds);
+        $files = $this->publishedFiles($postIds);
         $receipts = $this->githubReceipts($id,$replyIds);
         $record->github = $links[$record->first_post_id] ?? [];
         $record->images = $images[$record->first_post_id] ?? [];
+        $record->files = $files[$record->first_post_id] ?? [];
         $entries = [];
         foreach ($visible as $post) {
             $entries[$post->id] = ['id' => $post->id, 'name' => $post->speaker, 'admin' => $this->staffReply($post),
@@ -194,6 +196,7 @@ trait Topics
                 'authorId' => $post->user_id, 'canDelete' => $this->canDeleteReply($record->owner, $post),
                 'github' => $links[$post->id] ?? [], 'mentions' => $mentions[$post->id] ?? [],
                 'images' => $images[$post->id] ?? [],
+                'files' => $files[$post->id] ?? [],
                 'parent' => $threads[$post->id]['parent'] ?? null,
                 'later' => $threads[$post->id]['later'] ?? null,
                 'reactions' => $reactions[$post->id] ?? [],
@@ -305,6 +308,7 @@ trait Topics
         $supplement = !$new && ($input['supplement'] ?? false) === true;
         $this->rate('publish', 20, 60);
         $images = $this->draftImages($input);
+        $files = $this->draftFiles($input);
         if ($new) {
             $title = $this->field($input, 'title', 4, 96, false);
             $platform = $input['platform'] ?? '';
@@ -335,7 +339,7 @@ trait Topics
         } else {
             $topic = $this->topicId($input);
             if ($parent !== null) $this->requireReply($topic, $parent);
-            $content = $images && ($input['content'] ?? '') === '' ? '[图片]' : $this->field($input, 'content', 1, 2500);
+            $content = ($images || $files) && ($input['content'] ?? '') === '' ? ($files ? '[附件]' : '[图片]') : $this->field($input, 'content', 1, 2500);
             $title = $version = $platform = '';
             if ($supplement && !$this->baseQuery()->where('f.topic', $topic)->where('d.user_id', $this->actor->id)->exists()) {
                 throw new FeedbackError(403, 'denied');
@@ -367,7 +371,7 @@ trait Topics
         $targets = $new ? [] : $this->resolveMentions($topic, $input, $content);
         $references = $this->documentLinks($content);
         $result = $this->db->transaction(function () use ($key, $new, $category, $parent, $supplement, $title, $platform, $version, $content,
-            $topic, $logs, $previews, $images, $targets, $references, $createIssue, $share, $remoteReply, $remoteSource) {
+            $topic, $logs, $previews, $images, $files, $targets, $references, $createIssue, $share, $remoteReply, $remoteSource) {
             $claimed = $this->db->table('feedback_submissions')->insertOrIgnore([
                 'nonce' => $key, 'user_id' => $this->actor->id, 'result' => '', 'expires' => time() + 86400
             ]);
@@ -425,7 +429,7 @@ trait Topics
                 $this->attachLogObjects($logs, $topic, $new ? null : $post);
                 $this->discardDraft();
             }
-            if ($previews || $images || $references) {
+            if ($previews || $images || $files || $references) {
                 $postId = $new ? $this->db->table('discussions')->where('id', $topic)->value('first_post_id') : $post;
                 foreach ($references as $slug) $this->db->table('feedback_doc_refs')->insert(['post' => $postId, 'slug' => $slug]);
                 foreach ($previews as $position => $preview) {
@@ -433,6 +437,7 @@ trait Topics
                     else $this->db->table('feedback_github_links')->insert(['post' => $postId, 'position' => $position] + $preview);
                 }
                 $this->publishImages($images, $postId);
+                $this->publishFiles($files, $postId);
             }
             $this->db->table('feedback_submissions')->where('nonce', $key)->update(['result' => json_encode($result, JSON_THROW_ON_ERROR)]);
             return $result;

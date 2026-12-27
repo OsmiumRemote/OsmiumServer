@@ -11,6 +11,7 @@ use Illuminate\Contracts\Events\Dispatcher;
 require_once __DIR__.'/Topics.php';
 require_once __DIR__.'/ReplyThreads.php';
 require_once __DIR__.'/FeedbackMedia.php';
+require_once __DIR__.'/FeedbackFiles.php';
 require_once __DIR__.'/FeedbackRemoval.php';
 require_once __DIR__.'/Diagnostics.php';
 require_once __DIR__.'/Community.php';
@@ -24,6 +25,7 @@ final class Forum
     use Topics;
     use ReplyThreads;
     use FeedbackMedia;
+    use FeedbackFiles;
     use FeedbackRemoval;
     use Diagnostics;
     use Community;
@@ -228,6 +230,8 @@ final class Forum
     public function write(string $path, array $input): array
     {
         $this->validateWrite($_SERVER['HTTP_X_CSRF_TOKEN'] ?? '');
+        if ($path === '/feedback/files/begin') return $this->startFile($input);
+        if ($path === '/feedback/files/ticket') return $this->downloadTicket($input);
         if ($path === '/feedback/logout') {
             $this->discard();
             return [];
