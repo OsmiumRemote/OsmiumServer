@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { createConnection } from "node:net";
-import { createHash, createHmac, createPrivateKey, createPublicKey, randomBytes as secureRandom, sign as signData, verify as verifySignature } from "node:crypto";
+import { createHash, createHmac, createPrivateKey, createPublicKey, randomBytes as secureRandom, randomInt, sign as signData, verify as verifySignature } from "node:crypto";
 import { parseEnv } from "node:util";
 import { readServiceText, verificationState } from "../hot/shared.mjs";
 import { acceptedAgreements, consentActions, consentPaths, legalManifest, legalRevision } from "../legal.mjs";
@@ -266,6 +266,640 @@ export function createCoreSecurity(dependencies) {
     }
     const s = typeof raw === "string" ? raw.replace(/[\u0000-\u001F\u007F]/g, "").trim().slice(0, 40) : "";
     return s || "\u767B\u5F55\u5BC6\u94A5";
+  }
+
+  const phoneOs = /^(?:ios|android|harmonyos|ohos)(?:$|\s)/i;
+  const desktopOs = /^(?:(?:Microsoft )?Windows|macOS|Linux)(?:$|\s)/i;
+  const phoneLifetime = 120000;
+  const passkeyPrefix = "Passkey";
+  const passkeyOrigin = "https://web.osmium.org.cn";
+
+  function boundedChallenges(hub, field, now) {
+    const entries = hub[field] ??= new Map();
+    if (!entries.sweepAt || now >= entries.sweepAt || entries.size >= 4096) {
+      for (const [key, entry] of entries) {
+        if (entry.expires <= now) entries.delete(key);
+      }
+      entries.sweepAt = now + 15000;
+    }
+    return entries;
+  }
+
+  function loginChallenge(hub, token, now) {
+    const row = hub.ctx.storage.sql.exec("SELECT * FROM two_fa_login_sessions WHERE token = ?", token).toArray()[0];
+    if (!row || row.expires_at <= now) throw new AppError(410, ERR.TWO_FA_EXPIRED);
+    return row;
+  }
+
+  function limitCredentialAction(hub, key, max, duration, now) {
+    const rate = hub._checkIpRate(key, max, duration, now);
+    if (rate.ok) return;
+    const err = new AppError(429, ERR.RATE_LIMITED);
+    err.retryAfterSec = rate.retryAfterSec;
+    throw err;
+  }
+
+  async function securityUser(hub, tracker, id) {
+    const user = await hub._execD1(tracker, async () => tracker.recordResult(
+      await hub.env.DB.prepare(
+        "SELECT id, email_hmac, email_enc, recovery_email_hmac, recovery_email_enc, has_recovery_email, recovery_email_changed_at, username_enc, avatar_enc, password_enc, token_version, locked, locked_at, has_email, has_password, totp_enabled, totp_secret_enc, totp_last_step, username_changed_at, avatar_changed_at, email_changed_at, password_reset_at FROM users WHERE id = ?"
+      ).bind(id).first()
+    ));
+    if (!user) throw new AppError(403, ERR.FORBIDDEN);
+    if (user.locked || hub._getUserLockState(id).locked) throw new AppError(423, ERR.ACCOUNT_LOCKED);
+    return user;
+  }
+
+  async function verifySetupFactor(hub, tracker, keys, user, raw, now) {
+    if (!user.totp_enabled || !user.totp_secret_enc) throw new AppError(409, ERR.TWO_FA_NOT_ENABLED);
+    limitCredentialAction(hub, "enrollment-totp:" + user.id, 6, 300000, now);
+    if (typeof raw !== "string" || !/^\d{6}$/.test(raw)) throw new AppError(400, ERR.INVALID_OTP_FORMAT);
+    const secret = await decryptField(keys.dataAesKey, user.totp_secret_enc, user.id);
+    const result = await verifyTotpCode(secret, raw, now, Number(user.totp_last_step || 0));
+    if (!result.ok) throw new AppError(401, ERR.TWO_FA_INVALID);
+    const written = await hub._execD1(tracker, async () => tracker.recordResult(
+      await hub.env.DB.prepare(
+        "UPDATE users SET totp_last_step=?, updated_at=? WHERE id=? AND totp_last_step<? AND totp_enabled=1 AND totp_secret_enc=? AND token_version=? AND locked=0"
+      ).bind(result.matchedStep, now, user.id, result.matchedStep, user.totp_secret_enc, user.token_version).run()
+    ));
+    if (!written?.meta?.changes) throw new AppError(401, ERR.TWO_FA_INVALID);
+  }
+
+  function forgetPhone(hub, id, deviceId) {
+    if (deviceId && hub._getKv("approval-phone:" + id) !== String(deviceId)) return;
+    hub.ctx.storage.sql.exec("DELETE FROM system_kv WHERE k = ?", "approval-phone:" + id);
+    hub.ctx.storage.sql.exec("DELETE FROM system_kv WHERE k = ?", "approval-proof:" + id);
+    hub.phoneRequests?.delete(id);
+  }
+
+  async function mobileBinding(hub, tracker, keys, user, deviceId) {
+    if (!deviceId || deviceId === "000000" || !user.totp_enabled || !user.totp_secret_enc) return null;
+    const device = await hub._execD1(tracker, async () => tracker.recordResult(
+      await hub.env.DB.prepare(
+        "SELECT stoken_hmac, os_version FROM user_devices WHERE user_id=? AND device_id=? AND token_scope='client' AND stoken_expires_at>?"
+      ).bind(user.id, deviceId, Math.floor(Date.now() / 1000)).first()
+    ));
+    if (!device?.stoken_hmac || !phoneOs.test(device.os_version)) return null;
+    const claim = await hub._getOrLoadDeviceClaim(tracker, deviceId);
+    if (!claim?.secretHmac || claim.ownerUserId !== user.id) return null;
+    const proof = await hmacHex(keys.authPepperKey, JSON.stringify([
+      "phone-approval-v1", user.id, user.token_version, user.totp_secret_enc, deviceId, device.stoken_hmac, claim.secretHmac
+    ]));
+    return { deviceId, secret: claim.secretHmac, proof };
+  }
+
+  async function pairedPhone(hub, tracker, keys, user) {
+    const deviceId = hub._getKv("approval-phone:" + user.id);
+    const phone = await mobileBinding(hub, tracker, keys, user, deviceId);
+    return phone && timingSafeEqualStr(phone.proof, hub._getKv("approval-proof:" + user.id) || "") ? phone : null;
+  }
+
+  async function deviceProof(keys, value) {
+    const secret = requireOptionalDeviceSecret(value);
+    if (!secret) throw new AppError(403, ERR.FORBIDDEN);
+    return hmacHex(keys.authPepperKey, secret);
+  }
+
+  function activePhoneRequest(hub, userId, now) {
+    const pending = hub.phoneRequests?.get(userId);
+    if (!pending) return null;
+    if (pending.expires <= now || pending.proof !== hub._getKv("approval-proof:" + userId)) {
+      hub.phoneRequests.delete(userId);
+      return null;
+    }
+    return pending;
+  }
+
+  async function handlePhoneAccount(hub, ctx, action, tracker) {
+    const { request, cfg, keys, now } = ctx;
+    const auth = hub._authorizeSecurityOp(request, cfg, {
+      allowWebScope: action === "status" || action === "disable", requireUnlocked: true, countDailyOp: action !== "pending"
+    });
+    const { parsed } = await readJsonBody(request, 2048);
+    const fields = { status: [], enable: ["device_secret", "code"], disable: ["code"],
+      pending: ["device_secret"], respond: ["device_secret", "request_id", "accept", "code"] };
+    validateAuthBody(parsed, fields[action]);
+    const id = auth.userId;
+    limitCredentialAction(hub, "phone-account:" + id + ":" + action, action === "pending" ? 60 : 20, 60000, now);
+    const none = () => okJson(ERR.OK, { pending: false });
+    if (action === "pending" && !activePhoneRequest(hub, id, now)) return none();
+    return hub._withAuthorizedWrite(request, auth, async () => {
+      const user = await securityUser(hub, tracker, id);
+      if (action === "enable" || action === "disable") {
+        const phone = action === "enable" ? await mobileBinding(hub, tracker, keys, user, auth.deviceId) : null;
+        if (!user.totp_enabled) throw new AppError(409, ERR.TWO_FA_NOT_ENABLED);
+        if (action === "enable" && (!phone || !timingSafeEqualStr(phone.secret, await deviceProof(keys, parsed.device_secret)))) {
+          throw new AppError(403, ERR.FORBIDDEN);
+        }
+        await verifySetupFactor(hub, tracker, keys, user, parsed.code, now);
+        hub._requireCurrentAuthorization(request, auth);
+        forgetPhone(hub, id);
+        if (phone) {
+          hub._setKv("approval-proof:" + id, phone.proof);
+          hub._setKv("approval-phone:" + id, phone.deviceId);
+        }
+        return okJson(ERR.OK, { configured: !!phone, this_device: !!phone, two_fa_enabled: true });
+      }
+      const phone = await pairedPhone(hub, tracker, keys, user);
+      const mine = !!phone && auth.scope === "client" && auth.deviceId === phone.deviceId;
+      if (action === "status") return okJson(ERR.OK, {
+        configured: !!phone, this_device: mine, two_fa_enabled: !!user.totp_enabled
+      });
+      if (!mine || !timingSafeEqualStr(phone.secret, await deviceProof(keys, parsed.device_secret))) {
+        if (action === "pending") return none();
+        throw new AppError(403, ERR.FORBIDDEN);
+      }
+      const pending = activePhoneRequest(hub, id, Date.now());
+      if (!pending || pending.state !== "pending" || pending.proof !== phone.proof) {
+        if (action === "pending") return none();
+        throw new AppError(410, ERR.TWO_FA_EXPIRED);
+      }
+      const session = loginChallenge(hub, pending.token, Date.now());
+      if (session.user_id !== id || session.device_id === phone.deviceId || session.captcha_required) {
+        throw new AppError(403, ERR.FORBIDDEN);
+      }
+      if (action === "pending") return okJson(ERR.OK, {
+        pending: true, request_id: pending.id, expires_in: Math.ceil((pending.expires - Date.now()) / 1000),
+        device_name: session.device_name, os_version: session.os_version,
+        method: session.login_method, ip_hint: maskIpForDisplay(session.ip)
+      });
+      if (parsed.request_id !== pending.id || typeof parsed.accept !== "boolean") throw new AppError(400, ERR.INVALID_INPUT);
+      const valid = parsed.accept && typeof parsed.code === "string" && /^\d{6}$/.test(parsed.code) &&
+        timingSafeEqualStr(await hmacHex(keys.authPepperKey, "phone-number:" + pending.id + ":" + parsed.code), pending.codeHash);
+      hub._requireCurrentAuthorization(request, auth);
+      if (activePhoneRequest(hub, id, Date.now()) !== pending || pending.state !== "pending") {
+        throw new AppError(410, ERR.TWO_FA_EXPIRED);
+      }
+      if (parsed.accept && !valid && ++pending.failures < 3) {
+        return errJson(401, ERR.TWO_FA_INVALID, {}, { attempts_left: 3 - pending.failures });
+      }
+      pending.state = valid ? "approved" : "denied";
+      pending.codeHash = "";
+      return okJson(ERR.OK, { state: pending.state });
+    });
+  }
+
+  async function handlePhoneLogin(hub, ctx, action, tracker) {
+    const { request, cfg, keys, clientIp, now } = ctx;
+    const { parsed } = await readJsonBody(request, 2048);
+    validateAuthBody(parsed, ["two_fa_token", "device_id", "device_secret", "request_id"]);
+    const token = validateOpaqueId(parsed.two_fa_token);
+    const session = loginChallenge(hub, token, now);
+    const id = session.user_id;
+    const web = session.token_scope === "web";
+    const scope = resolveRequestTokenScope(request);
+    const unavailable = () => action === "options" ? okJson(ERR.OK, { available: false }) : errJson(403, ERR.FORBIDDEN);
+    if (scope !== session.token_scope || requireValidDeviceId(parsed.device_id) !== session.device_id ||
+        Number(session.captcha_required) || Number(session.failed_attempts) >= TWO_FA_CAPTCHA_THRESHOLD) return unavailable();
+    if (web) {
+      if (request.headers.get("X-Osmium-Web-Device") !== "desktop" || !isWebOsVersion(session.os_version)) return unavailable();
+    } else if (!desktopOs.test(session.os_version) || session.device_id === "000000" || !session.device_secret_hmac ||
+        !timingSafeEqualStr(session.device_secret_hmac, await deviceProof(keys, parsed.device_secret))) return unavailable();
+    if (!hub._getKv("approval-phone:" + id)) return unavailable();
+    limitCredentialAction(hub, "phone-check:" + token, 100, 60000, now);
+    if (action === "cancel" || action === "status") {
+      const pending = activePhoneRequest(hub, id, now);
+      if (!pending || pending.token !== token || pending.id !== parsed.request_id) {
+        return okJson(ERR.OK, { state: "expired" });
+      }
+      if (action === "cancel") {
+        hub.phoneRequests.delete(id);
+        return okJson(ERR.OK, { state: "cancelled" });
+      }
+      if (pending.state !== "approved") return okJson(ERR.OK, { state: pending.state });
+      if (hub.inFlightTwoFaTokens?.has(token)) return errJson(409, ERR.CONCURRENT_OPERATION);
+      (hub.inFlightTwoFaTokens ??= new Set()).add(token);
+      try {
+        return await hub._withUserWriteLock(id, async () => {
+          const user = await securityUser(hub, tracker, id);
+          const phone = await pairedPhone(hub, tracker, keys, user);
+          const row = loginChallenge(hub, token, Date.now());
+          if (!phone || phone.proof !== pending.proof || row.captcha_required || row.device_id === phone.deviceId ||
+              activePhoneRequest(hub, id, Date.now()) !== pending || row.user_id !== id) throw new AppError(410, ERR.TWO_FA_EXPIRED);
+          await requirePasskeySession(hub, tracker, row, token, user);
+          if (activePhoneRequest(hub, id, Date.now()) !== pending || pending.state !== "approved") {
+            throw new AppError(410, ERR.TWO_FA_EXPIRED);
+          }
+          consumeLogin(hub, token, row);
+          const outcome = await completeTwoFa(hub, tracker, cfg, keys, row, user, false, () => {
+            if (pending.expires <= Date.now() || hub._getKv("approval-proof:" + id) !== phone.proof) {
+              throw new AppError(410, ERR.TWO_FA_EXPIRED);
+            }
+          });
+          return new Response(JSON.stringify(outcome.body), { status: outcome.status, headers: API_SECURITY_HEADERS });
+        });
+      } finally {
+        hub.inFlightTwoFaTokens.delete(token);
+      }
+    }
+    if (action === "options") limitCredentialAction(hub, "phone-options:" + id, 20, 60000, now);
+    return hub._withUserWriteLock(id, async () => {
+      const user = await securityUser(hub, tracker, id);
+      const phone = await pairedPhone(hub, tracker, keys, user);
+      if (!phone || phone.deviceId === session.device_id || phone.secret === session.device_secret_hmac) return unavailable();
+      if (action === "options") return okJson(ERR.OK, { available: true });
+      const existing = activePhoneRequest(hub, id, Date.now());
+      if (existing?.state === "denied" && existing.token === token) throw new AppError(403, ERR.FORBIDDEN);
+      if (existing && existing.state !== "denied") throw new AppError(409, ERR.CONCURRENT_OPERATION);
+      limitCredentialAction(hub, "phone-prompt:" + id, 1, 30000, now);
+      limitCredentialAction(hub, "phone-daily:" + id, 6, 900000, now);
+      limitCredentialAction(hub, "phone-origin:" + clientIp, 120, 60000, now);
+      const code = randomInt(1000000).toString().padStart(6, "0");
+      const requestId = toBase64Url(randomBytes(24));
+      const codeHash = await hmacHex(keys.authPepperKey, "phone-number:" + requestId + ":" + code);
+      const fresh = loginChallenge(hub, token, Date.now());
+      if (fresh.captcha_required || fresh.user_id !== id || fresh.expires_at <= Date.now() + 5000) {
+        throw new AppError(410, ERR.TWO_FA_EXPIRED);
+      }
+      const requests = boundedChallenges(hub, "phoneRequests", now);
+      if (requests.size >= 4096) throw new AppError(429, ERR.RATE_LIMITED);
+      const expires = Math.min(Number(fresh.expires_at), now + phoneLifetime);
+      requests.set(id, { id: requestId, token, proof: phone.proof, codeHash, state: "pending", failures: 0, expires });
+      const entry = hub.devices.get(phone.deviceId);
+      if (entry?.ws && entry.info?.userId === id && !entry.info.accountLocked && entry.info.tokenScope !== "web") {
+        sendJson(entry.ws, { type: "phone_approval_requested" });
+      }
+      return okJson(ERR.OK, { request_id: requestId, code, expires_in: Math.ceil((expires - Date.now()) / 1000) });
+    });
+  }
+
+  function consumeLogin(hub, token, session) {
+    if (Number(session.expires_at) <= Date.now()) throw new AppError(410, ERR.TWO_FA_EXPIRED);
+    const deleted = hub.ctx.storage.sql.exec("DELETE FROM two_fa_login_sessions WHERE token = ?", token);
+    if (!Number(deleted.rowsWritten)) throw new AppError(410, ERR.TWO_FA_EXPIRED);
+    if (hub.phoneRequests?.get(session.user_id)?.token === token) hub.phoneRequests.delete(session.user_id);
+    hub.passkeySessions?.delete(token);
+  }
+
+  async function completeTwoFa(hub, tracker, cfg, keys, sess, user, legacyClient, authorize) {
+    const scope = sess.token_scope === "web" || isWebOsVersion(sess.os_version) ? "web" : "client";
+    const result = await hub._issueSessionForDevice(tracker, cfg, keys, user, {
+      agreementsAccepted: !legacyClient, deviceId: String(sess.device_id || "000000"),
+      deviceName: String(sess.device_name || "Osmium PC"), osVersion: String(sess.os_version || "Windows"),
+      ip: String(sess.ip || "unknown"), eventType: "login_2fa", loginMethod: sess.login_method || "login_2fa",
+      tokenScope: scope, deviceSecretHmac: String(sess.device_secret_hmac || ""), authorize
+    });
+    if (!result.ok) return { status: result.status, body: { ok: false, code: result.code } };
+    return { status: 200, body: { ok: true, code: ERR.OK, data: result.data } };
+  }
+
+  function credentialBytes(input, min, max) {
+    if (typeof input !== "string" || input.length > Math.ceil(max * 4 / 3) || !/^[A-Za-z0-9_-]+$/.test(input)) {
+      throw new AppError(400, ERR.INVALID_INPUT);
+    }
+    const data = Buffer.from(input, "base64url");
+    if (data.length < min || data.length > max || data.toString("base64url") !== input) throw new AppError(400, ERR.INVALID_INPUT);
+    return data;
+  }
+
+  function checkedKey(key) {
+    if (key.asymmetricKeyType === "ec" && key.asymmetricKeyDetails?.namedCurve === "prime256v1") return key;
+    if (key.asymmetricKeyType === "rsa" && [2048, 3072, 4096].includes(key.asymmetricKeyDetails?.modulusLength) &&
+        key.asymmetricKeyDetails?.publicExponent === 65537n) return key;
+    throw new AppError(400, ERR.INVALID_INPUT);
+  }
+
+  function devicePublicKey(input) {
+    const data = credentialBytes(input, 65, 128);
+    if (data.length === 65 && data[0] === 4) {
+      return checkedKey(createPublicKey({ format: "jwk", key: { kty: "EC", crv: "P-256",
+        x: data.subarray(1, 33).toString("base64url"), y: data.subarray(33).toString("base64url") } }));
+    }
+    const key = checkedKey(createPublicKey({ format: "der", type: "spki", key: data }));
+    if (key.asymmetricKeyType !== "ec" || !key.export({ type: "spki", format: "der" }).equals(data)) {
+      throw new AppError(400, ERR.INVALID_INPUT);
+    }
+    return key;
+  }
+
+  function webauthnPublicKey(data, extensions) {
+    const invalid = () => { throw new AppError(400, ERR.INVALID_INPUT); };
+    let offset = 0;
+    function take(count) {
+      if (offset + count > data.length) invalid();
+      offset += count;
+      return data.subarray(offset - count, offset);
+    }
+    function parameter() {
+      const head = take(1)[0];
+      const type = head >> 5;
+      const size = head & 31;
+      if (type > 2 || size > 25) invalid();
+      const n = size < 24 ? size : size === 24 ? take(1)[0] : take(2).readUInt16BE();
+      if (type === 2) return take(n);
+      return type === 1 ? -1 - n : n;
+    }
+    const first = take(1)[0];
+    if (first !== 0xa4 && first !== 0xa5) invalid();
+    const params = new Map();
+    for (let i = 0; i < (first & 31); i++) {
+      const label = parameter();
+      if (![1, 3, -1, -2, -3].includes(label) || params.has(label)) invalid();
+      params.set(label, parameter());
+    }
+    if (extensions ? offset >= data.length || data[offset] >> 5 !== 5 : offset !== data.length) invalid();
+    const encoded = (label, lengths) => {
+      const value = params.get(label);
+      if (!Buffer.isBuffer(value) || !lengths.includes(value.length)) invalid();
+      return value.toString("base64url");
+    };
+    if (params.get(1) === 2 && params.get(3) === -7 && params.get(-1) === 1) {
+      return checkedKey(createPublicKey({ format: "jwk", key: { kty: "EC", crv: "P-256",
+        x: encoded(-2, [32]), y: encoded(-3, [32]) } }));
+    }
+    if (params.get(1) === 3 && params.get(3) === -257 && first === 0xa4) {
+      return checkedKey(createPublicKey({ format: "jwk", key: { kty: "RSA",
+        n: encoded(-1, [256, 384, 512]), e: encoded(-2, [3]) } }));
+    }
+    invalid();
+  }
+
+  function webauthnData(flow, body, registration) {
+    const client = credentialBytes(body.client_data, 16, 4096);
+    const info = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(client));
+    const auth = credentialBytes(body.authenticator_data, 37, 4096);
+    const rpHash = createHash("sha256").update(flow.rpId).digest();
+    const flags = auth[32];
+    if (!isPlainObject(info) || info.origin !== flow.origin || info.challenge !== flow.challenge ||
+        info.type !== (registration ? "webauthn.create" : "webauthn.get") ||
+        (info.crossOrigin !== undefined && info.crossOrigin !== false) || info.topOrigin !== undefined ||
+        !rpHash.equals(auth.subarray(0, 32)) || (flags & 5) !== 5 || !!(flags & 64) !== registration ||
+        ((flags & 16) && !(flags & 8))) throw new AppError(403, ERR.FORBIDDEN);
+    const output = { counter: auth.readUInt32BE(33), backupEligible: !!(flags & 8), backedUp: !!(flags & 16) };
+    if (registration) {
+      if (auth.length < 56) throw new AppError(400, ERR.INVALID_INPUT);
+      const length = auth.readUInt16BE(53);
+      const id = credentialBytes(body.credential_id, 1, 1023);
+      if (length !== id.length || !auth.subarray(55, 55 + length).equals(id)) throw new AppError(400, ERR.INVALID_INPUT);
+      output.key = webauthnPublicKey(auth.subarray(55 + length), !!(flags & 128));
+    } else {
+      if (flags & 128 ? auth.length < 38 || auth[37] >> 5 !== 5 : auth.length !== 37) throw new AppError(400, ERR.INVALID_INPUT);
+      output.message = Buffer.concat([auth, createHash("sha256").update(client).digest()]);
+    }
+    return output;
+  }
+
+  function checkDeviceSignature(flow, key, signature) {
+    const bytes = credentialBytes(signature, 64, 80);
+    const options = bytes.length === 64 ? { key, dsaEncoding: "ieee-p1363" } : key;
+    return verifySignature("sha256", Buffer.from(flow.input, "base64url"), options, bytes);
+  }
+
+  function getEnrollment(flow, parsed) {
+    try {
+      let info;
+      if (flow.kind === "device") {
+        const key = devicePublicKey(parsed.public_key);
+        if (flow.credential !== parsed.credential_id || !checkDeviceSignature(flow, key, parsed.signature)) {
+          throw new AppError(403, ERR.FORBIDDEN);
+        }
+        info = { key };
+      } else {
+        info = webauthnData(flow, parsed, true);
+      }
+      return {
+        kind: flow.kind, name: flow.name, id: parsed.credential_id, handle: flow.handle, rp: flow.rpId,
+        spki: info.key.export({ type: "spki", format: "der" }).toString("base64url"),
+        counter: info.counter || 0, backupEligible: !!info.backupEligible, backedUp: !!info.backedUp
+      };
+    } catch {
+      throw new AppError(400, ERR.LOGIN_KEY_INVALID);
+    }
+  }
+
+  function verifyPasskey(flow, parsed, record) {
+    try {
+      if (flow.kind !== record.kind || record.id !== parsed.credential_id || flow.rpId !== record.rp) return false;
+      const key = checkedKey(createPublicKey({ type: "spki", format: "der", key: Buffer.from(record.spki, "base64url") }));
+      if (flow.kind === "device") return checkDeviceSignature(flow, key, parsed.signature);
+      const result = webauthnData(flow, parsed, false);
+      if (record.handle !== parsed.user_handle || result.backupEligible !== record.backupEligible ||
+          ((result.counter || record.counter) && result.counter <= record.counter)) return false;
+      if (!verifySignature("sha256", result.message, key, credentialBytes(parsed.signature, 8, 512))) return false;
+      record.counter = result.counter;
+      record.backedUp = result.backedUp;
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  function passkeyMode(request, scope, parsed) {
+    if (scope === "client" && parsed.kind === "device") return { kind: "device", rpId: "", origin: "" };
+    if (parsed.kind !== "webauthn") throw new AppError(400, ERR.INVALID_INPUT);
+    const origin = scope === "web" ? request.headers.get("X-Osmium-Passkey-Origin") : passkeyOrigin;
+    if (!isWebClientOrigin(origin)) throw new AppError(403, ERR.FORBIDDEN);
+    return { kind: "webauthn", rpId: new URL(origin).hostname, origin };
+  }
+
+  function beginPasskey(hub, now, flow) {
+    const entries = boundedChallenges(hub, "passkeyChallenges", now);
+    if (entries.size >= 4096) throw new AppError(429, ERR.RATE_LIMITED);
+    const challengeId = toBase64Url(randomBytes(24));
+    const challenge = toBase64Url(randomBytes(32));
+    const input = Buffer.from("Osmium device key v1\n" + flow.action + "\n" + challenge).toString("base64url");
+    entries.set(challengeId, { ...flow, challenge, input, expires: now + 120000 });
+    return okJson(ERR.OK, {
+      challenge_id: challengeId, challenge, signing_input: flow.kind === "device" ? input : undefined,
+      user_handle: flow.handle, user_name: flow.userName, credential_id: flow.credential, exclude: flow.exclude,
+      rp_id: flow.rpId, origin: flow.origin, expires_in: 120
+    });
+  }
+
+  function takePasskey(hub, ctx, body, scope, action, auth) {
+    const challengeId = validateOpaqueId(body.challenge_id);
+    const flow = hub.passkeyChallenges?.get(challengeId);
+    if (!flow || flow.expires <= Date.now() || flow.action !== action || flow.scope !== scope ||
+        (scope === "web" && ctx.request.headers.get("X-Osmium-Passkey-Origin") !== flow.origin) ||
+        (auth && (flow.owner !== auth.userId || flow.deviceId !== auth.deviceId))) throw new AppError(410, ERR.LOGIN_KEY_INVALID);
+    hub.passkeyChallenges.delete(challengeId);
+    credentialBytes(body.credential_id, 1, 1023);
+    return flow;
+  }
+
+  async function credentialIndex(keys, kind, id) {
+    return "pk1:" + await hmacHex(keys.authPepperKey, "passkey:" + kind + ":" + id);
+  }
+
+  async function requirePasskeySession(hub, tracker, session, token, user) {
+    if (session.login_method !== "passkey") return;
+    const grant = hub.passkeySessions?.get(token);
+    if (!grant || grant.expires <= Date.now() || grant.version !== user.token_version || grant.owner !== user.id) {
+      throw new AppError(410, ERR.TWO_FA_EXPIRED);
+    }
+    const row = await hub._execD1(tracker, async () => tracker.recordResult(
+      await hub.env.DB.prepare("SELECT id FROM user_login_keys WHERE id=? AND user_id=? AND key_prefix=?")
+        .bind(grant.id, user.id, passkeyPrefix).first()
+    ));
+    if (!row) throw new AppError(410, ERR.TWO_FA_EXPIRED);
+  }
+
+  async function passkeyRows(hub, tracker, keys, id) {
+    const rows = await hub._execD1(tracker, async () => tracker.recordResult(
+      await hub.env.DB.prepare(
+        "SELECT id, name_enc, created_at, last_used_at FROM user_login_keys WHERE user_id=? AND key_prefix=? ORDER BY created_at DESC"
+      ).bind(id, passkeyPrefix).all()
+    ));
+    const result = [];
+    for (const row of rows.results || []) {
+      const record = JSON.parse(await decryptField(keys.dataAesKey, row.name_enc, id + ":" + row.id));
+      result.push({ id: row.id, name: record.name, kind: record.kind, credential_id: record.id, rp: record.rp,
+        backup_eligible: record.backupEligible, created_at: Number(row.created_at), last_used_at: Number(row.last_used_at) });
+    }
+    return result;
+  }
+
+  async function handlePasskeyAccount(hub, ctx, action, tracker) {
+    const { request, cfg, keys, now } = ctx;
+    const auth = hub._authorizeSecurityOp(request, cfg, { allowWebScope: true, requireUnlocked: true });
+    const id = auth.userId;
+    const { parsed } = await readJsonBody(request, 16384);
+    const fields = { options: ["name", "kind", "password", "code"],
+      register: ["challenge_id", "credential_id", "public_key", "signature", "client_data", "authenticator_data"],
+      list: [], remove: ["id"] };
+    validateAuthBody(parsed, fields[action]);
+    limitCredentialAction(hub, "passkey-account:" + action + ":" + id, action === "list" ? 60 : 12, 60000, now);
+    return hub._withAuthorizedWrite(request, auth, async () => {
+      const user = await securityUser(hub, tracker, id);
+      if (action === "list") {
+        const items = await passkeyRows(hub, tracker, keys, id);
+        return okJson(ERR.OK, { keys: items, two_fa_enabled: !!user.totp_enabled });
+      }
+      if (action === "remove") {
+        if (typeof parsed.id !== "string" || !/^[a-f0-9-]{36}$/.test(parsed.id)) throw new AppError(400, ERR.INVALID_INPUT);
+        await hub._execD1(tracker, async () => tracker.recordResult(
+          await hub.env.DB.prepare("DELETE FROM user_login_keys WHERE user_id=? AND id=? AND key_prefix=?")
+            .bind(id, parsed.id, passkeyPrefix).run()
+        ));
+        return okJson(ERR.OK, { deleted: true });
+      }
+      const count = await hub._execD1(tracker, async () => tracker.recordResult(
+        await hub.env.DB.prepare("SELECT COUNT(*) AS n FROM user_login_keys WHERE user_id=?").bind(id).first()
+      ));
+      if (Number(count.n) >= LOGIN_KEY_MAX_COUNT) throw new AppError(403, ERR.LOGIN_KEY_LIMIT_EXCEEDED);
+      const account = await hmacHex(keys.authPepperKey, JSON.stringify([
+        id, auth.deviceId, user.token_version, user.password_enc, user.totp_secret_enc
+      ]));
+      if (action === "options") {
+        const mode = passkeyMode(request, auth.scope, parsed);
+        const name = sanitizeLoginKeyName(parsed.name || "Osmium");
+        if (!user.password_enc || !user.has_password) throw new AppError(403, ERR.ACCOUNT_PROFILE_INCOMPLETE);
+        const password = validatePassword(parsed.password);
+        const stored = await decryptField(keys.dataAesKey, user.password_enc, id);
+        const check = await hub._verifyAccountPasswordWithLimit(id, password, stored, keys.authPepperKey, now);
+        if (!check.ok) return errJson(check.status, check.code, check.retryAfterSec ? { "Retry-After": String(check.retryAfterSec) } : {});
+        if (user.totp_enabled) await verifySetupFactor(hub, tracker, keys, user, parsed.code, now);
+        const exclude = (await passkeyRows(hub, tracker, keys, id))
+          .filter(key => key.kind === "webauthn" && key.rp === mode.rpId).map(key => key.credential_id);
+        const handle = Buffer.from(await hmacHex(keys.authPepperKey, "passkey-owner:" + mode.rpId + ":" + id), "hex").toString("base64url");
+        const label = await decryptField(keys.dataAesKey, user.username_enc, id);
+        hub._requireCurrentAuthorization(request, auth);
+        return beginPasskey(hub, now, { ...mode, action: "register", name, owner: id, handle, exclude,
+          scope: auth.scope, deviceId: auth.deviceId, account, userName: String(label).slice(0, 36) + " - " + handle.slice(0, 6),
+          credential: mode.kind === "device" ? toBase64Url(randomBytes(32)) : undefined });
+      }
+      const flow = takePasskey(hub, ctx, parsed, auth.scope, "register", auth);
+      if (!timingSafeEqualStr(flow.account, account)) throw new AppError(403, ERR.FORBIDDEN);
+      const record = getEnrollment(flow, parsed);
+      const keyId = crypto.randomUUID();
+      const encrypted = await encryptField(keys.dataAesKey, JSON.stringify(record), id + ":" + keyId);
+      const index = await credentialIndex(keys, flow.kind, record.id);
+      hub._requireCurrentAuthorization(request, auth);
+      const wrote = await hub._execD1(tracker, async () => tracker.recordResult(
+        await hub.env.DB.prepare(
+          "INSERT INTO user_login_keys (id,user_id,name_enc,key_hmac,key_prefix,created_at,last_used_at) VALUES (?,?,?,?,?,?,0) ON CONFLICT(key_hmac) DO NOTHING"
+        ).bind(keyId, id, encrypted, index, passkeyPrefix, now).run()
+      ));
+      if (!wrote?.meta?.changes) throw new AppError(409, ERR.LOGIN_KEY_INVALID);
+      return okJson(ERR.OK, { id: keyId, name: record.name, backup_eligible: record.backupEligible }, 201);
+    });
+  }
+
+  async function handlePasskeyLogin(hub, ctx, action, tracker) {
+    const { request, cfg, keys, clientIp, now } = ctx;
+    const { parsed } = await readJsonBody(request, 16384);
+    if (action === "options") {
+      validateAuthBody(parsed, ["kind", "device_id", "device_name", "os_version", "device_secret"]);
+      const deviceId = requireValidDeviceId(parsed.device_id);
+      const scope = resolveRequestTokenScope(request, requireOptionalString(parsed.os_version));
+      const mode = passkeyMode(request, scope, parsed);
+      const osVersion = scope === "web" ? "Web" : sanitizeDeviceText(requireOptionalString(parsed.os_version), "", 64);
+      if (scope === "client" && !desktopOs.test(osVersion) && !phoneOs.test(osVersion)) throw new AppError(400, ERR.INVALID_INPUT);
+      const deviceName = sanitizeDeviceText(requireOptionalString(parsed.device_name), "Osmium", 64);
+      const deviceSecretHmac = scope === "web" ? "" : await deviceProof(keys, parsed.device_secret);
+      return beginPasskey(hub, now, { ...mode, action: "login", deviceId, deviceName, osVersion, scope, deviceSecretHmac });
+    }
+    validateAuthBody(parsed, ["challenge_id", "credential_id", "client_data", "authenticator_data", "signature", "user_handle"]);
+    const flow = takePasskey(hub, ctx, parsed, resolveRequestTokenScope(request), "login");
+    const index = await credentialIndex(keys, flow.kind, parsed.credential_id);
+    const owner = await hub._execD1(tracker, async () => tracker.recordResult(
+      await hub.env.DB.prepare("SELECT user_id FROM user_login_keys WHERE key_hmac=? AND key_prefix=?")
+        .bind(index, passkeyPrefix).first()
+    ));
+    if (!owner) throw new AppError(401, ERR.LOGIN_KEY_INVALID);
+    const id = owner.user_id;
+    return hub._withUserWriteLock(id, async () => {
+      const row = await hub._execD1(tracker, async () => tracker.recordResult(
+        await hub.env.DB.prepare("SELECT id, name_enc FROM user_login_keys WHERE key_hmac=? AND key_prefix=? AND user_id=?")
+          .bind(index, passkeyPrefix, id).first()
+      ));
+      if (!row) throw new AppError(401, ERR.LOGIN_KEY_INVALID);
+      const record = JSON.parse(await decryptField(keys.dataAesKey, row.name_enc, id + ":" + row.id));
+      if (!verifyPasskey(flow, parsed, record)) throw new AppError(401, ERR.LOGIN_KEY_INVALID);
+      const user = await securityUser(hub, tracker, id);
+      const encrypted = await encryptField(keys.dataAesKey, JSON.stringify(record), id + ":" + row.id);
+      const updated = await hub._execD1(tracker, async () => tracker.recordResult(
+        await hub.env.DB.prepare("UPDATE user_login_keys SET last_used_at=?, name_enc=? WHERE id=? AND user_id=? AND name_enc=?")
+          .bind(now, encrypted, row.id, id, row.name_enc).run()
+      ));
+      if (!updated?.meta?.changes || flow.expires <= Date.now()) throw new AppError(401, ERR.LOGIN_KEY_INVALID);
+      if (user.totp_enabled) {
+        if (!user.totp_secret_enc) throw new AppError(403, ERR.FORBIDDEN);
+        const grants = boundedChallenges(hub, "passkeySessions", now);
+        if (grants.size >= 4096) throw new AppError(429, ERR.RATE_LIMITED);
+        const token = toBase64Url(randomBytes(24));
+        const expires = now + TWO_FA_LOGIN_TTL_MS;
+        hub.ctx.storage.sql.exec("DELETE FROM two_fa_login_sessions WHERE expires_at <= ?", now);
+        hub.ctx.storage.sql.exec(
+          "INSERT INTO two_fa_login_sessions (login_method, token, user_id, device_id, device_name, os_version, ip, failed_attempts, captcha_required, token_scope, device_secret_hmac, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?, ?, ?)",
+          "passkey", token, id, flow.deviceId, flow.deviceName, flow.osVersion, clientIp, flow.scope, flow.deviceSecretHmac, now, expires
+        );
+        grants.set(token, { owner: id, id: row.id, version: user.token_version, expires });
+        return okJson(ERR.TWO_FA_REQUIRED, { two_fa_token: token, expires_in: TWO_FA_LOGIN_TTL_MS / 1000 }, 202);
+      }
+      const issued = await hub._issueSessionForDevice(tracker, cfg, keys, user, {
+        agreementsAccepted: true, deviceId: flow.deviceId, deviceName: flow.deviceName, osVersion: flow.osVersion,
+        deviceSecretHmac: flow.deviceSecretHmac, ip: clientIp, eventType: "passkey", tokenScope: flow.scope
+      });
+      return issued.ok ? okJson(ERR.OK, issued.data) : errJson(issued.status, issued.code);
+    });
+  }
+
+  const factorRoutes = [
+    [/^\/api\/account\/2fa\/phone\/(status|enable|disable|pending|respond)$/, handlePhoneAccount],
+    [/^\/api\/auth\/login\/2fa\/phone\/(options|request|status|cancel)$/, handlePhoneLogin],
+    [/^\/api\/account\/passkeys\/(list|options|register|remove)$/, handlePasskeyAccount],
+    [/^\/api\/auth\/login\/passkey\/(options|verify)$/, handlePasskeyLogin]
+  ];
+
+  async function handleFactorRoute(hub, context) {
+    const { pathname, method, cfg, clientIp, now, legacyClient } = context;
+    for (const [pattern, handler] of factorRoutes) {
+      const match = pattern.exec(pathname);
+      if (!match) continue;
+      if (method !== "POST") return errJson(405, ERR.INVALID_INPUT);
+      if (legacyClient) return errJson(426, ERR.VERSION_UNSUPPORTED);
+      if (handler === handlePasskeyLogin || handler === handlePhoneLogin) {
+        hub._preFlightCheck(cfg, "factor:" + pathname + ":" + clientIp, handler === handlePasskeyLogin ? 90 : 1200, 60000, now);
+      }
+      const tracker = new D1UsageTracker();
+      try {
+        return await handler(hub, context, match[1], tracker);
+      } finally {
+        hub._recordTracker(tracker, false);
+      }
+    }
+    return null;
   }
 
   var isolateKeyCache =   new Map();
@@ -2614,24 +3248,27 @@ ${isAndroidHint ? `<script nonce="${nonce}">
     }
   }
 
-  async function feedbackLogObject(env, settings, data) {
+  async function feedbackStoragePart(env, settings, data) {
     const { id, part, action } = data;
+    const file = action.startsWith("file-");
+    const operation = action.split("-")[1];
     if (typeof id !== "string" || !/^[0-9a-f]{32}$/.test(id) ||
-        !Number.isSafeInteger(part) || part < 0 || part >= 4) return errJson(400, ERR.INVALID_INPUT);
+        !Number.isSafeInteger(part) || part < 0 || part >= (file ? 10 : 4)) return errJson(400, ERR.INVALID_INPUT);
     const pool = env.ACCOUNT_STORAGE?.pool;
     if (!pool?.call) return errJson(503, ERR.INTERNAL_ERROR);
-    const objectId = createHmac("sha256", settings.secret).update("feedback-log:v1:" + id + ":" + part).digest("hex").slice(0, 32);
+    const scope = file ? "feedback-file:v1:" : "feedback-log:v1:";
+    const objectId = createHmac("sha256", settings.secret).update(scope + id + ":" + part).digest("hex").slice(0, 32);
     try {
-      if (action === "log-remove") {
+      if (operation === "remove") {
         const result = await pool.call("feedback-remove", { id: objectId }, 10000);
         return okJson(ERR.OK, { deleted: result.deleted === true });
       }
-      if (action === "log-read") {
+      if (operation === "read") {
         const { blob } = await pool.call("feedback-read", { id: objectId }, 18000);
         if (typeof blob !== "string" || blob.length > 4_000_056) return errJson(503, ERR.INTERNAL_ERROR);
         return okJson(ERR.OK, { blob }, 200, { "Cache-Control": "private, no-store" });
       }
-      if (action !== "log-put" || typeof data.blob !== "string" || data.blob.length > 4_000_056) {
+      if (operation !== "put" || typeof data.blob !== "string" || data.blob.length > 4_000_056) {
         return errJson(400, ERR.INVALID_INPUT);
       }
       const bytes = Buffer.from(data.blob, "base64");
@@ -3026,14 +3663,14 @@ ${isAndroidHint ? `<script nonce="${nonce}">
     const logUpload = path === "/api/internal/feedback/log";
     const { parsed: data, bytes } = await readJsonBody(request, imageUpload ? 6_668_000 : logUpload ? 4_001_024 : 16384);
     if (!isPlainObject(data) || imageUpload !== (data.action === "image-review") ||
-        logUpload !== (data.action === "log-put")) return denied();
+        logUpload !== (data.action === "log-put" || data.action === "file-put")) return denied();
     const signed = "osmium-feedback-v1\n" + stamp + "\n" + nonce + "\n" + createHash("sha256").update(bytes).digest("hex");
     const mac = await hmacSha256RawHex(settings.secret, signed);
     if (!timingSafeEqualStr(mac, signature)) return denied();
     pruneFeedback(feedbackNonces, now);
     if (feedbackNonces.has(nonce) || feedbackNonces.size > 20000) return denied();
     feedbackNonces.set(nonce, { expires: now + 65000 });
-    if (["log-put", "log-read", "log-remove"].includes(data.action)) return feedbackLogObject(env, settings, data);
+    if (["log-put", "log-read", "log-remove", "file-remove"].includes(data.action)) return feedbackStoragePart(env, settings, data);
     if (data.action === "sync") {
       if (!Number.isSafeInteger(data.after) || data.after < 0) return denied();
       refreshFeedbackContributors();
@@ -3060,6 +3697,10 @@ ${isAndroidHint ? `<script nonce="${nonce}">
     const includeAvatar = data.action === "account" && data.includeAvatar === true;
     const row = await authorizeFeedback(env, keys, draft?.grant || data.grant, now, includeAvatar);
     if (!row) return denied();
+    if (data.action === "file-read" || data.action === "file-put") {
+      limitCredentialAction(hub, "feedback-file:" + row.id, 100, 60000, now);
+      return feedbackStoragePart(env, settings, data);
+    }
     if (data.action === "account" || data.action === "redeem") {
       const name = feedbackName(await decryptField(keys.dataAesKey, row.username_enc, row.id));
       const blocked = await env.DB.prepare("SELECT blocked_user_id AS uid FROM user_blacklist WHERE user_id=? AND blocked_user_id<>? ORDER BY blocked_user_id")
@@ -3582,6 +4223,7 @@ ${isAndroidHint ? `<script nonce="${nonce}">
     },
 
     _revokeDeviceLtoken(userId, deviceId) {
+      forgetPhone(this, userId, deviceId);
       const key = `${userId}:${deviceId}`;
       const oldToken = this.userDeviceLtokenMap.get(key);
       if (oldToken) {
@@ -3594,6 +4236,7 @@ ${isAndroidHint ? `<script nonce="${nonce}">
     },
 
     _revokeAllUserLtokens(userId) {
+      forgetPhone(this, userId);
       for (const [tok, info] of this.ltokenMap) {
         if (info.userId === userId) {
           this.ltokenMap.delete(tok);
@@ -5627,45 +6270,23 @@ ${isAndroidHint ? `<script nonce="${nonce}">
             }
           };
         }
-        const delCur = this.ctx.storage.sql.exec("DELETE FROM two_fa_login_sessions WHERE token = ?", twoFaToken);
-        if (Number(delCur.rowsWritten || 0) === 0) {
-          return { status: 410, body: { ok: false, code: ERR.TWO_FA_EXPIRED } };
-        }
-        const stepUpd = await this._execD1(
-          tracker,
-          async () => tracker.recordResult(
-          await this.env.DB.prepare(
-            `UPDATE users SET totp_last_step = ?, updated_at = ? WHERE id = ? AND totp_last_step < ?
-             AND totp_enabled = 1 AND totp_secret_enc = ? AND token_version = ?`
-          ).bind(verifyRes.matchedStep, now, user.id, verifyRes.matchedStep, user.totp_secret_enc, user.token_version).run()
-          )
-        );
-        if (!stepUpd?.meta?.changes) {
-          return { status: 401, body: { ok: false, code: ERR.TWO_FA_INVALID } };
-        }
-        const twoFaScope = String(sess.token_scope || "") === "web" || isWebOsVersion(sess.os_version) ? "web" : "client";
-        const sessRes = await this._issueSessionForDevice(tracker, cfg, keys, user, {
-          agreementsAccepted: !legacyClient,
-          deviceId: String(sess.device_id || "000000"),
-          deviceName: String(sess.device_name || "Osmium PC"),
-          osVersion: String(sess.os_version || "Windows"),
-          ip: String(sess.ip || "unknown"),
-          eventType: "login_2fa",
-          loginMethod: sess.login_method || "login_2fa",
-          tokenScope: twoFaScope,
-          deviceSecretHmac: String(sess.device_secret_hmac || "")
-        });
-        if (!sessRes.ok) {
-          return { status: sessRes.status, body: { ok: false, code: sessRes.code } };
-        }
-        return {
-          status: 200,
-          body: {
-            ok: true,
-            code: ERR.OK,
-            data: sessRes.data
+        return await this._withUserWriteLock(user.id, async () => {
+          await requirePasskeySession(this, tracker, sess, twoFaToken, user);
+          consumeLogin(this, twoFaToken, sess);
+          const stepUpd = await this._execD1(
+            tracker,
+            async () => tracker.recordResult(
+              await this.env.DB.prepare(
+                `UPDATE users SET totp_last_step = ?, updated_at = ? WHERE id = ? AND totp_last_step < ?
+                 AND totp_enabled = 1 AND totp_secret_enc = ? AND token_version = ?`
+              ).bind(verifyRes.matchedStep, now, user.id, verifyRes.matchedStep, user.totp_secret_enc, user.token_version).run()
+            )
+          );
+          if (!stepUpd?.meta?.changes) {
+            return { status: 401, body: { ok: false, code: ERR.TWO_FA_INVALID } };
           }
-        };
+          return completeTwoFa(this, tracker, cfg, keys, sess, user, legacyClient);
+        });
       } finally {
         this.inFlightTwoFaTokens.delete(twoFaToken);
       }
@@ -5938,6 +6559,10 @@ ${isAndroidHint ? `<script nonce="${nonce}">
 
     async _handleRestrictedHttpApi(context) {
       const { request, url, pathname, method, clientIp, cfg, keys, now, legacyClient } = context;
+      if (pathname.includes("/2fa/phone/") || pathname.includes("/passkey")) {
+        const factor = await handleFactorRoute(this, context);
+        if (factor) return factor;
+      }
       if (pathname === "/api/account/feedback-ticket" && method === "POST") {
         return issueFeedbackTicket(this, context);
       }
@@ -9516,6 +10141,7 @@ ${isAndroidHint ? `<script nonce="${nonce}">
               this.ctx.storage.sql.exec("DELETE FROM totp_setup_sessions WHERE user_id = ?", auth.userId);
               this.ctx.storage.sql.exec("DELETE FROM two_fa_login_sessions WHERE user_id = ?", auth.userId);
               this._invalidateUserProfileCache(auth.userId);
+              forgetPhone(this, auth.userId);
               return okJson(ERR.OK, { two_fa_enabled: false });
             } finally {
               this._recordTracker(tracker, false);
@@ -9542,6 +10168,12 @@ ${isAndroidHint ? `<script nonce="${nonce}">
             );
             const list = [];
             for (const r of rows?.results || []) {
+              if (r.key_prefix === passkeyPrefix) {
+                const data = JSON.parse(await decryptField(keys.dataAesKey, r.name_enc, auth.userId + ":" + r.id));
+                list.push({ id: String(r.id), name: data.name, key_prefix: passkeyPrefix, kind: "passkey",
+                  created_at: Number(r.created_at), last_used_at: Number(r.last_used_at) });
+                continue;
+              }
               let name = "\u767B\u5F55\u5BC6\u94A5";
               try {
                 name = await decryptField(keys.dataAesKey, r.name_enc, auth.userId);
@@ -9683,13 +10315,15 @@ ${isAndroidHint ? `<script nonce="${nonce}">
           }
           const tracker = new D1UsageTracker();
           try {
-            await this._execD1(
-              tracker,
-              async () => tracker.recordResult(
-                await this.env.DB.prepare("DELETE FROM user_login_keys WHERE id = ? AND user_id = ?").bind(keyId, auth.userId).run()
-              )
-            );
-            return okJson(ERR.OK, { deleted: true });
+            return await this._withAuthorizedWrite(request, auth, async () => {
+              await this._execD1(
+                tracker,
+                async () => tracker.recordResult(
+                  await this.env.DB.prepare("DELETE FROM user_login_keys WHERE id = ? AND user_id = ?").bind(keyId, auth.userId).run()
+                )
+              );
+              return okJson(ERR.OK, { deleted: true });
+            });
           } finally {
             this._recordTracker(tracker, false);
           }

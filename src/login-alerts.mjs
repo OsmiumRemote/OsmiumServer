@@ -8,6 +8,7 @@ const noticeLifetime = 30 * 86400_000;
 const methods = {
   login: ["邮箱密码", "Email and password"],
   login_key: ["登录密钥", "Login key"],
+  passkey: ["硬件密钥", "Passkey"],
   login_2fa: ["两步验证", "Two-factor authentication"],
   qr_login: ["扫码登录", "QR code"],
   qr_login_external: ["外部扫码登录", "External QR code"],
