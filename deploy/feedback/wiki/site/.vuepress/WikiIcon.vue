@@ -2,6 +2,10 @@
 defineProps({ name: { type: String, required: true } });
 
 const paths = {
+    ellipsis: 'M5 12h.01M12 12h.01M19 12h.01',
+    note: 'M4 3h16a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2h-9l-6 4v-4H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2ZM7 8h10M7 12h6',
+    bulb: 'M9 17h6c0-4 4-4 4-9A7 7 0 0 0 5 8c0 5 4 5 4 9Zm1 3h4m-3 2h2M9.5 9.5 12 12l2.5-2.5M12 12v5',
+    locate: 'M9 3H5a2 2 0 0 0-2 2v4m12-6h4a2 2 0 0 1 2 2v4m0 6v4a2 2 0 0 1-2 2h-4m-6 0H5a2 2 0 0 1-2-2v-4M7 10h10m-10 4h7',
     code: 'm7 7-5 5 5 5m10-10 5 5-5 5m-3-13-4 16',
     wrap: 'M3 5h18M3 10h13a4 4 0 0 1 0 8h-5m3-3-3 3 3 3M3 16h4',
     copy: 'M9 8h10a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H9a2 2 0 0 1-2-2V10a2 2 0 0 1 2-2ZM3 16V4a2 2 0 0 1 2-2h10',

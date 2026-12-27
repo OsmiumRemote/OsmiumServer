@@ -69,3 +69,4 @@ onBeforeUnmount(() => {
 <style src="./wiki.css"></style>
 <style src="./navigation.css"></style>
 <style src="./markdown.css"></style>
+<style src="./notes.css"></style>

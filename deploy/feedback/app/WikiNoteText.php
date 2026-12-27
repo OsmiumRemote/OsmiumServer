@@ -10,15 +10,20 @@ final class WikiNoteText
         }
     }
 
-    private static function readable(string $value): string
+    private static function readable(string $value, bool $markdown): string
     {
-        $value = html_entity_decode($value, ENT_QUOTES | ENT_HTML5, 'UTF-8');
-        $value = preg_replace('/\]\([^\n)]*\)|\]\[[^\]\n]*\]/u', ']', $value);
-        $value = preg_replace('/^[ \t]*(?:[>#]+|[-*+]|\d+[.)])[ \t]+/mu', '', $value);
+        if ($markdown) {
+            $value = html_entity_decode($value, ENT_QUOTES | ENT_HTML5, 'UTF-8');
+            $value = preg_replace('/\]\([^\n)]*\)|\]\[[^\]\n]*\]/u', ']', $value);
+            $value = preg_replace('/^[ \t]*(?:[>#]+|[-*+]|\d+[.)])[ \t]+/mu', '', $value);
+            $value = preg_replace('/^\[[xX ]\]\s+/mu', '', $value);
+            $value = str_ireplace(['[!NOTE]', '[!TIP]', '[!WARNING]', '[!CAUTION]', '[!IMPORTANT]'],
+                ['说明','提示','警告','注意','重要'], $value);
+        }
         return preg_replace('/[\s\p{Z}\p{Cf}*_~\x60\\\\|\[\]^]+/u', '', $value);
     }
 
-    public static function selection(string $markdown, mixed $first, mixed $last, string $quote): string
+    public static function selection(string $markdown, mixed $first, mixed $last, string $quote): void
     {
         if (!is_int($first) || !is_int($last) || $first < 2 || $last < $first || $last - $first >= 60) {
             throw new FeedbackError(422, 'selection');
@@ -27,10 +32,9 @@ final class WikiNoteText
         if ($last > count($lines) || trim($lines[$first-1]) === '') throw new FeedbackError(422, 'selection');
         $block = rtrim(implode("\n", array_slice($lines, $first-1, $last-$first+1)), "\n");
         if (!str_contains($block, $quote)) {
-            $needle = self::readable($quote);
-            if ($needle === '' || !str_contains(self::readable($block), $needle)) throw new FeedbackError(422, 'selection');
+            $needle = self::readable($quote, false);
+            if ($needle === '' || !str_contains(self::readable($block, true), $needle)) throw new FeedbackError(422, 'selection');
         }
-        return $block;
     }
 
     public static function locate(array $note, string $source, ?array $current): ?array

@@ -13,7 +13,7 @@ final class WikiCommentSync
     {
         $now = time();
         if ($now < $this->next) return;
-        $job = $this->store->first("SELECT x.note,x.body,x.attempts,n.revision
+        $job = $this->store->first("SELECT x.note,x.body,x.attempts,n.revision,n.slug,n.first_line,n.last_line
             FROM wiki_note_exports x JOIN wiki_notes n ON n.id=x.note
             WHERE x.state IN ('queued','sending') AND x.due<=? AND n.status IN ('shared','resolved')
             ORDER BY x.due,x.note LIMIT 1", [$now]);
@@ -26,7 +26,7 @@ final class WikiCommentSync
         if (!$claimed->rowCount()) return;
         $attempt = $job['attempts'] + 1;
         try {
-            $comment = $this->github->comment($job['revision'], $job['body']);
+            $comment = $this->github->comment($job['revision'], $job['slug'], $job['first_line'], $job['last_line'], $job['body']);
             $this->store->run("UPDATE wiki_note_exports SET state='published',comment=?,body=NULL
                 WHERE note=? AND state='sending' AND attempts=?", [$comment, $job['note'], $attempt]);
         } catch (Throwable $error) {

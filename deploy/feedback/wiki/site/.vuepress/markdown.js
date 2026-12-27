@@ -52,6 +52,11 @@ parser.core.ruler.after('inline', 'wiki-blocks', state => {
     const { tokens, Token } = state;
     for (let i = 0; i < tokens.length; i++) {
         const block = tokens[i];
+        if (state.env.trackLines && block.map && (block.nesting === 1 || block.type === 'fence' || block.type === 'code_block')) {
+            const first = block.map[0] + 2;
+            const last = block.map[1] + 1;
+            if (first <= last) block.attrSet('data-wiki-range', first + '-' + last);
+        }
         if (block.type === 'td_open' || block.type === 'th_open') {
             const align = /^text-align:(left|center|right)$/.exec(block.attrGet('style') || '');
             if (align) block.attrs = [['class', 'md-' + align[1]]];
@@ -114,6 +119,7 @@ purifier?.addHook('uponSanitizeAttribute', (node, data) => {
     const { attrName, attrValue } = data;
     if (attrName === 'class') data.keepAttr = allowedClass.test(attrValue);
     if (attrName === 'id') data.keepAttr = generatedId.test(attrValue);
+    if (attrName === 'data-wiki-range') data.keepAttr = /^\d{1,5}-\d{1,5}$/.test(attrValue);
     if (attrName === 'href') data.keepAttr = node.nodeName === 'A' && href(attrValue) === attrValue && !!attrValue;
     if (attrName === 'src') data.keepAttr = node.nodeName === 'IMG' && !!external(attrValue);
 });
@@ -123,19 +129,22 @@ function toNode(node) {
     if (node.nodeType !== Node.ELEMENT_NODE) return null;
     if (node.localName === 'pre') {
         const language = /^language-([a-z0-9_+#.-]{1,32})$/i.exec(node.firstElementChild?.className || '');
-        return h(WikiCode, { source: node.textContent, language: language?.[1] || '' });
+        return h(WikiCode, {
+            source: node.textContent, language: language?.[1] || '',
+            'data-wiki-range': node.dataset.wikiRange || node.firstElementChild?.dataset.wikiRange
+        });
     }
     const attrs = Object.fromEntries(Array.from(node.attributes, attr => [attr.name, attr.value]));
     return h(node.localName, attrs, Array.from(node.childNodes, toNode));
 }
 
-function render(value) {
+function render(value, trackLines) {
     if (!purifier || !value) return '';
     if (new TextEncoder().encode(value).length > 32768) return '文档内容超过32KiB，请缩短后预览。';
-    const fragment = purifier.sanitize(parser.render(value, { anchors: new Map() }), {
+    const fragment = purifier.sanitize(parser.render(value, { anchors: new Map(), trackLines }), {
         ALLOWED_TAGS: ['p','h1','h2','h3','h4','h5','h6','blockquote','ul','ol','li','strong','em','s','img',
             'div','table','thead','tbody','tr','th','td','pre','code','a','br','hr','section','dl','dt','dd','sup','sub','mark','ins'],
-        ALLOWED_ATTR: ['href','src','alt','title','rel','referrerpolicy','loading','id','start','class'],
+        ALLOWED_ATTR: ['href','src','alt','title','rel','referrerpolicy','loading','id','start','class','data-wiki-range'],
         ALLOW_ARIA_ATTR: false,
         ALLOW_DATA_ATTR: false,
         RETURN_DOM_FRAGMENT: true
@@ -145,6 +154,6 @@ function render(value) {
 
 export const WikiMarkdown = defineComponent({
     name: 'WikiMarkdown',
-    props: { source: { type: String, required: true } },
-    setup: props => () => h('article', { class: 'wiki-text' }, render(props.source))
+    props: { source: { type: String, required: true }, trackLines: Boolean },
+    setup: props => () => h('article', { class: 'wiki-text' }, render(props.source, props.trackLines))
 });

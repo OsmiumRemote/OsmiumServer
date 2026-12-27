@@ -1,8 +1,11 @@
 <script setup>
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vuepress/client';
+import { repository } from './client-api.js';
 import { docRoute } from './directory.js';
 import WikiAccount from './WikiAccount.vue';
+import WikiContextMenu from './WikiContextMenu.vue';
+import WikiDocumentLink from './WikiDocumentLink.vue';
 import WikiIcon from './WikiIcon.vue';
 import WikiRail from './WikiRail.vue';
 import WikiReveal from './WikiReveal.vue';
@@ -16,6 +19,8 @@ const router = useRouter();
 const rail = ref();
 const field = ref();
 const links = ref();
+const documentMenu = ref();
+const contextPage = ref();
 const collapsed = ref(new Set());
 const term = ref('');
 const needle = computed(() => term.value.toLowerCase().trim());
@@ -27,9 +32,20 @@ const outside = computed(() => props.current && !props.directory.items.some(page
 const home = computed(() => props.view === 'home' && !route.query.q);
 const menu = computed(() => [
     { view: 'create', icon: 'create', label: '新建文档' },
-    ...(props.session?.user ? [{ view: 'changes', icon: 'history', label: '我的修改' }] : []),
-    ...(props.session?.user?.admin ? [{ view: 'review', icon: 'review', label: '审核文档' }] : [])
+    ...(props.session?.user ? [
+        { view: 'changes', icon: 'history', label: '我的修改' },
+        { view: 'notes', icon: 'note', label: '我的修改意见' }
+    ] : []),
+    ...(props.session?.user?.admin ? [
+        { view: 'review', icon: 'review', label: '审核文档' },
+        { view: 'note-review', icon: 'locate', label: '审核修改意见' }
+    ] : [])
 ]);
+
+function showMenu(event, item) {
+    contextPage.value = item;
+    documentMenu.value.open(event);
+}
 
 function toggle(id) {
     if (collapsed.value.has(id)) collapsed.value.delete(id);
@@ -86,9 +102,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', shortcut));
         <WikiIcon name="arrow" />搜索全部文档正文
       </button>
       <WikiReveal :pending="directory.loading && !directory.page" :lines="5" label="正在加载目录">
-        <RouterLink v-if="outside && !needle" class="wiki-nav-link" :to="docRoute(slug)" aria-current="page">
-          <WikiIcon name="guide" />{{ current.title }}
-        </RouterLink>
+        <WikiDocumentLink v-if="outside && !needle" :item="current" active outside @menu="showMenu" />
         <section v-for="group in matches" :key="group.id" class="wiki-group">
           <strong v-if="needle" class="wiki-nav-link"><WikiIcon :name="group.id" />{{ group.title }}</strong>
           <button v-else class="wiki-nav-link" :aria-expanded="!collapsed.has(group.id)"
@@ -97,8 +111,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', shortcut));
           </button>
           <div :id="'nav-' + group.id" class="wiki-fold" :inert="collapsed.has(group.id) && !needle">
             <div class="wiki-children">
-              <RouterLink v-for="item in group.pages" :key="item.slug" class="wiki-nav-link" :to="docRoute(item.slug)"
-                :aria-current="slug === item.slug ? 'page' : null">{{ item.title }}</RouterLink>
+              <WikiDocumentLink v-for="item in group.pages" :key="item.slug" :item="item" :active="slug === item.slug" @menu="showMenu" />
             </div>
           </div>
         </section>
@@ -115,5 +128,24 @@ onBeforeUnmount(() => window.removeEventListener('keydown', shortcut));
       </div>
     </nav>
     <WikiAccount v-if="session" :session="session" />
+    <WikiContextMenu ref="documentMenu" label="文档操作">
+      <template v-if="contextPage">
+        <strong class="wiki-context-title">{{ contextPage.title }}</strong>
+        <RouterLink role="menuitem" tabindex="-1" :to="docRoute(contextPage.slug, { view: 'edit' })">
+          <WikiIcon name="edit" />编辑此页
+        </RouterLink>
+        <a role="menuitem" tabindex="-1" :href="repository + '/edit/main/articles/' + contextPage.slug + '.md'"
+          target="_blank" rel="noopener noreferrer"><WikiIcon name="external" />在GitHub上修改</a>
+        <RouterLink role="menuitem" tabindex="-1" :to="docRoute(contextPage.slug, { view: 'history' })">
+          <WikiIcon name="history" />版本历史
+        </RouterLink>
+        <div role="separator"></div>
+        <a role="menuitem" tabindex="-1" :href="'/new?doc=' + contextPage.slug"><WikiIcon name="community" />反馈相关问题</a>
+        <a role="menuitem" tabindex="-1" :href="'/suggest?doc=' + contextPage.slug"><WikiIcon name="bulb" />提出功能建议</a>
+        <a role="menuitem" tabindex="-1" :href="'/docs/?doc=' + contextPage.slug" target="_blank" rel="noopener noreferrer">
+          <WikiIcon name="guide" />在新标签页打开
+        </a>
+      </template>
+    </WikiContextMenu>
   </WikiRail>
 </template>

@@ -79,6 +79,14 @@ final class WikiGithub
             $this->token = null;
             $this->installation = null;
         }
+        if ($ok && $status === 422 && isset($payload['position'], $payload['path'], $payload['body'])) {
+            $failure = json_decode($response, true, 12);
+            $errors = $failure['errors'] ?? [];
+            if (is_array($errors) && count($errors) === 1 &&
+                in_array($errors[0]['field'] ?? null, ['position', 'path'], true)) {
+                return $this->request($path, $token, $method, ['body' => $payload['body']]);
+            }
+        }
         if (!$ok || !in_array($status, [200, 201], true)) throw new RuntimeException('GitHub request', $status);
         $data = json_decode($response, true, 48, JSON_THROW_ON_ERROR);
         if (!is_array($data)) throw new RuntimeException('Unexpected GitHub response');
@@ -99,9 +107,38 @@ final class WikiGithub
         return $this->request('/repos/'.WikiStore::REPOSITORY.'/contents/articles/'.$change['slug'].'.md', $this->token, 'PUT', $payload);
     }
 
-    public function comment(string $revision, string $body): int
+    private function commentAnchor(string $revision, string $slug, int $first, int $last): array
     {
-        if (!preg_match('/^[a-f0-9]{40}$/D', $revision) || $body === '' || strlen($body) > 16384) {
+        $path = 'articles/'.$slug.'.md';
+        try {
+            $commit = $this->request('/repos/'.WikiStore::REPOSITORY.'/commits/'.$revision, $this->token);
+        } catch (RuntimeException $error) {
+            if ($error->getCode() !== 200) throw $error;
+            return [];
+        }
+        if (($commit['sha'] ?? '') !== $revision) throw new RuntimeException('Unexpected document revision');
+        foreach ($commit['files'] ?? [] as $file) {
+            if (($file['filename'] ?? '') !== $path || !isset($file['patch'])) continue;
+            $base = null;
+            $line = 0;
+            foreach (explode("\n", $file['patch']) as $index => $row) {
+                if (preg_match('/^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@/', $row, $match)) {
+                    $base ??= $index;
+                    $line = (int) $match[1];
+                    continue;
+                }
+                if ($base === null || $row === '' || ($row[0] !== '+' && $row[0] !== ' ')) continue;
+                if ($line >= $first && $line <= $last) return ['path' => $path, 'position' => $index - $base];
+                $line++;
+            }
+        }
+        return [];
+    }
+
+    public function comment(string $revision, string $slug, int $first, int $last, string $body): int
+    {
+        if (!WikiStore::validSlug($slug) || $first < 2 || $last < $first ||
+            !preg_match('/^[a-f0-9]{40}$/D', $revision) || $body === '' || strlen($body) > 16384) {
             throw new RuntimeException('Invalid document comment', 422);
         }
         if (!$this->writable()) throw new RuntimeException('Comment publisher unavailable');
@@ -117,7 +154,8 @@ final class WikiGithub
             if (count($batch) < 100) break;
             if ($page === 5) throw new RuntimeException('Too many comments to verify', 422);
         }
-        $result = $this->request($path, $this->token, 'POST', ['body' => $body]);
+        $anchor = $this->commentAnchor($revision, $slug, $first, $last);
+        $result = $this->request($path, $this->token, 'POST', ['body' => $body] + $anchor);
         if (($result['commit_id'] ?? '') !== $revision || !is_int($result['id'] ?? null) || $result['id'] < 1) {
             throw new RuntimeException('Unconfirmed GitHub comment');
         }

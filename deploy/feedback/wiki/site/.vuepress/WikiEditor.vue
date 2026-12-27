@@ -1,8 +1,11 @@
 <script setup>
 import { computed, nextTick, ref } from 'vue';
+import { useRoute } from 'vuepress/client';
 import { api, verify } from './client-api.js';
 import { WikiMarkdown } from './markdown.js';
 import WikiCode from './WikiCode.vue';
+import WikiNotes from './WikiNotes.vue';
+import { editorRange } from './passage.js';
 
 const props = defineProps({
     session: { type: Object, required: true },
@@ -26,12 +29,46 @@ const confirmation = ref();
 const action = ref('');
 const section = ref(editing ? 'edit' : 'diff');
 const source = ref();
+const requestedNote = useRoute().query.note;
+const focusId = typeof requestedNote === 'string' && /^[a-f0-9]{32}$/.test(requestedNote) ? requestedNote : '';
+const pinned = ref(null);
+const resolve = ref(true);
+const positionError = ref('');
 const bytes = computed(() => new TextEncoder().encode(value.value.trim() + '\n').length);
 const states = { pending:'待审核', queued:'已批准，等待同步GitHub', publishing:'正在同步GitHub', published:'已发布',
     conflict:'最新文档已变化，请对照后重新提交', rejected:'未通过', cancelled:'已撤回' };
 const decisions = { approve:'批准并发布', reject:'退回修改', cancel:'撤回申请' };
 const url = '/docs/?doc=' + slug.value;
 const refresh = () => location.reload();
+
+async function locate(item) {
+    const bounds = editorRange(value.value, props.article.markdown, item.location);
+    if (!bounds) {
+        positionError.value = '编辑中的原段落已变化或位置不唯一，请查看原文并手动核对。';
+        return;
+    }
+    positionError.value = '';
+    section.value = 'edit';
+    await nextTick();
+    const input = source.value;
+    if (!input) return;
+    input.focus({ preventScroll: true });
+    input.setSelectionRange(...bounds);
+    const prefix = value.value.slice(0, bounds[0]);
+    const mirror = input.cloneNode(false);
+    mirror.removeAttribute('id');
+    mirror.setAttribute('aria-hidden', 'true');
+    Object.assign(mirror.style, {
+        position: 'absolute', visibility: 'hidden', height: '0', minHeight: '0', overflow: 'hidden',
+        width: input.clientWidth + 'px', border: '0'
+    });
+    input.after(mirror);
+    mirror.value = prefix + 'M';
+    const line = parseFloat(getComputedStyle(input).lineHeight);
+    input.scrollTop = Math.max(0, mirror.scrollHeight - 3 * line);
+    mirror.remove();
+    input.scrollIntoView({ block: 'center', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth' });
+}
 
 async function insertCode() {
     const input = source.value;
@@ -93,8 +130,10 @@ async function propose() {
     note.value = '';
     try {
         const validation = await verify(verifyDialog.value, props.session.captcha);
+        const resolveNote = props.session.user.admin && pinned.value && resolve.value
+            ? { id: pinned.value.id, version: pinned.value.version } : undefined;
         const result = await api('docs/propose', {
-            slug: slug.value, markdown: value.value, base, summary: summary.value, validation
+            slug: slug.value, markdown: value.value, base, summary: summary.value, validation, resolveNote
         }, props.session.csrf);
         location.href = '/docs/?view=changes&change=' + result.id;
     } catch (error) {
@@ -118,6 +157,9 @@ async function propose() {
     <label v-if="editing" class="wiki-field">文档标识
       <input v-model.trim="slug" maxlength="64" placeholder="例如display-settings" :disabled="Boolean(existing)" autocomplete="off">
     </label>
+    <WikiNotes v-if="view === 'edit' && article && article.revision === base" scope="editor" :session="session"
+      :slug="slug" :revision="base" :focus-id="focusId" @pinned="pinned = $event" @locate="locate" />
+    <p v-if="positionError" role="alert" class="wiki-error">{{ positionError }}</p>
     <div class="wiki-actions">
       <button v-if="editing" :aria-pressed="section === 'edit'" @click="section='edit'">编辑</button>
       <button :aria-pressed="section === 'preview'" @click="section='preview'">预览</button>
@@ -135,6 +177,9 @@ async function propose() {
     </div>
     <label v-if="editing" class="wiki-field">修改说明
       <input v-model="summary" maxlength="160" placeholder="简要说明修改内容和原因">
+    </label>
+    <label v-if="editing && session.user.admin && pinned" class="wiki-note-check">
+      <input v-model="resolve" type="checkbox" :disabled="sending">正文发布成功后，将这条意见标记为已处理
     </label>
     <p v-if="note" role="alert" class="wiki-error">{{ note }}</p>
     <div class="wiki-actions">

@@ -3,7 +3,8 @@ import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import { useRoute } from 'vuepress/client';
 import { api, login, repository } from './client-api.js';
 import { docRoute, groupDocuments, listDocuments } from './directory.js';
-import { WikiMarkdown } from './markdown.js';
+import WikiReading from './WikiReading.vue';
+import WikiNotes from './WikiNotes.vue';
 import WikiCode from './WikiCode.vue';
 import WikiEditor from './WikiEditor.vue';
 import WikiIcon from './WikiIcon.vue';
@@ -22,6 +23,7 @@ const revision = query.get('revision') || '';
 const proposal = query.get('change') || '';
 const currentPage = Math.max(1, Math.min(10000, Number.parseInt(query.get('page'), 10) || 1));
 const review = view === 'review';
+const notes = view === 'notes' || view === 'note-review';
 const content = ref();
 const loading = ref(true);
 const error = ref('');
@@ -45,14 +47,15 @@ const hints = new Map([
     ['contributing', '在本站或通过GitHub提交修改，查看版本和审核进度。']
 ]);
 const selected = ref(null);
-const privateView = ['edit', 'create', 'review', 'changes'].includes(view);
+const privateView = notes || ['edit', 'create', 'review', 'changes'].includes(view);
 const pages = delta => {
     const params = new URLSearchParams(query);
     params.set('page', currentPage + delta);
     return { path: '/', query: Object.fromEntries(params) };
 };
 const time = value => new Date(value * 1000).toLocaleString('zh-CN', { dateStyle: 'medium', timeStyle: 'short' });
-const label = { home:'文档中心', create:'新建文档', edit:'编辑文档', review:'审核文档', changes:'我的修改', history:'版本历史' };
+const label = { home:'文档中心', create:'新建文档', edit:'编辑文档', review:'审核文档', changes:'我的修改',
+    history:'版本历史', notes:'我的修改意见', 'note-review':'审核修改意见' };
 const states = { pending:'待审核', queued:'待同步', publishing:'正在同步', published:'已发布', rejected:'未通过', conflict:'存在冲突', cancelled:'已撤回' };
 const title = computed(() => documentData.value?.title || label[view] || '文档中心');
 const sourceView = ref(false);
@@ -69,7 +72,7 @@ onMounted(async () => {
         if (revision && !/^[a-f0-9]{40}$/.test(revision)) throw new Error('版本标识无效。');
         if (privateView && props.sessionError) throw new Error(props.sessionError);
         if (privateView && !props.session.user) return;
-        if (review && !props.session.user.admin) throw new Error('仅管理员可以审核文档。');
+        if ((review || view === 'note-review') && !props.session.user.admin) throw new Error('仅管理员可以审核文档。');
         if (proposal) {
             if (!['changes','review','edit'].includes(view) || !/^[a-f0-9]{32}$/.test(proposal)) throw new Error('修改记录无效。');
             selected.value = await api(proposalPath + '&id=' + proposal);
@@ -85,7 +88,7 @@ onMounted(async () => {
                 documentData.value.latestMarkdown = latest.markdown;
                 documentData.value.current = latest.revision;
             }
-        } else if (view !== 'create' && !overview) {
+        } else if (!notes && view !== 'create' && !overview) {
             let endpoint;
             if (view === 'history' && slug) endpoint = 'docs/page/' + slug + '/history?all=1';
             else if (view === 'changes' || review) endpoint = proposalPath;
@@ -162,7 +165,7 @@ onMounted(async () => {
           <RouterLink :to="docRoute(slug, { view: 'edit', revision: documentData.revision })" :aria-current="null">基于此版本修改</RouterLink>
         </div>
         <WikiCode v-if="sourceView" :source="documentData.markdown" language="markdown" wrap />
-        <WikiMarkdown v-else-if="body" :source="body" />
+        <WikiReading v-else-if="body" :source="body" :article="documentData" :session="session" />
         <WikiPeople v-if="body" :slug="slug" />
         <nav v-if="body && (neighbors.previous || neighbors.next)" class="wiki-neighbors" aria-label="相邻文档">
           <RouterLink v-if="neighbors.previous" :to="docRoute(neighbors.previous.slug)" :aria-current="null">
@@ -173,6 +176,7 @@ onMounted(async () => {
           </RouterLink>
         </nav>
       </section>
+      <WikiNotes v-else-if="notes" :session="session" :scope="view === 'note-review' ? 'review' : 'mine'" />
       <WikiEditor v-else-if="view === 'edit' || view === 'create' || selected"
         :session="session" :article="documentData" :change="selected" :review="review" :view="view" />
       <section v-else>
@@ -187,7 +191,7 @@ onMounted(async () => {
           <small>{{ row.author || row.authors?.join(' / ') }} - {{ time(row.created) }}</small>
         </a>
       </section>
-      <div v-if="!selected && !problem && (currentPage > 1 || more)" class="wiki-actions">
+      <div v-if="!notes && !selected && !problem && (currentPage > 1 || more)" class="wiki-actions">
         <RouterLink v-if="currentPage > 1" :to="pages(-1)" :aria-current="null">上一页</RouterLink>
         <span>第{{ currentPage }}页</span>
         <RouterLink v-if="more" :to="pages(1)" :aria-current="null">下一页</RouterLink>

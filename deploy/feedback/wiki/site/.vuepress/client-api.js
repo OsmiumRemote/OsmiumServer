@@ -8,7 +8,10 @@ const messages = {
     pending: '已有修改等待审核或同步，请先查看提交记录。',
     conflict: '文档版本已变化。你的内容仍保留在编辑框中，请先在新标签页核对最新版本。',
     document: '请用一级标题开头，移除特殊分隔符并检查文件大小。',
-    unchanged: '内容未发生变化。', limit: '提交内容过长，请缩短后再试。'
+    unchanged: '内容未发生变化。', limit: '提交内容过长，请缩短后再试。',
+    selection: '无法将这段文字与原文对应，请在同一段落内重新选择。',
+    noteStale: '文档已更新或移除，请回到最新版本重新选择文字。',
+    noteConflict: '意见已被处理或状态已变化，请刷新后查看。'
 };
 
 export async function api(path, body, csrf) {

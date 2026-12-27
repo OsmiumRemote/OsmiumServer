@@ -67,7 +67,7 @@ async function logout() {
         return;
     }
     try { sessionStorage.removeItem('feedbackReturn'); } catch {}
-    if (['create', 'edit', 'changes', 'review'].includes(route.query.view)) location.replace('/docs/');
+    if (['create', 'edit', 'changes', 'review', 'notes', 'note-review'].includes(route.query.view)) location.replace('/docs/');
     else location.reload();
 }
 </script>
