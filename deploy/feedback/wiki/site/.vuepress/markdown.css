@@ -1,6 +1,6 @@
 .wiki-text {
     max-width:100%;line-height:1.9;color:var(--vp-c-text);
-    font-family:"Segoe UI","PingFang SC","Microsoft YaHei UI","Microsoft YaHei",sans-serif;
+    font-family:var(--vp-font);
 }
 .wiki-text :is(h1,h2,h3,h4,h5,h6,strong,dt) {font-family:var(--vp-font);font-weight:700}
 .wiki-text :is(p,li,dd) {line-height:1.9}
@@ -14,7 +14,7 @@
 .wiki-text > :first-child {margin-top:0}
 .wiki-text :is(ul,ol) :is(ul,ol) {margin-block:.25rem}
 .wiki-text img {max-width:100%;height:auto;border-radius:12px}
-.wiki-text code,.wiki .wiki-code pre,.wiki .wiki-code code {font-family:"SFMono-Regular",Consolas,"Liberation Mono",monospace}
+.wiki-text code,.wiki .wiki-code pre,.wiki .wiki-code code {font-family:var(--vp-font-mono)}
 .wiki-text :not(pre) > code {padding:.14em .36em;background:var(--wiki-bg);color:var(--wiki-accent);border-radius:.32rem}
 .wiki .wiki-code {
     display:block;min-width:0;max-width:100%;overflow:hidden;margin:1.15rem 0;

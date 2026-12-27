@@ -1,6 +1,8 @@
 :root {
     --vp-font: Blueaka, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
     --vp-font-heading: var(--vp-font);
+    --vp-font-mono: Blueaka, "SFMono-Regular", Consolas, "Liberation Mono", monospace;
+    --code-font-family: var(--vp-font-mono);
     --font-family: var(--vp-font);
     --wiki-width: 92rem;
     --wiki-footer-height: calc(3rem + env(safe-area-inset-bottom));

@@ -116,7 +116,7 @@
 .wiki-citation-bar:focus-within {border-color:var(--wiki-accent)}
 .wiki-citation-bar #reference-text {
     display:block;padding:0;background:none;color:var(--wiki-dim);font-size:.9rem;line-height:1.55;
-    font-family:"SFMono-Regular",Consolas,"Liberation Mono",monospace;
+    font-family:var(--vp-font-mono);
     white-space:normal;overflow-wrap:anywhere;user-select:all;
 }
 #reference-text span {color:var(--wiki-accent);font-weight:600}
