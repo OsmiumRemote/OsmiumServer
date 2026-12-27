@@ -83,8 +83,35 @@
 .wiki-children a.wiki-nav-link {min-height:2.3rem;font-size:.9rem;color:var(--wiki-dim);text-wrap:pretty}
 .wiki-children a + a {margin-top:.125rem}
 .wiki-contribute,.wiki-account,.wiki-resources {border-top:1px solid var(--wiki-line);margin-top:1.25rem;padding-top:1rem}
-.wiki-account {padding:.8rem 0 max(.8rem, env(safe-area-inset-bottom));margin-top:.8rem}
-.wiki-account span.wiki-nav-link {color:var(--wiki-dim)}
+.wiki-account {
+    position:relative;flex:none;padding:.8rem 0 max(.8rem,env(safe-area-inset-bottom));margin-top:.8rem;
+    --wiki-logout:#b52d43;--wiki-menu-shadow:0 8px 26px #21344d1c;
+}
+[data-theme=dark] .wiki-account {--wiki-logout:#ff9cab;--wiki-menu-shadow:0 10px 28px #08081755}
+.wiki-account-trigger .wiki-avatar {flex:none}
+.wiki-account-trigger span {min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-weight:600}
+.wiki-account-trigger .wiki-icon:last-child {
+    width:15px;margin-left:auto;transform:rotate(-90deg);transition:transform .18s ease;
+}
+.wiki-left .wiki-account-trigger[aria-expanded=true] {background:var(--wiki-select);color:var(--wiki-accent)}
+.wiki-account-trigger[aria-expanded=true] .wiki-icon:last-child {transform:rotate(90deg)}
+.wiki-account-menu {
+    position:absolute;z-index:2;inset:auto 0 calc(100% - .3rem);padding:.38rem;
+    border-radius:16px;border:1px solid var(--wiki-line);background:var(--vp-c-bg);
+    box-shadow:var(--wiki-menu-shadow);transform-origin:bottom center;
+    max-height:min(15rem,50dvh);overflow:auto;overscroll-behavior:contain;
+}
+.wiki .wiki-account-menu .wiki-nav-link {color:var(--wiki-logout);border-radius:10px;min-height:2.75rem}
+.wiki-account-menu .wiki-nav-link:is(:hover,:focus-visible) {
+    background:color-mix(in srgb,var(--wiki-logout) 9%,transparent);outline-offset:-2px;
+}
+.wiki-account-menu .wiki-nav-link[aria-busy=true] {opacity:.7;cursor:wait}
+.wiki-account-menu .wiki-error {font-size:.85rem;margin:.3rem .7rem .5rem;line-height:1.55}
+.wiki-account-pop-enter-active,.wiki-account-pop-leave-active {
+    transition:transform .18s ease,opacity .15s ease;
+}
+.wiki-account-pop-enter-from,.wiki-account-pop-leave-to {transform:translateY(6px) scale(.98);opacity:0}
+.wiki-account-pop-leave-active {pointer-events:none}
 .wiki-right .wiki-panel-body {padding:2.75rem 1.25rem 2rem 0;max-height:var(--wiki-height)}
 .wiki-outline {position:relative;margin-top:1rem;border-left:1px solid var(--wiki-line)}
 .wiki-indicator {

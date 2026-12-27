@@ -21,6 +21,7 @@ export async function api(path, body, csrf) {
         signal: AbortSignal.timeout(25000), redirect: 'error', cache: 'no-store'
     });
     const data = await response.json();
+    if (path === 'logout' && response.status === 401 && data.error === 'login') return [];
     if (!response.ok) throw new Error(messages[data.error] || '服务暂时不可用，请稍后重试。');
     return data;
 }

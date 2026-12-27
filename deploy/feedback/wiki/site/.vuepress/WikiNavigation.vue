@@ -1,8 +1,8 @@
 <script setup>
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vuepress/client';
-import { login } from './client-api.js';
 import { docRoute } from './directory.js';
+import WikiAccount from './WikiAccount.vue';
 import WikiIcon from './WikiIcon.vue';
 import WikiRail from './WikiRail.vue';
 import WikiReveal from './WikiReveal.vue';
@@ -114,9 +114,6 @@ onBeforeUnmount(() => window.removeEventListener('keydown', shortcut));
         </RouterLink>
       </div>
     </nav>
-    <div v-if="session" class="wiki-account">
-      <span v-if="session.user" class="wiki-nav-link"><WikiIcon name="user" />{{ session.user.name }}</span>
-      <button v-else class="wiki-nav-link" @click="login"><WikiIcon name="user" />登录Osmium</button>
-    </div>
+    <WikiAccount v-if="session" :session="session" />
   </WikiRail>
 </template>

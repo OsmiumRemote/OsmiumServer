@@ -96,8 +96,71 @@
 .wiki-compare {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}
 .wiki-field {display:grid;gap:9px;margin:16px 0}
 .wiki .wiki-source {min-height:42vh;resize:vertical;line-height:1.7;tab-size:4}
-.wiki-related {border-top:1px solid var(--wiki-line);margin-top:30px}
-.wiki-reference {display:block;margin:10px 0}
+.wiki-related {margin-top:2rem}
+.wiki-citation {
+    container-type:inline-size;
+    padding:clamp(.9rem,2vw,1.3rem) clamp(.9rem,2.25vw,1.5rem) .85rem;
+    border:1px solid var(--wiki-line);border-radius:18px;background:var(--wiki-nav);
+    background:linear-gradient(115deg,color-mix(in srgb,var(--wiki-select) 42%,var(--vp-c-bg)),var(--wiki-nav) 76%);
+}
+.wiki .wiki-citation h2 {
+    display:flex;align-items:center;gap:.58rem;margin:0 0 .9rem;line-height:1.45;
+    color:var(--vp-c-text);font-size:1.08rem;font-weight:600;
+}
+.wiki-citation h2 .wiki-icon {color:var(--wiki-accent);width:1.15rem;height:1.15rem}
+.wiki-citation-bar {
+    display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:.75rem;
+    padding:.35rem .35rem .35rem .95rem;border-radius:13px;border:1px solid var(--wiki-line);
+    background:var(--vp-c-bg);transition:border-color .18s;
+}
+.wiki-citation-bar:focus-within {border-color:var(--wiki-accent)}
+.wiki-citation-bar #reference-text {
+    display:block;padding:0;background:none;color:var(--wiki-dim);font-size:.9rem;line-height:1.55;
+    font-family:"SFMono-Regular",Consolas,"Liberation Mono",monospace;
+    white-space:normal;overflow-wrap:anywhere;user-select:all;
+}
+#reference-text span {color:var(--wiki-accent);font-weight:600}
+.wiki .wiki-citation-copy {
+    display:inline-flex;justify-content:center;align-items:center;gap:.42rem;
+    min-width:6.65rem;min-height:2.4rem;padding:.45rem .8rem;border:0;border-radius:9px;
+    font-size:.88rem;font-weight:600;background:var(--wiki-select);color:var(--wiki-accent);
+    transition:background-color .18s,color .18s,transform .15s;
+}
+.wiki .wiki-citation-copy:hover {background:color-mix(in srgb,var(--wiki-accent) 10%,var(--wiki-select))}
+.wiki .wiki-citation-copy:active {transform:scale(.96)}
+.wiki .wiki-citation-copy.copied {color:#117453;background:#e1f6ed}
+[data-theme=dark] .wiki .wiki-citation-copy.copied {color:#80e2bb;background:#203e39}
+.wiki-citation-copy .wiki-icon,.wiki-citation-info .wiki-icon {width:16px;height:16px}
+.wiki-citation-info,.wiki-citation-info :is(span,a) {display:flex;align-items:center;gap:.42rem}
+.wiki-citation-info {
+    flex-wrap:wrap;justify-content:space-between;margin-top:.72rem;gap:.3rem .8rem;
+    font-size:.84rem;line-height:1.6;color:var(--wiki-dim);
+}
+.wiki-citation-info a {min-height:1.8rem;font-weight:500}
+.wiki-citation-info a .wiki-icon,.wiki-reference .wiki-icon {transition:transform .18s ease}
+.wiki-citation-info a:hover .wiki-icon,.wiki-reference:hover .wiki-icon {transform:translateX(2px)}
+.wiki-citation .wiki-reveal .wiki-placeholder {padding:.9rem 0 .25rem}
+.wiki-citation .wiki-placeholder i:first-child {width:8.5rem;height:1.4rem}
+.wiki .wiki-citation a.wiki-reference {
+    display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:center;gap:.68rem;
+    padding:.68rem .75rem;margin:.45rem 0 0;border-radius:10px;line-height:1.5;
+    background:var(--vp-c-bg);font-size:.91rem;color:var(--vp-c-text);transition:background-color .18s;
+}
+.wiki-reference span:first-child {color:var(--wiki-accent);font-size:.82rem;font-variant-numeric:tabular-nums}
+.wiki-reference .wiki-icon {width:15px;color:var(--wiki-dim)}
+.wiki .wiki-citation a.wiki-reference:is(:hover,:focus-visible) {background:var(--wiki-select);text-decoration:none}
+.wiki .wiki-reference-more {margin-top:.65rem;width:100%;font-size:.87rem;padding:.55rem}
+@container (max-width:18rem) {
+    .wiki-citation-bar {gap:.45rem;padding-left:.72rem}
+    .wiki-citation-bar #reference-text {font-size:.84rem}
+    .wiki .wiki-citation-copy {min-width:44px;min-height:44px;padding:.5rem}
+    .wiki-citation-copy span {position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden}
+    .wiki-citation-info {font-size:.8rem}
+}
+@media(pointer:coarse) {
+    .wiki .wiki-citation-copy {min-height:44px}
+    .wiki-citation-info a {min-height:2.35rem}
+}
 .wiki-author {display:inline-flex;align-items:center;gap:8px;border-radius:25px;padding:6px 14px;background:var(--wiki-bg);font-size:.92rem}
 .wiki-avatar {border-radius:50%;object-fit:cover}
 .wiki-avatar[hidden] {display:none}
