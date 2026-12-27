@@ -74,8 +74,8 @@
 .wiki-left .wiki-nav-link[aria-current=page] {color:var(--wiki-accent);background:var(--wiki-select);font-weight:600}
 .wiki-group {margin-top:1rem}
 .wiki-group button.wiki-nav-link {font-weight:600}
-.wiki-group button .wiki-icon:last-child {margin-left:auto;width:15px;transition:transform .15s}
-.wiki-group button[aria-expanded=true] .wiki-icon:last-child {transform:rotate(90deg)}
+.wiki-group button.wiki-nav-link > .wiki-icon:last-child {margin-left:auto;width:15px;transition:transform .15s}
+.wiki-group button.wiki-nav-link[aria-expanded=true] > .wiki-icon:last-child {transform:rotate(90deg)}
 .wiki-fold {display:grid;grid-template-rows:1fr;transition:grid-template-rows .24s ease,opacity .2s ease}
 .wiki-fold[inert] {grid-template-rows:0fr;opacity:0}
 .wiki-children {min-height:0;overflow:clip;padding-left:.55rem;border-left:1px solid var(--wiki-line);margin:.25rem 0 0 1.2rem}

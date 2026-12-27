@@ -17,7 +17,6 @@ const paths = {
     settings: 'M3 6h4m4 0h10M3 12h10m4 0h4M3 18h4m4 0h10M11 6a2 2 0 1 1-4 0 2 2 0 1 1 4 0Zm6 6a2 2 0 1 1-4 0 2 2 0 1 1 4 0Zm-6 6a2 2 0 1 1-4 0 2 2 0 1 1 4 0Z',
     terminal: 'M5 4h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2Zm2 5 3 3-3 3m6 0h4',
     tools: 'M21 7a6 6 0 0 1-7.5 7L7 20.5A2.5 2.5 0 0 1 3.5 17l6.5-6.5A6 6 0 0 1 17 3l-4 4 4 4Z',
-    ellipsis: 'M5 12h.01M12 12h.01M19 12h.01',
     note: 'M4 3h16a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2h-9l-6 4v-4H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2ZM7 8h10M7 12h6',
     bulb: 'M9 17h6c0-4 4-4 4-9A7 7 0 0 0 5 8c0 5 4 5 4 9Zm1 3h4m-3 2h2M9.5 9.5 12 12l2.5-2.5M12 12v5',
     locate: 'M9 3H5a2 2 0 0 0-2 2v4m12-6h4a2 2 0 0 1 2 2v4m0 6v4a2 2 0 0 1-2 2h-4m-6 0H5a2 2 0 0 1-2-2v-4M7 10h10m-10 4h7',
@@ -49,6 +48,9 @@ const paths = {
 <template>
   <svg class="wiki-icon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor"
     stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8" aria-hidden="true">
-    <path :d="paths[name]" />
+    <g v-if="name === 'ellipsis'" fill="currentColor" stroke="none">
+      <circle v-for="x in [5,12,19]" :key="x" :cx="x" cy="12" r="2" />
+    </g>
+    <path v-else :d="paths[name]" />
   </svg>
 </template>
