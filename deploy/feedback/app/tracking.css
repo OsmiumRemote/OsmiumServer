@@ -1,0 +1,57 @@
+.sync-option,.sync-panel,.sync-feed,.sync-bind,.sync-messages,.sync-targets {min-width:0}
+.sync-heading,.sync-option label {display:flex;align-items:center;gap:10px}
+.sync-heading {font-size:18px}
+.sync-mark {display:inline-block;width:21px;height:21px;flex:none;background:currentColor;mask:url(/github.svg) center/contain no-repeat}
+.sync-option {padding-top:18px}
+.sync-option label {width:fit-content;font-weight:600;cursor:pointer}
+.sync-option label .sync-mark {width:19px;height:19px}
+.sync-option input[type=checkbox] {
+    appearance:none;width:22px;height:22px;min-height:22px;flex:none;padding:0;margin:0;border-radius:7px;
+    border:2px solid var(--muted);display:grid;place-items:center;cursor:pointer;
+    background:var(--paper);transition:background-color .16s,border-color .16s;
+}
+.sync-option input:checked {background:var(--bright);border-color:var(--bright)}
+.sync-option input:checked:after {
+    content:"";width:5px;height:10px;border:solid white;border-width:0 2px 2px 0;
+    transform:translateY(-1px) rotate(45deg);
+}
+.sync-option p {margin:6px 0 0 32px;font-size:13px;line-height:1.75}
+.sync-warning {color:var(--warn)}
+.sync-panel>.heading,.sync-target>.heading,.sync-feed>.heading {margin:0;gap:8px}
+.sync-panel .ghost,.sync-feed .ghost {min-height:33px;font-size:13px;padding:5px 10px}
+.sync-target {display:grid;gap:7px;overflow-wrap:anywhere}
+.sync-target + .sync-target {border-top:1px solid var(--rule);margin-top:14px;padding-top:14px}
+.sync-target>.heading {flex-wrap:wrap}
+.sync-target .link {color:var(--blue);font-weight:600}
+.sync-target .line {gap:8px}
+.sync-target .line .ghost {background:var(--soft)}
+.sync-title {font-size:14px;line-height:1.55}
+.sync-state {font-size:12px;white-space:nowrap;color:var(--blue);background:var(--wash);border-radius:22px;padding:3px 9px}
+.sync-state[data-status=open] {color:var(--good);background:color-mix(in srgb,var(--good) 12%,var(--paper))}
+.sync-state:is([data-status=closed],[data-status=merged]) {
+    color:var(--reviewing);background:color-mix(in srgb,var(--reviewing) 12%,var(--paper));
+}
+.sync-state[data-status=failed] {color:var(--danger);background:color-mix(in srgb,var(--danger) 10%,var(--paper))}
+.sync-bind {display:grid;gap:10px}
+.sync-bind input {width:100%;min-width:0;font-size:14px}
+.sync-bind .ghost {width:100%;min-height:40px;border-radius:14px;background:var(--wash);color:var(--blue)}
+.sync-bind small {line-height:1.65}
+.sync-messages {max-height:min(54vh,36rem);overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin;margin-top:12px;padding:0 2px}
+.sync-message {border-radius:18px;background:var(--soft);padding:16px;line-height:1.7;overflow-wrap:anywhere}
+.sync-message + .sync-message {margin-top:12px}
+.sync-message-meta {gap:6px 12px;flex-wrap:wrap}
+.sync-message-meta .link {font-size:13px;color:var(--blue)}
+.sync-message-meta time,.sync-count {color:var(--muted);font-size:12px}
+.sync-message-meta .reply-button {margin-left:auto}
+.sync-message-body {white-space:pre-wrap;margin:9px 0 0;overflow-wrap:anywhere;font-size:15px}
+.sync-count,.sync-reply-info {line-height:1.6}
+.sync-pages {margin-top:10px;justify-content:center}
+.sync-pages:empty,.sync-feed[hidden],.sync-option [hidden] {display:none}
+.sync-progress {display:block}
+@media(max-width:600px) {
+    .sync-message {padding:13px}
+    .sync-option label {gap:8px}
+    .sync-option p {margin-left:0}
+    .sync-bind input {font-size:16px}
+    .sync-panel .ghost,.sync-feed .ghost {min-height:40px}
+}

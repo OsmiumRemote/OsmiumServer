@@ -17,6 +17,7 @@ require_once __DIR__.'/Community.php';
 require_once __DIR__.'/Documents.php';
 require_once __DIR__.'/WikiNotes.php';
 require_once __DIR__.'/WikiSections.php';
+require_once __DIR__.'/GithubTracking.php';
 
 final class Forum
 {
@@ -29,6 +30,7 @@ final class Forum
     use Documents;
     use WikiNotes;
     use WikiSections;
+    use GithubTracking;
     use DispatchEventsTrait;
 
     public const ORIGIN = 'https://feedback.osmium.org.cn';
@@ -258,6 +260,7 @@ final class Forum
         if ($path === '/feedback/docs/sections') return $this->submitSection($input);
         if ($path === '/feedback/docs/sections/review') return $this->reviewSection($input);
         if ($path === '/feedback/docs/sections/move') return $this->moveDocument($input);
+        if ($path === '/feedback/github/bind') return $this->githubBinding($input);
         if ($path === '/feedback/delete-reply') return $this->remove($input, false);
         if ($path === '/feedback/delete-topic') return $this->remove($input, true);
         if ($path === '/feedback/create' || $path === '/feedback/reply') return $this->post($path, $input);

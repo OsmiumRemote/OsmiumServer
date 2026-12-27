@@ -141,8 +141,10 @@ trait Topics
                 'hasLogs' => ($this->admin || $this->actor?->id === $record->owner) && $post->expiry > time(),
                 'time' => $post->created_at->getTimestamp(), 'content' => $post->content];
         }
-        $changes = $this->db->table('feedback_changes')->where('topic', $id)->orderByDesc('id')->limit(100)
-            ->get(['state', 'created']);
+        $changes = $this->db->table('feedback_changes as c')->leftJoin('feedback_git_transitions as g','g.change_id','=','c.id')
+            ->where('c.topic',$id)->orderByDesc('c.id')->limit(100)
+            ->get(['c.state','c.created','g.kind','g.number','g.remote_state']);
+        $record->tracking = $this->db->table('feedback_git_links')->where('topic',$id)->where('status','<>','requested')->exists();
         return ['topic' => $record, 'changes' => $changes, 'replies' => $replies, 'page' => $page, 'more' => count($rows) > 25,
             'documents' => $this->documentNames($postIds)]
             + $this->authorProfiles([$record->owner, ...$visible->pluck('user_id')]);
@@ -179,14 +181,14 @@ trait Topics
         $this->db->transaction(function () use ($topic, $state) {
             $updated = $this->db->table('feedback_topics')->where('topic', $topic)
                 ->where('state', '<>', $state)->update(['state' => $state, 'updated' => time()]);
-            if ($updated) $this->change($topic, $state);
+            if ($updated) $this->queueGithub($topic, null, $this->change($topic, $state));
         }, 3);
         return ['state' => $state];
     }
 
-    private function change(int $topic, string $state): void
+    private function change(int $topic, string $state): int
     {
-        $this->db->table('feedback_changes')->insert(['topic' => $topic, 'state' => $state,
+        return $this->db->table('feedback_changes')->insertGetId(['topic' => $topic, 'state' => $state,
             'actor' => $this->actor->id, 'created' => time()]);
     }
 
@@ -212,6 +214,13 @@ trait Topics
         $known = $this->db->table('feedback_submissions')->where('nonce', $key)->value('result');
         if ($known) return json_decode($known, true, 8, JSON_THROW_ON_ERROR);
         $new = $path === '/feedback/create';
+        $createIssue = $input['createIssue'] ?? false;
+        $remoteReply = $input['githubReply'] ?? null;
+        $share = $input['shareGithub'] ?? false;
+        if (!is_bool($createIssue) || !is_bool($share) || (!$new && $createIssue) || ($new && $share) ||
+            ($remoteReply !== null && (!$share || !is_int($remoteReply) || $remoteReply < 1 || isset($input['parent'])))) {
+            throw new FeedbackError(422, 'invalid');
+        }
         $category = array_key_exists('category', $input) ? $input['category'] : 'issue';
         if ($category !== 'issue' && (!$new || !in_array($category, self::SUGGESTION_CATEGORIES, true))) {
             throw new FeedbackError(422, 'invalid');
@@ -282,7 +291,8 @@ trait Topics
         $previews = $this->githubPreviews($links);
         $targets = $new ? [] : $this->resolveMentions($topic, $input, $content);
         $references = $this->documentLinks($content);
-        return $this->db->transaction(function () use ($key, $new, $category, $parent, $supplement, $title, $platform, $version, $content, $topic, $logs, $previews, $images, $targets, $references) {
+        return $this->db->transaction(function () use ($key, $new, $category, $parent, $supplement, $title, $platform, $version, $content,
+            $topic, $logs, $previews, $images, $targets, $references, $createIssue, $share, $remoteReply) {
             $claimed = $this->db->table('feedback_submissions')->insertOrIgnore([
                 'nonce' => $key, 'user_id' => $this->actor->id, 'result' => '', 'expires' => time() + 86400
             ]);
@@ -299,6 +309,7 @@ trait Topics
                     $this->db->table('feedback_suggestions')->insert(['topic' => $topic, 'category' => $category]);
                 }
                 $this->change($topic, 'submitted');
+                if ($createIssue) $this->startIssue($topic);
                 $this->db->table('feedback_search')->insert(['rowid' => $topic, 'title' => $title, 'body' => $content]);
                 $result = ['topic' => $topic];
             } else {
@@ -311,6 +322,7 @@ trait Topics
                 }
                 $this->db->table('feedback_topics')->where('topic', $topic)->update(['updated' => time()]);
                 $this->queueMentions($topic, $post, $targets);
+                if ($share) $this->queueGithub($topic, $post, null, $remoteReply);
                 if ($supplement) {
                     $this->db->table('feedback_supplements')->insert([
                         'post' => $post,

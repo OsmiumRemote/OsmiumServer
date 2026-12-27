@@ -4,6 +4,7 @@ import { contributor, featuredTag, profileMenu, mentionEditor } from './communit
 import { markedText, referencePicker } from './references.js';
 import { replyTree } from './replies.js';
 import { bindEffects } from './effects.js';
+import { githubActivity, issueOption } from './tracking.js';
 
 const $ = id => document.getElementById(id);
 bindEffects($('pointer-effects'));
@@ -94,6 +95,11 @@ const messages = {
     category: '请选择新增功能或优化现有功能。',
     github: '请输入完整的GitHub仓库链接，不要附带查询参数。',
     githubLimit: '最多附带5个GitHub链接，每行一个。',
+    trackingUrl: '请粘贴OsmiumRemote/Osmium仓库的完整Issue或PR链接。',
+    trackingLimit: '每条反馈最多关联5个Issue或PR。',
+    trackingExists: '该目标已经关联或正在等待审核。',
+    trackingChanged: '关联状态已变化，请刷新后重试。',
+    trackingBusy: '正在同步，请稍后再操作。',
     docsLimit: '每次最多引用12篇文档。',
     mention: '无法提及所选用户，请重新选择。', mentionText: '提及用户时，请写下具体的回复内容。',
     suspended: '该账户已被限制登录反馈社区。',
@@ -762,10 +768,12 @@ function editor(suggest = false) {
         textField('expected', '期望结果', '正常情况下应该发生什么？', 2, 1000, 2),
         textField('actual', '实际情况', '实际表现、错误提示与出现频率', 5, 2500, 4),
         textField('additional', '补充信息（可选）', '例如问题出现的频率、尝试过的解决方法或其他线索', 0, 2000, 3));
+    const sync = issueOption(suggest);
     if (log?.ui) form.append(log.ui);
+    form.append(sync.root);
     form.append(el('div', 'actions rule', el('small', 'hint', '正文将公开。请先检查并移除个人信息。'),
         link('/', '取消', 'btn'), submit(suggest ? '发布建议' : '发布反馈')));
-    enablePublish(form, 'create', () => ({ ...Object.fromEntries(new FormData(form)), ...log?.fields() }));
+    enablePublish(form, 'create', () => ({ ...Object.fromEntries(new FormData(form)), ...log?.fields(), createIssue:sync.input.checked }));
     const related = suggest ? link('/?category=suggestion', '浏览已有建议', 'btn') : link('/mine', '补充已有反馈', 'btn');
     reveal(main, link('/', '← 返回反馈列表', 'back'), el('div', 'heading skyline compact', el('h1', '', title), related),
         el('div', 'layout', form, guide(suggest)));
@@ -780,10 +788,12 @@ function formattedBody(value, names, suggest) {
     return el('div', '', ...titles.map((title, i) => el('section', 'topic-section',
         el('h3', '', title), el('p', 'body', markedText(parts[i + 1], names)))));
 }
-function confirmRemoval(wholeTopic) {
-    return confirmAction(wholeTopic ? '删除这条反馈？' : '删除这条留言？', wholeTopic ?
+function confirmRemoval(wholeTopic, linked) {
+    const detail = wholeTopic ?
         '反馈和全部回复将从社区移除，随附的图片和诊断日志也会删除。此操作无法撤销。' :
-        '留言及随附的图片和诊断日志将被删除。此操作无法撤销。', '确认删除');
+        '留言及随附的图片和诊断日志将被删除。此操作无法撤销。';
+    return confirmAction(wholeTopic ? '删除这条反馈？' : '删除这条留言？',
+        detail + (linked ? '已同步到GitHub的公开内容会保留。' : ''), '确认删除');
 }
 function confirmAction(title, description, accept) {
     return new Promise(resolve => {
@@ -895,7 +905,7 @@ async function thread(topicId) {
         if (t.hasLogs) actions.append(button('查看脱敏日志', '', () => showLogs('topics/' + topicId + '/logs', { topic: topicId })));
         personActions(actions, t.owner, t.author, t.admin, t.owner);
         if (t.canDelete) actions.append(button('删除帖子', 'ghost remove-action', async () => {
-            if (!await confirmRemoval(true)) return;
+            if (!await confirmRemoval(true,t.tracking)) return;
             await request('delete-topic', { topic: topicId });
             location.replace('/');
         }));
@@ -910,6 +920,8 @@ async function thread(topicId) {
         el('div', 'heading', el('h2', '', '处理进度'), session.user ? follow : null),
         el('ol', 'timeline', ...data.changes.map(c => {
             const step = el('li', '', el('strong', '', progress[c.state]), time(c.created));
+            if (c.number) step.append(el('small','sync-progress','GitHub ' + (c.kind === 'pull' ? 'PR' : 'Issue') + ' #' +
+                c.number + ({ closed:'已关闭', merged:'已合并', open:'已重新打开' }[c.remote_state] || '')));
             step.dataset.state = c.state;
             return step;
         }))));
@@ -941,6 +953,7 @@ async function thread(topicId) {
         target.hidden = true;
         const send = submit(owner ? '提交补充' : '发布留言');
         const form = el('form', 'panel editor', target, editor, log?.ui,
+            t.tracking ? el('p','hint sync-reply-info','公开留言会同步到关联的GitHub项目。诊断日志不会同步。') : null,
             el('div', 'actions', session.user.admin && !owner ? el('span', 'hint', '管理员回复会通过邮件通知发帖人。') : null, send));
         selectReply = (reply, focus = true) => {
             if (send.disabled) return;
@@ -959,6 +972,7 @@ async function thread(topicId) {
         enablePublish(form, 'reply', () => {
             const attachments = log?.fields();
             return { topic: t.topic, parent: replyTo?.id, content: form.elements.content.value,
+                githubReply: replyTo?.githubId, shareGithub: Boolean(t.tracking || replyTo?.githubId),
                 supplement: owner && (!replyTo || Boolean(attachments?.logs.length)), ...attachments };
         }, t.topic);
         comments.append(form);
@@ -976,7 +990,7 @@ async function thread(topicId) {
                     showLogs('topics/' + topicId + '/logs?post=' + reply.id, { topic: topicId, post: reply.id })));
                 personActions(actions, reply.authorId, reply.name, reply.admin, t.owner);
                 if (reply.canDelete) actions.append(button('删除留言', 'ghost remove-action', async () => {
-                    if (!await confirmRemoval(false)) return;
+                    if (!await confirmRemoval(false,t.tracking)) return;
                     await request('delete-reply', { topic: topicId, post: reply.id });
                     if (replyTo?.id === reply.id) selectReply(null, false);
                     const placeholder = el('div', 'reply sk-lines', el('span', 'skeleton sk-medium'), el('span', 'skeleton sk-long'));
@@ -999,6 +1013,7 @@ async function thread(topicId) {
         if (pages) threadReplies.append(pages);
     }
     renderReplies(data);
+    githubActivity({ topic:t, user:session.user, aside, comments, selectReply, request, notice, challenge, button, time, confirmAction });
     reveal(main, link('/', '← 返回反馈列表', 'back'), el('div', 'layout thread', details, aside, comments));
     watchImages(topicId, () => currentPage);
     if (wanted && $('post-' + wanted)) {

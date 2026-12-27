@@ -72,6 +72,69 @@ CREATE TABLE IF NOT EXISTS feedback_changes (
     created INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS feedback_change_topic ON feedback_changes(topic, id);
+CREATE TABLE IF NOT EXISTS feedback_git_links (
+    id TEXT PRIMARY KEY,
+    topic INTEGER NOT NULL REFERENCES feedback_topics(topic) ON DELETE CASCADE,
+    actor INTEGER NOT NULL REFERENCES users(id),
+    reviewer INTEGER REFERENCES users(id),
+    kind TEXT NOT NULL CHECK(kind IN ('issue','pull')),
+    automatic INTEGER NOT NULL CHECK(automatic IN (0,1)),
+    number INTEGER,
+    remote_id INTEGER,
+    status TEXT NOT NULL CHECK(status IN ('requested','queued','active','failed')),
+    title TEXT,
+    remote_state TEXT CHECK(remote_state IN ('open','draft','closed','merged')),
+    created INTEGER NOT NULL,
+    checked INTEGER,
+    refreshed INTEGER,
+    remote_stamp INTEGER,
+    due INTEGER NOT NULL DEFAULT 0,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    failure TEXT,
+    lease TEXT,
+    lease_until INTEGER NOT NULL DEFAULT 0,
+    CHECK(number BETWEEN 1 AND 2147483647 OR (number IS NULL AND automatic=1 AND kind='issue')),
+    UNIQUE(topic,number)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS feedback_git_auto ON feedback_git_links(topic) WHERE automatic=1;
+CREATE INDEX IF NOT EXISTS feedback_git_due ON feedback_git_links(status,due,lease_until);
+CREATE INDEX IF NOT EXISTS feedback_git_remote ON feedback_git_links(number);
+CREATE TABLE IF NOT EXISTS feedback_git_messages (
+    id INTEGER PRIMARY KEY,
+    link TEXT NOT NULL REFERENCES feedback_git_links(id) ON DELETE CASCADE,
+    kind TEXT NOT NULL CHECK(kind IN ('comment','review','line','description')),
+    remote_id INTEGER NOT NULL,
+    author TEXT NOT NULL,
+    body TEXT NOT NULL,
+    created INTEGER NOT NULL,
+    updated INTEGER NOT NULL,
+    seen TEXT NOT NULL,
+    UNIQUE(link,kind,remote_id)
+);
+CREATE INDEX IF NOT EXISTS feedback_git_thread ON feedback_git_messages(link,created DESC,id DESC);
+CREATE TABLE IF NOT EXISTS feedback_git_outbox (
+    id TEXT PRIMARY KEY,
+    link TEXT NOT NULL REFERENCES feedback_git_links(id) ON DELETE CASCADE,
+    post INTEGER REFERENCES posts(id) ON DELETE CASCADE,
+    change_id INTEGER REFERENCES feedback_changes(id) ON DELETE CASCADE,
+    reply INTEGER REFERENCES feedback_git_messages(id) ON DELETE SET NULL,
+    created INTEGER NOT NULL,
+    CHECK((post IS NULL) <> (change_id IS NULL)),
+    UNIQUE(link,post),
+    UNIQUE(link,change_id)
+);
+CREATE INDEX IF NOT EXISTS feedback_git_pending ON feedback_git_outbox(link,created);
+CREATE TABLE IF NOT EXISTS feedback_git_transitions (
+    change_id INTEGER PRIMARY KEY REFERENCES feedback_changes(id) ON DELETE CASCADE,
+    kind TEXT NOT NULL,
+    number INTEGER NOT NULL,
+    remote_state TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS feedback_git_tokens (
+    id TEXT PRIMARY KEY,
+    expires INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS feedback_git_expiry ON feedback_git_tokens(expires);
 CREATE TABLE IF NOT EXISTS feedback_stars (
     user_id INTEGER NOT NULL REFERENCES users(id),
     topic INTEGER NOT NULL REFERENCES feedback_topics(topic) ON DELETE CASCADE,

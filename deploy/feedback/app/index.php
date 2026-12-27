@@ -47,6 +47,7 @@ if (in_array($method, ['HEAD','GET'], true)) {
     }
     $files = ['/theme.js' => 'application/javascript', '/app.js' => 'application/javascript', '/style.css' => 'text/css',
         '/client.js' => 'application/javascript',
+        '/tracking.js' => 'application/javascript', '/tracking.css' => 'text/css',
         '/replies.js' => 'application/javascript', '/replies.css' => 'text/css',
         '/skeleton.css' => 'text/css', '/community.js' => 'application/javascript', '/references.js' => 'application/javascript',
         '/effects.js' => 'application/javascript', '/elements.js' => 'application/javascript', '/media.js' => 'application/javascript', '/github.svg' => 'image/svg+xml',
@@ -89,6 +90,25 @@ if (in_array($method, ['HEAD','GET'], true)) {
 }
 if (!str_starts_with($path, '/feedback/')) respond(['error' => 'missing'], 404);
 if (!in_array($method, ['GET','POST'], true)) respond(['error' => 'method'], 405);
+if ($path === '/feedback/github/workflow') {
+    if ($method !== 'POST' || ($_SERVER['HTTP_ORIGIN'] ?? '') !== '' || $_COOKIE ||
+        strtolower(trim(explode(';', $_SERVER['CONTENT_TYPE'] ?? '')[0])) !== 'application/json') respond(['error'=>'denied'],403);
+    try {
+        require_once __DIR__.'/Bridge.php';
+        require_once __DIR__.'/GithubActionAuth.php';
+        $body = file_get_contents('php://input',false,null,0,49153);
+        if (!is_string($body) || strlen($body)>49152) respond(['error'=>'limit'],413);
+        [$message,$token,$expires] = GithubActionAuth::verify($body);
+        require __DIR__.'/bootstrap.php';
+        require_once __DIR__.'/GithubWorkflow.php';
+        respond((new GithubWorkflow($db))->handle($message,$token,$expires));
+    } catch (FeedbackError $error) {
+        respond(['error'=>$error->getMessage()], $error->status);
+    } catch (Throwable $error) {
+        error_log('Feedback synchronization failed: '.get_class($error).' '.basename($error->getFile()).':'.$error->getLine());
+        respond(['error'=>'unavailable'],503);
+    }
+}
 $upload = $method === 'POST' && $path === '/feedback/images';
 $native = $method === 'POST' && $path === '/feedback/client-session';
 $contentType = $native ? 'application/octet-stream' : ($upload ? 'image/jpeg' : 'application/json');
@@ -128,6 +148,9 @@ try {
         if ($path === '/feedback/docs/changes') respond($forum->proposals($_GET));
         if ($path === '/feedback/docs/notes') respond($forum->documentNotes($_GET));
         if ($path === '/feedback/docs/sections') respond($forum->sectionRequests($_GET));
+        if (preg_match('~^/feedback/topics/([1-9][0-9]{0,11})/github$~D',$path,$parts)) {
+            respond($forum->githubThread((int)$parts[1],$_GET));
+        }
         if (preg_match('~^/feedback/docs/page/([a-z0-9-]{1,64})(?:/(history|credits|references))?$~D', $path, $parts)) {
             respond(match ($parts[2] ?? '') {
                 'credits' => $forum->documentCredits($parts[1], $_GET),
@@ -171,7 +194,7 @@ try {
         respond(['ok' => true]);
     }
     $result = $forum->write($path, $payload);
-    if ($path === '/feedback/reaction') FeedbackCache::invalidate($payload['topic']);
+    if (in_array($path, ['/feedback/reaction','/feedback/github/bind'],true)) FeedbackCache::invalidate($payload['topic']);
     if (in_array($path, ['/feedback/create', '/feedback/reply', '/feedback/delete-topic', '/feedback/delete-reply',
         '/feedback/progress', '/feedback/follow', '/feedback/feature', '/feedback/suspend'], true)) FeedbackCache::invalidate();
     respond($result);
