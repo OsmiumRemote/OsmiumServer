@@ -2,6 +2,7 @@
 declare(strict_types=1);
 
 require_once __DIR__.'/FeedbackThumbnail.php';
+require_once __DIR__.'/GithubTransport.php';
 
 final class WikiAvatars
 {
@@ -31,9 +32,8 @@ final class WikiAvatars
         if (!$person) return;
         $id = (int) $person['github_id'];
         $bytes = '';
-        $handle = curl_init('https://avatars.githubusercontent.com/u/'.$id.'?s=96');
+        $handle = GithubTransport::open('https://avatars.githubusercontent.com/u/'.$id.'?s=96');
         curl_setopt_array($handle, [
-            CURLOPT_PROTOCOLS => CURLPROTO_HTTPS, CURLOPT_FOLLOWLOCATION => false, CURLOPT_PROXY => '',
             CURLOPT_USERAGENT => 'OsmiumDocs-Avatars', CURLOPT_CONNECTTIMEOUT => 3, CURLOPT_TIMEOUT => 5,
             CURLOPT_MAXFILESIZE => 65536, CURLOPT_WRITEFUNCTION => static function ($handle, string $chunk) use (&$bytes): int {
                 if (strlen($bytes) + strlen($chunk) > 65536) return 0;

@@ -1,6 +1,8 @@
 <?php
 declare(strict_types=1);
 
+require_once __DIR__.'/GithubTransport.php';
+
 final class WikiGithub
 {
     private const BASE = 'https://api.github.com';
@@ -62,10 +64,9 @@ final class WikiGithub
         $headers = ['Accept: application/vnd.github+json', 'User-Agent: OsmiumDocs-Bridge', 'Content-Type: application/json'];
         if ($token) $headers[] = 'Authorization: Bearer '.$token;
         $response = '';
-        $handle = curl_init(self::BASE.$path);
+        $handle = GithubTransport::open(self::BASE.$path);
         curl_setopt_array($handle, [
-            CURLOPT_HTTPHEADER => $headers, CURLOPT_CONNECTTIMEOUT => 5, CURLOPT_TIMEOUT => 15, CURLOPT_PROXY => '',
-            CURLOPT_FOLLOWLOCATION => false, CURLOPT_PROTOCOLS => CURLPROTO_HTTPS, CURLOPT_CUSTOMREQUEST => $method,
+            CURLOPT_HTTPHEADER => $headers, CURLOPT_CONNECTTIMEOUT => 5, CURLOPT_TIMEOUT => 15, CURLOPT_CUSTOMREQUEST => $method,
             CURLOPT_WRITEFUNCTION => static function ($handle, string $chunk) use (&$response): int {
                 if (strlen($response) + strlen($chunk) > 4194304) return 0;
                 $response .= $chunk;

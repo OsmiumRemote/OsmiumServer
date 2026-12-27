@@ -7,6 +7,8 @@
 !/*/osmium-google-egress.service
 !/main/osmium-google-renew.service
 !/main/osmium-google-renew.timer
+!/main/osmium-github-socket.socket
+!/main/osmium-github-socket.service
 !/main/compose.host.yaml.in
 !/egress/osmium-google-renew@.service
 !/egress/osmium-google-renew.socket

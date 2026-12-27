@@ -44,6 +44,7 @@ frontend destinations
     bind /run/osmium-google-egress/inner.sock mode 600
     tcp-request inspect-delay 4s
     acl permitted req.ssl_sni -i oauth2.googleapis.com openidconnect.googleapis.com lh1.googleusercontent.com lh2.googleusercontent.com lh3.googleusercontent.com lh4.googleusercontent.com lh5.googleusercontent.com lh6.googleusercontent.com lh3.ggpht.com lh4.ggpht.com lh5.ggpht.com lh6.ggpht.com
+    acl permitted req.ssl_sni -i api.github.com avatars.githubusercontent.com token.actions.githubusercontent.com github.com
     tcp-request content accept if { req.ssl_hello_type 1 } permitted
     tcp-request content reject
     use_backend google_0 if { req.ssl_sni -i oauth2.googleapis.com }
@@ -58,6 +59,10 @@ frontend destinations
     use_backend google_9 if { req.ssl_sni -i lh4.ggpht.com }
     use_backend google_10 if { req.ssl_sni -i lh5.ggpht.com }
     use_backend google_11 if { req.ssl_sni -i lh6.ggpht.com }
+    use_backend github_0 if { req.ssl_sni -i api.github.com }
+    use_backend github_1 if { req.ssl_sni -i avatars.githubusercontent.com }
+    use_backend github_2 if { req.ssl_sni -i token.actions.githubusercontent.com }
+    use_backend github_3 if { req.ssl_sni -i github.com }
 
 backend google_0
     source ${OSMIUM_GOOGLE_EGRESS_IP}
@@ -106,6 +111,22 @@ backend google_10
 backend google_11
     source ${OSMIUM_GOOGLE_EGRESS_IP}
     server endpoint lh6.ggpht.com:443 resolvers encrypted_dns resolve-prefer ipv4 init-addr none
+
+backend github_0
+    source ${OSMIUM_GOOGLE_EGRESS_IP}
+    server endpoint api.github.com:443 resolvers encrypted_dns resolve-prefer ipv4 init-addr none
+
+backend github_1
+    source ${OSMIUM_GOOGLE_EGRESS_IP}
+    server endpoint avatars.githubusercontent.com:443 resolvers encrypted_dns resolve-prefer ipv4 init-addr none
+
+backend github_2
+    source ${OSMIUM_GOOGLE_EGRESS_IP}
+    server endpoint token.actions.githubusercontent.com:443 resolvers encrypted_dns resolve-prefer ipv4 init-addr none
+
+backend github_3
+    source ${OSMIUM_GOOGLE_EGRESS_IP}
+    server endpoint github.com:443 resolvers encrypted_dns resolve-prefer ipv4 init-addr none
 
 backend certificate_renewal
     server local_agent /run/osmium-google-renew.sock maxconn 2

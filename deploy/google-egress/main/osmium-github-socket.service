@@ -1,0 +1,19 @@
+[Unit]
+Description=Osmium feedback GitHub TLS forwarding
+After=osmium-google-egress.service
+Requires=osmium-google-egress.service
+
+[Service]
+ExecStart=/usr/lib/systemd/systemd-socket-proxyd --connections-max=32 --exit-idle-time=5min 127.73.70.2:443
+DynamicUser=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+NoNewPrivileges=yes
+PrivateDevices=yes
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_UNIX AF_INET
+RestrictSUIDSGID=yes
+MemoryMax=48M
+TasksMax=4
+LimitCORE=0

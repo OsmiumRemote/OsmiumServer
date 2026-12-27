@@ -25,5 +25,14 @@ frontend osmium_oauth
     tcp-request content reject
     default_backend tunnel
 
+frontend osmium_github
+    bind 127.73.70.2:443
+    maxconn 48
+    tcp-request inspect-delay 4s
+    acl permitted req.ssl_sni -i api.github.com avatars.githubusercontent.com token.actions.githubusercontent.com github.com
+    tcp-request content accept if { req.ssl_hello_type 1 } permitted
+    tcp-request content reject
+    default_backend tunnel
+
 backend tunnel
     server egress ${OSMIUM_GOOGLE_EGRESS_IP}:${OSMIUM_GOOGLE_EGRESS_PORT} ssl verify required ca-file /etc/osmium-google-egress/authority.pem crt /etc/osmium-google-egress/identity.pem sni str(${OSMIUM_GOOGLE_EGRESS_NAME}) verifyhost ${OSMIUM_GOOGLE_EGRESS_NAME}

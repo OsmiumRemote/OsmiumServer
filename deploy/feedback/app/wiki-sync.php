@@ -5,6 +5,7 @@ require_once __DIR__.'/WikiStore.php';
 require_once __DIR__.'/WikiGithub.php';
 require_once __DIR__.'/WikiAvatars.php';
 require_once __DIR__.'/WikiCommentSync.php';
+require_once __DIR__.'/GithubActionKeys.php';
 
 final class WikiSync
 {
@@ -176,6 +177,7 @@ $github = new WikiGithub();
 $sync = new WikiSync($store, $github);
 $avatars = new WikiAvatars($store);
 $comments = new WikiCommentSync($store, $github);
+$workflowKeys = new GithubActionKeys();
 $after = $retry = 0;
 do {
     try {
@@ -189,6 +191,11 @@ do {
         if ($retry === 1 || $retry % 5 === 0) {
             error_log('Document sync retry '.get_class($error).' '.$error->getCode().' at '.basename($error->getFile()).':'.$error->getLine());
         }
+    }
+    try {
+        $workflowKeys->refresh();
+    } catch (Throwable $error) {
+        error_log('Feedback workflow key refresh delayed');
     }
     try {
         $comments->cycle();
