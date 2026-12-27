@@ -11,7 +11,14 @@ const messages = {
     unchanged: '内容未发生变化。', limit: '提交内容过长，请缩短后再试。',
     selection: '无法将这段文字与原文对应，请在同一段落内重新选择。',
     noteStale: '文档已更新或移除，请回到最新版本重新选择文字。',
-    noteConflict: '意见已被处理或状态已变化，请刷新后查看。'
+    noteConflict: '意见已被处理或状态已变化，请刷新后查看。',
+    sectionTitle: '请用文字或数字开头，分区名称最多24个字符。',
+    sectionIcon: '请选择一个预设图标。',
+    sectionRole: '暂时无法确认贡献者身份，请稍后重试。',
+    sectionExists: '已存在同名分区，请使用已有分区或更换名称。',
+    sectionPending: '已有同名分区正在审核，请等待审核结果。',
+    sectionMissing: '分区不存在，请刷新目录后重新选择。',
+    sectionConflict: '申请或文档已更新，请刷新后再操作。'
 };
 
 export async function api(path, body, csrf) {

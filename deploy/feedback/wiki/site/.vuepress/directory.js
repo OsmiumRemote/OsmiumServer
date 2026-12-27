@@ -1,20 +1,18 @@
 import { api } from './client-api.js';
 
-const categories = [
-    { id: 'guide', title: '使用指南', slugs: ['guide'] },
-    { id: 'community', title: '社区协作', slugs: ['community', 'contributing'] }
-];
-
-export function groupDocuments(items) {
-    const remaining = new Map(items.map(item => [item.slug, item]));
-    const groups = categories.map(({ id, title, slugs }) => {
-        const pages = slugs.map(slug => remaining.get(slug)).filter(Boolean);
-        for (const page of pages) remaining.delete(page.slug);
-        return { id, title, pages };
+export function groupDocuments(items, sections, includeEmpty = false, search = '') {
+    const groups = new Map(sections.map(section => [section.id, { ...section, pages: [] }]));
+    for (const item of items) {
+        const group = groups.get(item.section) || groups.get('more');
+        group?.pages.push(item);
+    }
+    return [...groups.values()].filter(group => {
+        if (group.pages.length) return true;
+        if (group.id === 'more' && !group.total) return false;
+        return includeEmpty || (!group.total && search && group.title.toLowerCase().includes(search.toLowerCase()));
     });
-    if (remaining.size) groups.push({ id: 'more', title: '更多文档', pages: [...remaining.values()] });
-    return groups.filter(group => group.pages.length);
 }
 
+export const newDocumentRoute = section => ({ path: '/', query: { view: 'create', section } });
 export const docRoute = (slug, options) => ({ path: '/', query: { doc: slug, ...options } });
 export const listDocuments = (search, page) => api('docs?q=' + encodeURIComponent(search) + '&page=' + page);

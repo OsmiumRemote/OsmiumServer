@@ -2,7 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vuepress/client';
 import { repository } from './client-api.js';
-import { docRoute } from './directory.js';
+import { docRoute, newDocumentRoute } from './directory.js';
 import WikiAccount from './WikiAccount.vue';
 import WikiContextMenu from './WikiContextMenu.vue';
 import WikiDocumentLink from './WikiDocumentLink.vue';
@@ -24,20 +24,24 @@ const contextPage = ref();
 const collapsed = ref(new Set());
 const term = ref('');
 const needle = computed(() => term.value.toLowerCase().trim());
-const matches = computed(() => props.groups.map(group => ({
+const matches = computed(() => !needle.value ? props.groups : props.groups.map(group => ({
     ...group,
-    pages: group.pages.filter(page => (page.title + ' ' + page.slug).toLowerCase().includes(needle.value))
-})).filter(group => group.pages.length));
+    pages: group.pages.filter(page => (group.title + ' ' + page.title + ' ' + page.slug).toLowerCase().includes(needle.value))
+})).filter(group => group.pages.length || group.title.toLowerCase().includes(needle.value)));
 const outside = computed(() => props.current && !props.directory.items.some(page => page.slug === props.slug));
 const home = computed(() => props.view === 'home' && !route.query.q);
 const menu = computed(() => [
     { view: 'create', icon: 'create', label: '新建文档' },
+    ...(['admin','contributor','unavailable'].includes(props.session?.user?.sectionRole) ? [
+        { view: 'sections', icon: 'section', label: props.session.user.admin ? '新建分区' : '申请新建分区' }
+    ] : []),
     ...(props.session?.user ? [
         { view: 'changes', icon: 'history', label: '我的修改' },
         { view: 'notes', icon: 'note', label: '我的修改意见' }
     ] : []),
     ...(props.session?.user?.admin ? [
         { view: 'review', icon: 'review', label: '审核文档' },
+        { view: 'section-review', icon: 'more', label: '审核分区' },
         { view: 'note-review', icon: 'locate', label: '审核修改意见' }
     ] : [])
 ]);
@@ -104,14 +108,23 @@ onBeforeUnmount(() => window.removeEventListener('keydown', shortcut));
       <WikiReveal :pending="directory.loading && !directory.page" :lines="5" label="正在加载目录">
         <WikiDocumentLink v-if="outside && !needle" :item="current" active outside @menu="showMenu" />
         <section v-for="group in matches" :key="group.id" class="wiki-group">
-          <strong v-if="needle" class="wiki-nav-link"><WikiIcon :name="group.id" />{{ group.title }}</strong>
-          <button v-else class="wiki-nav-link" :aria-expanded="!collapsed.has(group.id)"
-            :aria-controls="'nav-' + group.id" @click="toggle(group.id)">
-            <WikiIcon :name="group.id" />{{ group.title }}<WikiIcon name="chevron" />
-          </button>
+          <strong v-if="needle" class="wiki-nav-link"><WikiIcon :name="group.icon" />{{ group.title }}</strong>
+          <div v-else class="wiki-section-head">
+            <button class="wiki-nav-link" :aria-expanded="!collapsed.has(group.id)"
+              :aria-controls="'nav-' + group.id" @click="toggle(group.id)">
+              <WikiIcon :name="group.icon" /><span>{{ group.title }}</span><WikiIcon name="chevron" />
+            </button>
+            <RouterLink v-if="session?.user && group.pages.length" class="wiki-section-add" :to="newDocumentRoute(group.id)"
+              :aria-label="'在' + group.title + '中新建文档'" title="在此分区新建文档"><WikiIcon name="create" /></RouterLink>
+          </div>
           <div :id="'nav-' + group.id" class="wiki-fold" :inert="collapsed.has(group.id) && !needle">
             <div class="wiki-children">
               <WikiDocumentLink v-for="item in group.pages" :key="item.slug" :item="item" :active="slug === item.slug" @menu="showMenu" />
+              <RouterLink v-if="!group.total" class="wiki-nav-link wiki-section-empty" :to="newDocumentRoute(group.id)">
+                <WikiIcon name="create" />新建首篇文档
+              </RouterLink>
+              <button v-else-if="!group.pages.length && directory.more" class="wiki-nav-link" :disabled="directory.loading"
+                @click="$emit('load')">加载更多文档</button>
             </div>
           </div>
         </section>
@@ -138,6 +151,9 @@ onBeforeUnmount(() => window.removeEventListener('keydown', shortcut));
           target="_blank" rel="noopener noreferrer"><WikiIcon name="external" />在GitHub上修改</a>
         <RouterLink role="menuitem" tabindex="-1" :to="docRoute(contextPage.slug, { view: 'history' })">
           <WikiIcon name="history" />版本历史
+        </RouterLink>
+        <RouterLink v-if="session?.user?.admin" role="menuitem" tabindex="-1" :to="docRoute(contextPage.slug, { view: 'move' })">
+          <WikiIcon name="move" />移动到分区
         </RouterLink>
         <div role="separator"></div>
         <a role="menuitem" tabindex="-1" :href="'/new?doc=' + contextPage.slug"><WikiIcon name="community" />反馈相关问题</a>

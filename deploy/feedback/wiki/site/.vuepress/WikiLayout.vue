@@ -10,24 +10,33 @@ const route = useRoute();
 const session = ref();
 const slug = computed(() => session.value ? String(route.query.doc || '') : '');
 const view = computed(() => session.value ? String(route.query.view || (slug.value ? 'article' : 'home')) : '');
-const directory = reactive({ items: [], page: 0, loading: true, more: false, error: '' });
-const groups = computed(() => groupDocuments(directory.items));
+const directory = reactive({ items: [], sections: [], page: 0, loading: true, more: false, error: '' });
+const groups = computed(() => groupDocuments(directory.items, directory.sections, true));
 const sessionError = ref('');
 const current = ref();
 let footerObserver;
+let directoryRequest = 0;
 
-async function loadDirectory() {
+async function loadDirectory(reset = false) {
+    const request = ++directoryRequest;
+    const page = reset ? 1 : directory.page + 1;
     directory.loading = true;
     directory.error = '';
     try {
-        const list = await listDocuments('', directory.page + 1);
-        directory.items.push(...list.items);
-        directory.page++;
+        const list = await listDocuments('', page);
+        if (request !== directoryRequest) return;
+        const items = new Map(page === 1 ? [] : directory.items.map(item => [item.slug, item]));
+        for (const item of list.items) items.set(item.slug, item);
+        directory.items = [...items.values()];
+        directory.sections = list.sections;
+        directory.page = page;
         directory.more = list.more;
     } catch (error) {
+        if (request !== directoryRequest) return;
         directory.error = error.message;
+        if (reset) directory.page = 0;
     } finally {
-        directory.loading = false;
+        if (request === directoryRequest) directory.loading = false;
     }
 }
 
@@ -41,7 +50,7 @@ onMounted(async () => {
     }
     loadDirectory();
     try {
-        session.value = await api('session');
+        session.value = await api('session?docs=1');
     } catch (error) {
         sessionError.value = error.message;
         session.value = {};
@@ -49,6 +58,7 @@ onMounted(async () => {
 });
 
 onBeforeUnmount(() => {
+    directoryRequest++;
     footerObserver?.disconnect();
     document.documentElement.style.removeProperty('--wiki-footer-height');
 });
@@ -59,7 +69,8 @@ onBeforeUnmount(() => {
     <WikiNavigation :session="session" :view="view" :slug="slug" :groups="groups" :directory="directory"
       :current="current?.slug === slug ? current : null" @load="loadDirectory" />
     <WikiPage v-if="session" :key="$route.fullPath.split('#')[0]" :session="session" :session-error="sessionError"
-      :view="view" :slug="slug" :directory="directory" :groups="groups" @opened="current = $event" @load="loadDirectory" />
+      :view="view" :slug="slug" :directory="directory" :groups="groups" @opened="current = $event"
+      @load="loadDirectory()" @reload="loadDirectory(true)" />
     <div v-else class="wiki-content" aria-label="正在加载文档" aria-busy="true">
       <div class="wiki-placeholder"><i v-for="i in 7" :key="i"></i></div>
     </div>
@@ -70,3 +81,4 @@ onBeforeUnmount(() => {
 <style src="./navigation.css"></style>
 <style src="./markdown.css"></style>
 <style src="./notes.css"></style>
+<style src="./sections.css"></style>

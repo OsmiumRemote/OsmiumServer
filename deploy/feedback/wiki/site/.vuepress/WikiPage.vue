@@ -2,9 +2,11 @@
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import { useRoute } from 'vuepress/client';
 import { api, login, repository } from './client-api.js';
-import { docRoute, groupDocuments, listDocuments } from './directory.js';
+import { docRoute, groupDocuments, listDocuments, newDocumentRoute } from './directory.js';
 import WikiReading from './WikiReading.vue';
 import WikiNotes from './WikiNotes.vue';
+import WikiSections from './WikiSections.vue';
+import WikiSectionMove from './WikiSectionMove.vue';
 import WikiCode from './WikiCode.vue';
 import WikiEditor from './WikiEditor.vue';
 import WikiIcon from './WikiIcon.vue';
@@ -15,7 +17,7 @@ import WikiReveal from './WikiReveal.vue';
 const props = defineProps({
     view: String, slug: String, directory: Object, groups: Array, session: Object, sessionError: String
 });
-const emit = defineEmits(['opened', 'load']);
+const emit = defineEmits(['opened', 'load', 'reload']);
 const { view, slug } = props;
 const route = useRoute();
 const query = new URLSearchParams(route.fullPath.split('#')[0].slice(route.path.length));
@@ -24,19 +26,23 @@ const proposal = query.get('change') || '';
 const currentPage = Math.max(1, Math.min(10000, Number.parseInt(query.get('page'), 10) || 1));
 const review = view === 'review';
 const notes = view === 'notes' || view === 'note-review';
+const sections = view === 'sections' || view === 'section-review';
 const content = ref();
 const loading = ref(true);
 const error = ref('');
 const documentData = ref(null);
 const rows = ref([]);
+const searchSections = ref([]);
 const more = ref(false);
 const search = (query.get('q') || '').trim();
 const overview = view === 'home' && !search && currentPage === 1;
-const listing = computed(() => overview ? props.groups : groupDocuments(rows.value));
-const pending = computed(() => loading.value || (overview && !props.directory.page && props.directory.loading));
-const problem = computed(() => error.value || (overview && !props.directory.page && props.directory.error));
+const listing = computed(() => overview ? props.groups : groupDocuments(rows.value, searchSections.value, false, currentPage === 1 ? search : ''));
+const needsDirectory = overview || ['create','edit','move','changes','review'].includes(view);
+const pending = computed(() => loading.value || (needsDirectory && !props.directory.page && props.directory.loading));
+const problem = computed(() => error.value || (needsDirectory && !props.directory.page && props.directory.error));
 const reading = computed(() => !problem.value && !pending.value && (view === 'article' || view === 'home'));
-const group = computed(() => props.groups.find(group => group.pages.some(item => item.slug === slug)));
+const group = computed(() => props.directory.sections.find(item => item.id === documentData.value?.section));
+const sectionTitles = computed(() => new Map(props.directory.sections.map(item => [item.id, item.title])));
 const neighbors = computed(() => {
     const items = props.groups.flatMap(group => group.pages);
     const index = items.findIndex(item => item.slug === slug);
@@ -47,7 +53,7 @@ const hints = new Map([
     ['contributing', '在本站或通过GitHub提交修改，查看版本和审核进度。']
 ]);
 const selected = ref(null);
-const privateView = notes || ['edit', 'create', 'review', 'changes'].includes(view);
+const privateView = notes || sections || ['edit', 'create', 'review', 'changes', 'move'].includes(view);
 const pages = delta => {
     const params = new URLSearchParams(query);
     params.set('page', currentPage + delta);
@@ -55,7 +61,8 @@ const pages = delta => {
 };
 const time = value => new Date(value * 1000).toLocaleString('zh-CN', { dateStyle: 'medium', timeStyle: 'short' });
 const label = { home:'文档中心', create:'新建文档', edit:'编辑文档', review:'审核文档', changes:'我的修改',
-    history:'版本历史', notes:'我的修改意见', 'note-review':'审核修改意见' };
+    history:'版本历史', notes:'我的修改意见', 'note-review':'审核修改意见', move:'移动文档',
+    sections:props.session.user?.admin ? '新建分区' : '申请新建分区', 'section-review':'审核分区' };
 const states = { pending:'待审核', queued:'待同步', publishing:'正在同步', published:'已发布', rejected:'未通过', conflict:'存在冲突', cancelled:'已撤回' };
 const title = computed(() => documentData.value?.title || label[view] || '文档中心');
 const sourceView = ref(false);
@@ -72,7 +79,9 @@ onMounted(async () => {
         if (revision && !/^[a-f0-9]{40}$/.test(revision)) throw new Error('版本标识无效。');
         if (privateView && props.sessionError) throw new Error(props.sessionError);
         if (privateView && !props.session.user) return;
-        if ((review || view === 'note-review') && !props.session.user.admin) throw new Error('仅管理员可以审核文档。');
+        if (['review','note-review','section-review','move'].includes(view) && !props.session.user.admin) {
+            throw new Error('仅管理员可以进行此操作。');
+        }
         if (proposal) {
             if (!['changes','review','edit'].includes(view) || !/^[a-f0-9]{32}$/.test(proposal)) throw new Error('修改记录无效。');
             selected.value = await api(proposalPath + '&id=' + proposal);
@@ -80,21 +89,23 @@ onMounted(async () => {
                 if (selected.value.slug !== slug) throw new Error('文档标识不一致。');
                 if (selected.value.previous) documentData.value = await api('docs/page/' + slug);
             }
-        } else if (view === 'article' || view === 'edit') {
+        } else if (view === 'article' || view === 'edit' || view === 'move') {
             if (!slug) throw new Error('请选择文档。');
+            if (view === 'move' && revision) throw new Error('请从最新版文档移动分区。');
             documentData.value = await api('docs/page/' + slug + (revision ? '?revision=' + revision : ''));
             if (view === 'edit' && revision && documentData.value.current !== revision) {
                 const latest = await api('docs/page/' + slug);
                 documentData.value.latestMarkdown = latest.markdown;
                 documentData.value.current = latest.revision;
             }
-        } else if (!notes && view !== 'create' && !overview) {
+        } else if (!notes && !sections && view !== 'create' && !overview) {
             let endpoint;
             if (view === 'history' && slug) endpoint = 'docs/page/' + slug + '/history?all=1';
             else if (view === 'changes' || review) endpoint = proposalPath;
             else if (view !== 'home') throw new Error('找不到这个页面。');
             const list = view === 'home' ? await listDocuments(search, currentPage) : await api(endpoint + '&page=' + currentPage);
             rows.value = list.items;
+            searchSections.value = list.sections || [];
             more.value = list.more;
         }
         if (disposed) return;
@@ -122,14 +133,21 @@ onMounted(async () => {
         <template v-if="search">
           <RouterLink to="/" :aria-current="null" class="wiki-back">返回文档概览</RouterLink>
           <h1>搜索结果</h1>
-          <p class="wiki-muted">在文档标题、标识和正文中搜索“{{ search }}”</p>
+          <p class="wiki-muted">在分区、文档标题、标识和正文中搜索“{{ search }}”</p>
         </template>
         <template v-else>
           <h1>Osmium使用指南</h1>
           <p>了解如何连接远程设备、排查问题，和社区一起完善文档。</p>
         </template>
         <section v-for="category in listing" :key="category.id">
-          <h2 :id="'group-' + category.id">{{ category.title }}</h2>
+          <h2 :id="'group-' + category.id" class="wiki-section-title"><WikiIcon :name="category.icon" />{{ category.title }}</h2>
+          <div v-if="!category.total" class="wiki-empty-group">
+            <small>此分区还没有文档</small>
+            <RouterLink :to="newDocumentRoute(category.id)"><WikiIcon name="create" />新建首篇文档</RouterLink>
+          </div>
+          <button v-else-if="!category.pages.length && directory.more" :disabled="directory.loading" @click="$emit('load')">
+            加载更多文档
+          </button>
           <RouterLink v-for="item in category.pages" :key="item.slug" class="wiki-entry" :to="docRoute(item.slug)" :aria-current="null">
             <div>
               <strong>{{ item.title }}</strong>
@@ -147,7 +165,7 @@ onMounted(async () => {
         <nav class="wiki-crumb" aria-label="当前位置">
           <RouterLink to="/" :aria-current="null">文档概览</RouterLink>
           <WikiIcon name="chevron" />
-          <span>{{ group?.title || '更多文档' }}</span>
+          <span><WikiIcon v-if="group" :name="group.icon" /> {{ group?.title || '文档' }}</span>
         </nav>
         <h1>{{ documentData.title }}</h1>
         <div class="wiki-meta">
@@ -158,6 +176,9 @@ onMounted(async () => {
           </button>
           <RouterLink v-if="documentData.current === documentData.revision" :to="docRoute(slug, { view: 'edit' })" :aria-current="null">
             <WikiIcon name="edit" />编辑此页
+          </RouterLink>
+          <RouterLink v-if="session.user?.admin && documentData.current === documentData.revision" :to="docRoute(slug, { view: 'move' })">
+            <WikiIcon name="move" />移动到分区
           </RouterLink>
         </div>
         <div v-if="documentData.current !== documentData.revision" class="wiki-status">
@@ -176,9 +197,13 @@ onMounted(async () => {
           </RouterLink>
         </nav>
       </section>
+      <WikiSections v-else-if="sections" :session="session" :review="view === 'section-review'"
+        :sections="directory.sections" @reload="emit('reload')" />
+      <WikiSectionMove v-else-if="view === 'move' && documentData" :article="documentData" :sections="directory.sections"
+        :session="session" @reload="emit('reload')" />
       <WikiNotes v-else-if="notes" :session="session" :scope="view === 'note-review' ? 'review' : 'mine'" />
       <WikiEditor v-else-if="view === 'edit' || view === 'create' || selected"
-        :session="session" :article="documentData" :change="selected" :review="review" :view="view" />
+        :session="session" :article="documentData" :change="selected" :review="review" :view="view" :sections="directory.sections" />
       <section v-else>
         <h1>{{ title }}</h1>
         <p v-if="view === 'history'"><RouterLink :to="docRoute(slug)" :aria-current="null">查看最新文档</RouterLink></p>
@@ -187,11 +212,12 @@ onMounted(async () => {
           :href="row.id ? changeURL(row.id) : '/docs/?doc='+slug+'&revision='+row.revision">
           <strong>{{ row.title || row.summary || row.revision.slice(0,7) }}</strong>
           <span v-if="row.status" class="wiki-state">{{ states[row.status] }}</span>
+          <span v-if="row.section" class="wiki-state">{{ sectionTitles.get(row.section) }}</span>
           <p v-if="row.id">{{ row.summary }}</p>
           <small>{{ row.author || row.authors?.join(' / ') }} - {{ time(row.created) }}</small>
         </a>
       </section>
-      <div v-if="!notes && !selected && !problem && (currentPage > 1 || more)" class="wiki-actions">
+      <div v-if="!notes && !sections && !selected && !problem && (currentPage > 1 || more)" class="wiki-actions">
         <RouterLink v-if="currentPage > 1" :to="pages(-1)" :aria-current="null">上一页</RouterLink>
         <span>第{{ currentPage }}页</span>
         <RouterLink v-if="more" :to="pages(1)" :aria-current="null">下一页</RouterLink>

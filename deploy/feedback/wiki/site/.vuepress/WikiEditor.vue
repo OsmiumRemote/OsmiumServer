@@ -5,6 +5,8 @@ import { api, verify } from './client-api.js';
 import { WikiMarkdown } from './markdown.js';
 import WikiCode from './WikiCode.vue';
 import WikiNotes from './WikiNotes.vue';
+import WikiIcon from './WikiIcon.vue';
+import WikiSectionPicker from './WikiSectionPicker.vue';
 import { editorRange } from './passage.js';
 
 const props = defineProps({
@@ -12,6 +14,7 @@ const props = defineProps({
     article: Object,
     change: Object,
     review: Boolean,
+    sections: { type: Array, required: true },
     view: String
 });
 const editing = props.view === 'create' || props.view === 'edit';
@@ -29,7 +32,10 @@ const confirmation = ref();
 const action = ref('');
 const section = ref(editing ? 'edit' : 'diff');
 const source = ref();
-const requestedNote = useRoute().query.note;
+const route = useRoute();
+const requestedNote = route.query.note;
+const target = ref(props.article?.section || props.change?.section || (props.view === 'create' ? route.query.section : '') || 'more');
+const category = computed(() => props.sections.find(item => item.id === target.value));
 const focusId = typeof requestedNote === 'string' && /^[a-f0-9]{32}$/.test(requestedNote) ? requestedNote : '';
 const pinned = ref(null);
 const resolve = ref(true);
@@ -113,6 +119,10 @@ async function decide() {
 
 async function propose() {
     if (sending.value) return;
+    if (!base && !category.value) {
+        note.value = '请选择文档分区。';
+        return;
+    }
     if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(slug.value) || slug.value.length > 64) {
         note.value = '请用小写英文字母、数字和单连字符填写文档标识。';
         return;
@@ -133,7 +143,8 @@ async function propose() {
         const resolveNote = props.session.user.admin && pinned.value && resolve.value
             ? { id: pinned.value.id, version: pinned.value.version } : undefined;
         const result = await api('docs/propose', {
-            slug: slug.value, markdown: value.value, base, summary: summary.value, validation, resolveNote
+            slug: slug.value, markdown: value.value, base, summary: summary.value, validation, resolveNote,
+            section: base ? undefined : target.value
         }, props.session.csrf);
         location.href = '/docs/?view=changes&change=' + result.id;
     } catch (error) {
@@ -157,6 +168,10 @@ async function propose() {
     <label v-if="editing" class="wiki-field">文档标识
       <input v-model.trim="slug" maxlength="64" placeholder="例如display-settings" :disabled="Boolean(existing)" autocomplete="off">
     </label>
+    <WikiSectionPicker v-if="editing && !base" v-model="target" :sections="sections" :disabled="sending" />
+    <p v-else-if="category && (change?.section || (editing && article))" class="wiki-section-source">
+      文档分区<span><WikiIcon :name="category.icon" />{{ category.title }}</span>
+    </p>
     <WikiNotes v-if="view === 'edit' && article && article.revision === base" scope="editor" :session="session"
       :slug="slug" :revision="base" :focus-id="focusId" @pinned="pinned = $event" @locate="locate" />
     <p v-if="positionError" role="alert" class="wiki-error">{{ positionError }}</p>
