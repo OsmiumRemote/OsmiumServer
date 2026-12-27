@@ -46,8 +46,8 @@
     position:absolute;inset:0;opacity:0;margin:0;padding:0;border:0;width:100%;height:100%;cursor:pointer;
 }
 .wiki-icon-grid label > span {
-    display:flex;position:relative;flex-direction:column;align-items:center;justify-content:center;
-    min-height:4.6rem;gap:.45rem;line-height:1.3;font-size:.84rem;border:1px solid var(--wiki-line);
+    display:grid;position:relative;place-items:center;
+    min-height:3.3rem;border:1px solid var(--wiki-line);
     border-radius:.85rem;color:var(--wiki-dim);background:var(--wiki-nav);pointer-events:none;
     transition:color .18s,background-color .18s,border-color .18s,box-shadow .18s;
 }
@@ -123,7 +123,7 @@
 }
 @container (max-width:38rem) {
     .wiki-icon-grid {grid-template-columns:repeat(3,minmax(0,1fr));gap:.5rem}
-    .wiki-icon-grid label > span {min-height:4.15rem}
+    .wiki-icon-grid label > span {min-height:3rem}
     .wiki-section-top {grid-template-columns:minmax(0,1fr);gap:.85rem}
     .wiki-section-form .wiki-actions button {width:100%}
     .wiki-section-form input {font-size:1rem}

@@ -158,9 +158,9 @@ onBeforeUnmount(() => {
         <fieldset class="wiki-section-icons" :disabled="busy">
           <legend>分区图标 <small>{{ icon ? '已选' + icons[icon] : '必选' }}</small></legend>
           <div class="wiki-icon-grid">
-            <label v-for="(label, key) in icons" :key="key">
-              <input v-model="icon" type="radio" name="section-icon" :value="key" required>
-              <span><WikiIcon :name="key" />{{ label }}<WikiIcon v-if="icon === key" class="wiki-icon-chosen" name="check" /></span>
+            <label v-for="(label, key) in icons" :key="key" :title="label">
+              <input v-model="icon" type="radio" name="section-icon" :value="key" :aria-label="label" required>
+              <span aria-hidden="true"><WikiIcon :name="key" /><WikiIcon v-if="icon === key" class="wiki-icon-chosen" name="check" /></span>
             </label>
           </div>
         </fieldset>
