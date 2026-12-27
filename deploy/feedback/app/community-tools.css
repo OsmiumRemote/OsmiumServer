@@ -93,6 +93,19 @@ a.github-author:hover {color:var(--blue);text-decoration:underline;text-underlin
 .github-markdown .md-copy {background:none;color:var(--blue);min-height:30px;padding:.25rem .48rem;font-size:.8rem}
 .github-markdown pre {margin:0;max-width:100%;white-space:pre;tab-size:4;overflow:auto;padding:.85rem 1rem;border-radius:0 0 15px 15px;background:var(--soft);direction:ltr}
 .github-markdown pre + * {margin-top:.75rem}
+.markdown-upload {display:flex;flex-direction:column;gap:.38rem;margin:.85rem 0;max-width:100%;align-items:flex-start}
+.github-markdown .markdown-picture {
+    display:block;position:relative;overflow:hidden;min-height:0;max-width:100%;padding:0;
+    background:var(--soft);border:1px solid var(--rule);border-radius:16px;cursor:zoom-in;
+}
+.github-markdown .markdown-picture[aria-busy=true] {width:min(100%,36rem);aspect-ratio:16/9}
+.github-markdown .markdown-picture img {
+    display:block;object-fit:contain;max-height:min(70vh,680px);max-width:100%;height:auto;
+    opacity:1;transition:opacity .25s ease;
+}
+.github-markdown .markdown-picture[aria-busy=true] img {opacity:0}
+.github-markdown .markdown-original {font-size:.82rem;color:var(--muted);text-decoration:none}
+.github-markdown .markdown-original:hover {color:var(--blue)}
 @keyframes tools-in {from {transform:translateY(-4px);opacity:0}}
 @media (max-width:1080px) {
     .community-pager {justify-content:center}

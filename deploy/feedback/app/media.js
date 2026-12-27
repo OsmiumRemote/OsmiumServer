@@ -96,6 +96,18 @@ async function compressImage(file) {
     }
 }
 
+export function showPicture(src,label) {
+    fullImage.hidden = false;
+    fullImage.alt = label;
+    fullImage.referrerPolicy='no-referrer';
+    imageLoading(fullImage, picture, () => {
+        fullImage.hidden = true;
+        picture.append(el('p', 'picture-error', '图片加载失败，请关闭后重试。'));
+    });
+    fullImage.src = src;
+    picture.showModal();
+}
+
 function pictureButton(src, label) {
     const image = el('img');
     image.alt = label;
@@ -103,16 +115,7 @@ function pictureButton(src, label) {
     image.decoding = 'async';
     const open = el('button', 'photo', image);
     open.type = 'button';
-    open.onclick = () => {
-        fullImage.hidden = false;
-        fullImage.alt = label;
-        imageLoading(fullImage, picture, () => {
-            fullImage.hidden = true;
-            picture.append(el('p', 'picture-error', '图片加载失败，请关闭后重试。'));
-        });
-        fullImage.src = src;
-        picture.showModal();
-    };
+    open.onclick = () => showPicture(src,label);
     imageLoading(image, open, () => {
         open.textContent = '重新加载';
         open.onclick = () => open.replaceWith(pictureButton(src, label));

@@ -76,6 +76,8 @@ trait GithubProgress
         $done = min($total,max(0,(int)($rollup['completed'] ?? 0)));
         if (!$total) {
             $text = preg_replace('/^(?: {0,3})(?:\x60{3,}|~{3,})[^\n]*\n.*?^(?: {0,3})(?:\x60{3,}|~{3,})\s*$/ms','',$source['body'] ?? '');
+            $text = preg_replace('/^#{1,6}\h+[^\n]*(?:前置确认|提交前|前置检查|prerequisites?|before submitting|pre[ -]?submission)[^\n]*(?:\n(?!#{1,6}\h)[^\n]*)*/imu','',$text);
+            $text = preg_replace('/<!--[\s\S]*?-->/u','',$text);
             $total = preg_match_all('/^\h*(?:[-*+]|\d+\.)\h+\[([xX ])\]\h+/m',$text,$tasks);
             $done = count(array_filter($tasks[1],static fn ($mark) => $mark!==' '));
         }

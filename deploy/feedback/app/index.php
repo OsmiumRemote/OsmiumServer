@@ -30,7 +30,8 @@ header('X-Frame-Options: DENY');
 $method = $_SERVER['REQUEST_METHOD'];
 $path = explode('?', $_SERVER['REQUEST_URI'], 2)[0];
 $translations = preg_match('~^/d/[1-9][0-9]{0,11}$~D',$path) ? ' https://translate.googleapis.com https://api.mymemory.translated.net' : '';
-header("Content-Security-Policy: default-src 'none'; frame-ancestors 'none'; style-src 'self'; script-src 'self'; font-src 'self'; connect-src 'self'".$translations."; img-src 'self' data: blob:; frame-src 'self'; base-uri 'none'; form-action 'self'; object-src 'none'");
+$uploads = $translations ? ' https://github.com/user-attachments/ https://github.com/OsmiumRemote/Osmium/assets/ https://github.com/OsmiumRemote/Osmium/files/ https://user-images.githubusercontent.com https://private-user-images.githubusercontent.com https://github-production-user-asset-6210df.s3.amazonaws.com https://objects.githubusercontent.com' : '';
+header("Content-Security-Policy: default-src 'none'; frame-ancestors 'none'; style-src 'self'; script-src 'self'; font-src 'self'; connect-src 'self'".$translations."; img-src 'self' data: blob:".$uploads."; frame-src 'self'; base-uri 'none'; form-action 'self'; object-src 'none'");
 
 if (in_array($method, ['HEAD','GET'], true)) {
     if ($path === '/client') {
