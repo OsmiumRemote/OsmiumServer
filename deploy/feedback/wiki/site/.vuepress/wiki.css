@@ -47,7 +47,11 @@
 .wiki-crumb {gap:6px;margin-bottom:1.2rem}
 .wiki-crumb .wiki-icon,.wiki-meta .wiki-icon {width:16px;height:16px}
 .wiki-meta {gap:.6rem 1.2rem;margin-bottom:1.75rem}
-.wiki-meta a {display:inline-flex;align-items:center;gap:6px}
+.wiki-meta a,.wiki-meta .wiki-source-toggle {display:inline-flex;align-items:center;gap:6px}
+.wiki .wiki-meta .wiki-source-toggle {
+    color:var(--wiki-accent);background:transparent;font:inherit;border:0;border-radius:5px;padding:0;
+}
+.wiki .wiki-meta .wiki-source-toggle:hover {text-decoration:underline;text-underline-offset:.2em}
 .wiki-index > p {color:var(--wiki-dim);line-height:1.8}
 .wiki-index h2 {margin:2.25rem 0 .35rem;padding-bottom:.75rem;border-bottom:1px solid var(--wiki-line)}
 .wiki-index a.wiki-back {display:inline-block;margin-bottom:1rem}
@@ -84,13 +88,12 @@
 .wiki-record small {display:block;margin-top:8px}
 .wiki-state {font-size:.88rem;color:var(--wiki-accent);margin-left:10px}
 .wiki-related h2 {margin-top:2rem}
-.wiki-compare pre {display:block;padding:16px;background:var(--wiki-bg);border-radius:15px;overflow:auto;line-height:1.65}
+.wiki-compare > div {min-width:0}
 .wiki-actions,.wiki-tools {margin:18px 0}
 .wiki-actions small {margin-left:auto}
 .wiki-tools {font-size:.9rem}
 .wiki-tools :last-child {margin-left:auto}
 .wiki-compare {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}
-.wiki-compare pre {white-space:pre-wrap;overflow-wrap:anywhere}
 .wiki-field {display:grid;gap:9px;margin:16px 0}
 .wiki .wiki-source {min-height:42vh;resize:vertical;line-height:1.7;tab-size:4}
 .wiki-related {border-top:1px solid var(--wiki-line);margin-top:30px}

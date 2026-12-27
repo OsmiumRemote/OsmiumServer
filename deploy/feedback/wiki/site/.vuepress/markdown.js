@@ -7,6 +7,8 @@ import insertions from 'markdown-it-ins';
 import mark from 'markdown-it-mark';
 import subscript from 'markdown-it-sub';
 import superscript from 'markdown-it-sup';
+import { defineComponent, h } from 'vue';
+import WikiCode from './WikiCode.vue';
 
 const parser = new MarkdownIt({ html: false, linkify: true, typographer: false, maxNesting: 32 })
     .use(cjk).use(definitionLists).use(footnotes).use(insertions).use(mark).use(subscript).use(superscript);
@@ -116,14 +118,33 @@ purifier?.addHook('uponSanitizeAttribute', (node, data) => {
     if (attrName === 'src') data.keepAttr = node.nodeName === 'IMG' && !!external(attrValue);
 });
 
-export function render(value) {
+function toNode(node) {
+    if (node.nodeType === Node.TEXT_NODE) return node.data;
+    if (node.nodeType !== Node.ELEMENT_NODE) return null;
+    if (node.localName === 'pre') {
+        const language = /^language-([a-z0-9_+#.-]{1,32})$/i.exec(node.firstElementChild?.className || '');
+        return h(WikiCode, { source: node.textContent, language: language?.[1] || '' });
+    }
+    const attrs = Object.fromEntries(Array.from(node.attributes, attr => [attr.name, attr.value]));
+    return h(node.localName, attrs, Array.from(node.childNodes, toNode));
+}
+
+function render(value) {
     if (!purifier || !value) return '';
     if (new TextEncoder().encode(value).length > 32768) return '文档内容超过32KiB，请缩短后预览。';
-    return purifier.sanitize(parser.render(value, { anchors: new Map() }), {
+    const fragment = purifier.sanitize(parser.render(value, { anchors: new Map() }), {
         ALLOWED_TAGS: ['p','h1','h2','h3','h4','h5','h6','blockquote','ul','ol','li','strong','em','s','img',
             'div','table','thead','tbody','tr','th','td','pre','code','a','br','hr','section','dl','dt','dd','sup','sub','mark','ins'],
         ALLOWED_ATTR: ['href','src','alt','title','rel','referrerpolicy','loading','id','start','class'],
         ALLOW_ARIA_ATTR: false,
-        ALLOW_DATA_ATTR: false
+        ALLOW_DATA_ATTR: false,
+        RETURN_DOM_FRAGMENT: true
     });
+    return Array.from(fragment.childNodes, toNode);
 }
+
+export const WikiMarkdown = defineComponent({
+    name: 'WikiMarkdown',
+    props: { source: { type: String, required: true } },
+    setup: props => () => h('article', { class: 'wiki-text' }, render(props.source))
+});

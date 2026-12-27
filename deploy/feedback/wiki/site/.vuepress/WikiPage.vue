@@ -3,7 +3,8 @@ import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import { useRoute } from 'vuepress/client';
 import { api, login, repository } from './client-api.js';
 import { docRoute, groupDocuments, listDocuments } from './directory.js';
-import { render } from './markdown.js';
+import { WikiMarkdown } from './markdown.js';
+import WikiCode from './WikiCode.vue';
 import WikiEditor from './WikiEditor.vue';
 import WikiIcon from './WikiIcon.vue';
 import WikiOutline from './WikiOutline.vue';
@@ -54,7 +55,8 @@ const time = value => new Date(value * 1000).toLocaleString('zh-CN', { dateStyle
 const label = { home:'文档中心', create:'新建文档', edit:'编辑文档', review:'审核文档', changes:'我的修改', history:'版本历史' };
 const states = { pending:'待审核', queued:'待同步', publishing:'正在同步', published:'已发布', rejected:'未通过', conflict:'存在冲突', cancelled:'已撤回' };
 const title = computed(() => documentData.value?.title || label[view] || '文档中心');
-const html = computed(() => render((documentData.value?.markdown || '').replace(/^# [^\n]*(?:\n|$)/, '').trimEnd()));
+const sourceView = ref(false);
+const body = computed(() => (documentData.value?.markdown || '').replace(/^# [^\n]*(?:\n|$)/, '').trimEnd());
 const proposalPath = 'docs/changes?review=' + (review ? '1' : '0');
 const changeURL = id => '/docs/?view=' + view + '&change=' + id;
 const validSlug = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
@@ -146,8 +148,11 @@ onMounted(async () => {
         </nav>
         <h1>{{ documentData.title }}</h1>
         <div class="wiki-meta">
-          <small v-if="html">更新于{{ time(documentData.created) }}</small>
-          <RouterLink v-if="html" :to="docRoute(slug, { view: 'history' })" :aria-current="null"><WikiIcon name="history" />版本历史</RouterLink>
+          <small v-if="body">更新于{{ time(documentData.created) }}</small>
+          <RouterLink v-if="body" :to="docRoute(slug, { view: 'history' })" :aria-current="null"><WikiIcon name="history" />版本历史</RouterLink>
+          <button type="button" class="wiki-source-toggle" :aria-pressed="sourceView" @click="sourceView = !sourceView">
+            <WikiIcon :name="sourceView ? 'guide' : 'code'" />{{ sourceView ? '查看正文' : '查看源码' }}
+          </button>
           <RouterLink v-if="documentData.current === documentData.revision" :to="docRoute(slug, { view: 'edit' })" :aria-current="null">
             <WikiIcon name="edit" />编辑此页
           </RouterLink>
@@ -156,9 +161,10 @@ onMounted(async () => {
           你正在查看历史版本。<RouterLink :to="docRoute(slug)" :aria-current="null">返回最新版</RouterLink>
           <RouterLink :to="docRoute(slug, { view: 'edit', revision: documentData.revision })" :aria-current="null">基于此版本修改</RouterLink>
         </div>
-        <article v-if="html" class="wiki-text" v-html="html"></article>
-        <WikiPeople v-if="html" :slug="slug" />
-        <nav v-if="html && (neighbors.previous || neighbors.next)" class="wiki-neighbors" aria-label="相邻文档">
+        <WikiCode v-if="sourceView" :source="documentData.markdown" language="markdown" wrap />
+        <WikiMarkdown v-else-if="body" :source="body" />
+        <WikiPeople v-if="body" :slug="slug" />
+        <nav v-if="body && (neighbors.previous || neighbors.next)" class="wiki-neighbors" aria-label="相邻文档">
           <RouterLink v-if="neighbors.previous" :to="docRoute(neighbors.previous.slug)" :aria-current="null">
             <small>上一篇</small>{{ neighbors.previous.title }}
           </RouterLink>
@@ -188,7 +194,7 @@ onMounted(async () => {
       </div>
     </WikiReveal>
   </div>
-  <WikiOutline v-if="reading && content" :key="listing.length" :content="content">
+  <WikiOutline v-if="reading && content && !sourceView" :key="listing.length" :content="content">
     <div class="wiki-resources">
       <a v-if="view === 'article'" :href="'/new?doc=' + slug"><WikiIcon name="community" />反馈相关问题</a>
       <a v-else href="/"><WikiIcon name="community" />反馈社区</a>

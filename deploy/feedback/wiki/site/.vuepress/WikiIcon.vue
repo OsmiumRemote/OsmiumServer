@@ -2,6 +2,10 @@
 defineProps({ name: { type: String, required: true } });
 
 const paths = {
+    code: 'm7 7-5 5 5 5m10-10 5 5-5 5m-3-13-4 16',
+    wrap: 'M3 5h18M3 10h13a4 4 0 0 1 0 8h-5m3-3-3 3 3 3M3 16h4',
+    copy: 'M9 8h10a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H9a2 2 0 0 1-2-2V10a2 2 0 0 1 2-2ZM3 16V4a2 2 0 0 1 2-2h10',
+    check: 'm4 12 5 5L20 6',
     menu: 'M3 5h18M3 12h18M3 19h18',
     outline: 'M3 5h1m4 0h13M3 12h1m4 0h13M3 19h1m4 0h13',
     close: 'm6 6 12 12M18 6 6 18',

@@ -6,7 +6,7 @@ if ($path === '/docs/') {
     $html = file_get_contents($folder.'/index.html');
     if (!$html) respond(['error' => 'unavailable'], 503);
     $nonce = base64_encode(random_bytes(24));
-    header("Content-Security-Policy: default-src 'none'; frame-ancestors 'none'; script-src 'self' 'nonce-".$nonce."'; style-src 'self' 'unsafe-inline'; font-src 'self' data:; connect-src 'self'; img-src 'self' https: data:; frame-src 'self'; base-uri 'none'; form-action 'self'; object-src 'none'");
+    header("Content-Security-Policy: default-src 'none'; frame-ancestors 'none'; script-src 'self' 'nonce-".$nonce."'; worker-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self' data:; connect-src 'self'; img-src 'self' https: data:; frame-src 'self'; base-uri 'none'; form-action 'self'; object-src 'none'");
     header('Content-Type: text/html; charset=utf-8');
     echo str_replace('<script>', '<script nonce="'.$nonce.'">', $html);
     exit;

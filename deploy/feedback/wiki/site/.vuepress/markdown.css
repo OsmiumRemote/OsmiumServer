@@ -14,12 +14,56 @@
 .wiki-text > :first-child {margin-top:0}
 .wiki-text :is(ul,ol) :is(ul,ol) {margin-block:.25rem}
 .wiki-text img {max-width:100%;height:auto;border-radius:12px}
-.wiki-text pre {
-    display:block;overflow:auto;padding:1rem 1.2rem;border:1px solid var(--wiki-line);border-radius:12px;
-    background:var(--wiki-bg);color:var(--vp-c-text);line-height:1.65;white-space:pre;tab-size:4;
-}
-.wiki-text code {font-family:Consolas,"SFMono-Regular",monospace}
+.wiki-text code,.wiki .wiki-code pre,.wiki .wiki-code code {font-family:"SFMono-Regular",Consolas,"Liberation Mono",monospace}
 .wiki-text :not(pre) > code {padding:.14em .36em;background:var(--wiki-bg);color:var(--wiki-accent);border-radius:.32rem}
+.wiki .wiki-code {
+    display:block;min-width:0;max-width:100%;overflow:hidden;margin:1.15rem 0;
+    border-radius:15px;border:1px solid var(--wiki-line);background:var(--vp-c-bg);
+    text-align:left;line-height:1.65;
+}
+.wiki .wiki-code figcaption {
+    display:flex;align-items:center;gap:.35rem;padding:.38rem .6rem .38rem 1rem;margin:0;
+    background:var(--wiki-bg);border-bottom:1px solid var(--wiki-line);color:var(--wiki-dim);
+    font:500 .84rem/1.4 var(--vp-font);text-align:left;user-select:none;
+}
+.wiki-code-name {display:flex;align-items:center;gap:.5rem;margin-right:auto;min-width:0;overflow-wrap:anywhere}
+.wiki-code-name .wiki-icon {color:var(--wiki-accent)}
+.wiki .wiki-code button {
+    display:inline-flex;align-items:center;justify-content:center;gap:.36rem;padding:.38rem .5rem;
+    min-height:32px;border:0;border-radius:10px;background:transparent;color:inherit;font-size:inherit;
+    transition:color .18s,background-color .18s;
+}
+.wiki-code button .wiki-icon {width:16px;height:16px}
+.wiki .wiki-code button:is(:hover,:focus-visible,[aria-pressed=true]) {background:var(--wiki-select);color:var(--wiki-accent)}
+.wiki .wiki-code .wiki-copy {min-width:4.5rem}
+.wiki .wiki-code pre {
+    display:flex;align-items:flex-start;width:100%;margin:0;overflow:auto;overscroll-behavior-inline:contain;
+    border:0;border-radius:0;padding:1rem 0;line-height:1.7;font-size:.9rem;letter-spacing:normal;
+    background:transparent;color:var(--vp-c-text);white-space:pre;tab-size:4;direction:ltr;
+}
+.wiki-code pre:focus-visible {outline-offset:-3px}
+.wiki .wiki-code code {
+    display:block;min-width:max-content;flex:1;margin:0;padding:0 1.1rem;color:inherit;
+    font-size:inherit;line-height:inherit;white-space:inherit;word-break:normal;overflow-wrap:normal;
+    border:0;background:transparent;user-select:text;
+}
+.wiki .wiki-code.is-wrapped code {min-width:0;white-space:pre-wrap;overflow-wrap:anywhere}
+.wiki-line-numbers {
+    display:block;flex:none;pointer-events:none;user-select:none;padding-inline:1rem;
+    border-right:1px solid var(--wiki-line);color:var(--wiki-dim);text-align:end;font-variant-numeric:tabular-nums;
+}
+.wiki-code code span {color:var(--token-day,inherit)}
+[data-theme=dark] .wiki-code code span {color:var(--token-night,inherit)}
+@media(max-width:680px) {
+    .wiki .wiki-code figcaption {padding:.3rem .4rem .3rem .75rem;gap:.15rem}
+    .wiki .wiki-code button {min-width:36px;min-height:36px}
+    .wiki .wiki-code pre {font-size:.82rem;padding-block:.8rem}
+    .wiki .wiki-code code,.wiki-line-numbers {padding-inline:.75rem}
+}
+@media print {
+    .wiki .wiki-code button,.wiki .wiki-source-toggle,.wiki-line-numbers {display:none}
+    .wiki .wiki-code code {min-width:0;white-space:pre-wrap;overflow-wrap:anywhere}
+}
 .wiki-text mark {background:#ffed9b;color:#41330b;padding:.08em .22em;border-radius:.22rem}
 .wiki-text ins {text-decoration-color:var(--wiki-accent);text-underline-offset:.24em}
 .wiki-text :is(sub,sup) {font-size:.78em;line-height:0}

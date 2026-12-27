@@ -8,7 +8,12 @@ export default defineUserConfig({
     title: 'Osmium文档',
     description: '查阅远控指南、参与文档编写，并关联反馈社区中的问题。',
     head: [['link', { rel: 'icon', href: '/logo.png' }], ['link', { rel: 'stylesheet', href: '/blueaka.css?v=2' }]],
-    bundler: viteBundler({ viteOptions: { ssr: { noExternal: [/^@vuepress\//] } } }),
+    bundler: viteBundler({
+        viteOptions: {
+            ssr: { noExternal: [/^@vuepress\//] },
+            worker: { format: 'es', rolldownOptions: { output: { charset: 'ascii' } } }
+        }
+    }),
     theme: hopeTheme({
         hostname: 'https://feedback.osmium.org.cn',
         logo: '/logo.png',

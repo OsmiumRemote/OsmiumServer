@@ -1,7 +1,8 @@
 <script setup>
-import { computed, ref } from 'vue';
+import { computed, nextTick, ref } from 'vue';
 import { api, verify } from './client-api.js';
-import { render } from './markdown.js';
+import { WikiMarkdown } from './markdown.js';
+import WikiCode from './WikiCode.vue';
 
 const props = defineProps({
     session: { type: Object, required: true },
@@ -24,13 +25,34 @@ const verifyDialog = ref();
 const confirmation = ref();
 const action = ref('');
 const section = ref(editing ? 'edit' : 'diff');
-const preview = computed(() => section.value === 'preview' ? render(value.value) : '');
+const source = ref();
 const bytes = computed(() => new TextEncoder().encode(value.value.trim() + '\n').length);
 const states = { pending:'待审核', queued:'已批准，等待同步GitHub', publishing:'正在同步GitHub', published:'已发布',
     conflict:'最新文档已变化，请对照后重新提交', rejected:'未通过', cancelled:'已撤回' };
 const decisions = { approve:'批准并发布', reject:'退回修改', cancel:'撤回申请' };
 const url = '/docs/?doc=' + slug.value;
 const refresh = () => location.reload();
+
+async function insertCode() {
+    const input = source.value;
+    const text = input.value;
+    const start = input.selectionStart;
+    const end = input.selectionEnd;
+    const selected = text.slice(start, end);
+    let width = 3;
+    for (const match of selected.matchAll(/`+/g)) width = Math.max(width, match[0].length + 1);
+    const fence = '`'.repeat(width);
+    const before = text.slice(0, start);
+    const after = text.slice(end);
+    const prefix = before + (before && !before.endsWith('\n') ? '\n' : '') + fence;
+    const suffix = fence + (after.startsWith('\n') ? '' : '\n') + after;
+    value.value = prefix + 'text\n' + selected + (selected.endsWith('\n') ? '' : '\n') + suffix;
+    await nextTick();
+    if (input.isConnected) {
+        input.focus();
+        input.setSelectionRange(prefix.length, prefix.length + 4);
+    }
+}
 
 function confirmDecision(decision) {
     action.value = decision;
@@ -100,14 +122,16 @@ async function propose() {
       <button v-if="editing" :aria-pressed="section === 'edit'" @click="section='edit'">编辑</button>
       <button :aria-pressed="section === 'preview'" @click="section='preview'">预览</button>
       <button :aria-pressed="section === 'diff'" @click="section='diff'">版本对比</button>
+      <button v-if="editing && section === 'edit'" type="button" class="wiki-insert-code"
+        title="插入代码块，将text改为语言名即可高亮" @click="insertCode">插入代码块</button>
       <small>{{ bytes }}/32768字节</small>
     </div>
-    <textarea v-if="editing" v-show="section==='edit'" v-model="value" class="wiki-source" aria-label="文档正文"
+    <textarea v-if="editing" v-show="section==='edit'" ref="source" v-model="value" class="wiki-source" aria-label="文档正文"
       placeholder="# 文档标题&#10;&#10;输入正文，使用二级标题划分段落。" spellcheck="false"></textarea>
-    <article v-if="section==='preview'" class="wiki-text wiki-card" v-html="preview"></article>
+    <WikiMarkdown v-if="section==='preview'" class="wiki-card" :source="value" />
     <div v-if="section==='diff'" class="wiki-compare">
-      <div><strong>当前公开版本</strong><pre>{{ original || '新文档' }}</pre></div>
-      <div><strong>提交版本</strong><pre>{{ value }}</pre></div>
+      <div><strong>当前公开版本</strong><WikiCode v-if="original" :source="original" language="markdown" wrap /><p v-else>新文档</p></div>
+      <div><strong>提交版本</strong><WikiCode :source="value" language="markdown" wrap /></div>
     </div>
     <label v-if="editing" class="wiki-field">修改说明
       <input v-model="summary" maxlength="160" placeholder="简要说明修改内容和原因">
