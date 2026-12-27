@@ -22,12 +22,12 @@ resolvers encrypted_dns
     nameserver secondary tcp@8.8.4.4:853 ssl verify required ca-file /etc/pki/tls/certs/ca-bundle.crt verifyhost dns.google sni str(dns.google) source ${OSMIUM_GOOGLE_EGRESS_IP}
     resolve_retries 3
     timeout resolve 3s
-    timeout retry 1s
+    timeout retry 2s
     hold valid 45s
     hold nx 5s
-    hold timeout 5s
-    hold refused 5s
-    hold other 5s
+    hold timeout 10m
+    hold refused 2m
+    hold other 5m
     accepted_payload_size 4096
 
 frontend authenticated

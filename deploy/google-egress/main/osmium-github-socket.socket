@@ -5,7 +5,7 @@ RequiresMountsFor=/osmium/feedback/wiki-credentials
 [Socket]
 ListenStream=/osmium/feedback/wiki-credentials/github-egress.sock
 SocketUser=root
-SocketGroup=61443
+SocketGroup=www-data
 SocketMode=0660
 RemoveOnStop=yes
 
