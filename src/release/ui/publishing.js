@@ -28,7 +28,48 @@ function usesBuildNumber(platform) {
   return platform === "android" || platform === "ios" || platform === "harmonyos" || platform === "macos";
 }
 
-function versionInputs(platform, release = {}) {
+function installerChecksum(label, prefix, release) {
+  const fieldRow = field(label + "安装包SHA-256", prefix + "installerSha256", {
+    maxlength: 64, pattern: "[a-fA-F0-9]{64}", value: release?.installerSha256 ?? "",
+    placeholder: "已审批的存储桶文件可留空"
+  });
+  const digest = fieldRow.querySelector("input");
+  const source = element("input", { type: "file", accept: ".exe", hidden: true });
+  const choose = button("从本机安装包计算", () => source.click());
+  let generation = 0;
+  function clear() {
+    generation++;
+    digest.value = "";
+    digest.setCustomValidity("");
+    choose.disabled = false;
+  }
+  digest.oninput = () => digest.setCustomValidity("");
+  source.onchange = async () => {
+    const file = source.files?.[0];
+    if (!file) return;
+    source.value = "";
+    clear();
+    const id = generation;
+    choose.disabled = true;
+    digest.setCustomValidity("正在计算安装包校验值");
+    try {
+      if (!file.name.toLowerCase().endsWith(".exe") || !file.size || file.size > 400000000) throw new Error();
+      const bytes = await crypto.subtle.digest("SHA-256", await file.arrayBuffer());
+      if (id !== generation) return;
+      digest.value = [...new Uint8Array(bytes)].map(n => n.toString(16).padStart(2, "0")).join("");
+      digest.setCustomValidity("");
+    } catch {
+      if (id !== generation) return;
+      digest.setCustomValidity("请选择400MB以内的EXE安装包，或手动填写校验值");
+      digest.reportValidity();
+    } finally {
+      if (id === generation) choose.disabled = false;
+    }
+  };
+  return { control: element("div", {}, fieldRow, source, choose), clear };
+}
+
+function versionInputs(platform, release = {}, showPolicy = false) {
   const architectureLinks = hasArchitectureLinks(platform);
   const downloadFields = [];
   for (const [name, title] of packageFields[platform]) {
@@ -45,7 +86,21 @@ function versionInputs(platform, release = {}) {
   if (usesBuildNumber(platform)) numberFields.push(field(
     platform === "macos" ? "macOS 构建号（CFBundleVersion，可选）" : `${platformNames[platform]}构建号`, "versionCode",
     { type: "number", min: 1, max: 2147483647, step: 1, value: release.versionCode ?? "", required: platform !== "macos" }));
+  const installerControls = [];
+  if (platform === "windows") {
+    if (showPolicy) installerControls.push(check("允许Windows分片更新", "chunkUpdates", release.chunkUpdates === true));
+    const hashes = [["x64", "", release], ["ARM64", "arm_", release.arm64]].map(([label, prefix, data]) => {
+      const hash = installerChecksum(label, prefix, data);
+      const link = downloadFields.find(row => row.querySelector("input").name === prefix + "installer");
+      link.querySelector("input").addEventListener("input", hash.clear);
+      return hash.control;
+    });
+    installerControls.push(element("p", { className: "muted" },
+      "默认下载并启动Inno安装包。已审批的存储桶文件自动匹配校验值，外部链接请提供SHA-256。校验值缺失时仅提供手动下载。"),
+      element("div", { className: "field-grid" }, hashes));
+  }
   return [element("div", { className: "field-grid" }, numberFields), element("div", { className: "field-grid" }, downloadFields),
+    ...installerControls,
     textarea("中文更新说明", "notes_zh", release.notes?.["zh-CN"], { maxlength: 12000 }),
     textarea("英文更新说明", "notes_en", release.notes?.["en-US"], { maxlength: 12000 })];
 }
@@ -60,6 +115,12 @@ function releaseFrom(platform, values) {
     output.arm64 = { downloads: {} };
     for (const [name] of packageFields[platform]) {
       if (values.get("arm_" + name)?.trim()) output.arm64.downloads[name] = values.get("arm_" + name).trim();
+    }
+  }
+  if (platform === "windows") {
+    for (const [prefix, source] of [["", output], ["arm_", output.arm64]]) {
+      const digest = values.get(prefix + "installerSha256")?.trim();
+      if (digest && source.downloads.installer) source.installerSha256 = digest.toLowerCase();
     }
   }
   return output;
@@ -83,9 +144,12 @@ export function versionPage(state, action, submit, artifact) {
       release = { ...current, version: uploaded.version, downloads };
       if (platform === "macos") delete release.versionCode;
     }
-    const controls = versionInputs(platform, release);
-    const editorForm = form(controls, "提交版本更新", (_, values) =>
-      submit({ kind: "version", platform, revision: record.revision, value: releaseFrom(platform, values) }), action);
+    const controls = versionInputs(platform, release, true);
+    const editorForm = form(controls, "提交版本更新", (_, values) => {
+      const value = releaseFrom(platform, values);
+      if (platform === "windows") value.chunkUpdates = values.has("chunkUpdates");
+      return submit({ kind: "version", platform, revision: record.revision, value });
+    }, action);
     if (uploaded?.urls.length > 1) {
       const source = select("已审批文件的公开下载地址", "publishedUrl", uploaded.urls.map(url => [url, url]));
       source.querySelector("select").onchange = event => { editorForm.elements.namedItem(uploaded.kind).value = event.target.value; };

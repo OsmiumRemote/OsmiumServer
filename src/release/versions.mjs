@@ -1,3 +1,5 @@
+import { createHash, createPrivateKey, createPublicKey, sign } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { requireRelease } from "./data.mjs";
 import { normalizeMessageChange } from "../message-center.mjs";
 
@@ -137,6 +139,15 @@ function downloads(input, kinds, allowEmpty = false) {
   return result;
 }
 
+const installerHash = /^[0-9a-f]{64}$/;
+
+function installerDigest(value, source) {
+  if (value === undefined || value === "") return undefined;
+  requireRelease(typeof value === "string" && installerHash.test(value.toLowerCase()) && source?.installer &&
+    /\.exe$/i.test(new URL(source.installer).pathname));
+  return value.toLowerCase();
+}
+
 function manifest(platform, input, fullPackageArch) {
   requireRelease(releasePlatforms.includes(platform));
   const kinds = releaseDownloadKinds(platform);
@@ -151,6 +162,12 @@ function manifest(platform, input, fullPackageArch) {
       result.arm64 = { downloads: platform === "windows" && !fullPackageArch ? { ...result.downloads, ...arm } : arm };
     }
     requireRelease(Object.keys(result.downloads).length > 0 || result.arm64);
+  }
+  if (platform === "windows") {
+    const digest = installerDigest(input.installerSha256, result.downloads);
+    const armDigest = installerDigest(input.arm64?.installerSha256, input.arm64?.downloads);
+    if (digest) result.installerSha256 = digest;
+    if (armDigest) result.arm64.installerSha256 = armDigest;
   }
   if (releaseUsesVersionCode(platform, input.versionCode)) {
     requireRelease(Number.isSafeInteger(input.versionCode) && input.versionCode > 0 && input.versionCode <= 2147483647);
@@ -214,14 +231,91 @@ export function validateReleaseChange(kind, input) {
   const revision = input.revision;
   if (kind === "version") {
     const platform = input.platform;
-    return { platform, revision, value: manifest(platform, input.value) };
+    const value = manifest(platform, input.value);
+    if (platform === "windows") value.chunkUpdates = input.value.chunkUpdates === true;
+    return { platform, revision, value };
   }
   if (kind === "limits") return { revision, value: limits(input.value) };
   requireRelease(kind === "routes" && Array.isArray(input.value) && input.value.length <= 16);
   return { revision, value: input.value.map(route) };
 }
 
+function approvedInstallers(store) {
+  const approved = new Map();
+  if (!store.db) return approved;
+  const uploads = store.db.prepare("SELECT id,data,result FROM release_requests WHERE kind='upload' AND status='applied' AND reviewer IS NOT NULL ORDER BY rowid DESC LIMIT 1024");
+  for (const row of uploads.all()) {
+    const { data, result } = store.publicRequest(row);
+    if (!/\.exe$/i.test(data.object) || !installerHash.test(data.sha256) ||
+        !Number.isSafeInteger(data.size) || data.size < 1 || data.size > 400000000 || data.size !== result?.bytes) continue;
+    const record = { sha256: data.sha256, size: data.size };
+    for (const raw of result.urls ?? []) {
+      try {
+        const url = httpsUrl(raw);
+        if (!approved.has(url.href)) approved.set(url.href, record);
+        if (url.hostname.startsWith("dl.") && decodeURIComponent(url.pathname.slice(1)) === data.object) {
+          const canonical = new URL(url.pathname, "https://dl.osmium.org.cn");
+          if (canonical.hostname === "dl.osmium.org.cn" && !approved.has(canonical.href)) approved.set(canonical.href, record);
+        }
+      } catch {}
+    }
+  }
+  return approved;
+}
+
+function installerSigner(env) {
+  if (!env.OSMIUM_WINDOWS_UPDATE_SIGNING_KEY_FILE) return null;
+  const privateKey = createPrivateKey(readFileSync(env.OSMIUM_WINDOWS_UPDATE_SIGNING_KEY_FILE));
+  if (privateKey.asymmetricKeyType !== "ec" || privateKey.asymmetricKeyDetails?.namedCurve !== "prime256v1") return null;
+  const spki = createPublicKey(privateKey).export({ type: "spki", format: "der" });
+  const keyId = createHash("sha256").update(spki).digest("hex");
+  const publicKey = spki.toString("base64url");
+  return data => {
+    const payload = Buffer.from(JSON.stringify(data));
+    return { keyId, publicKey, payload: payload.toString("base64url"),
+      signature: sign("sha256", payload, { key: privateKey, dsaEncoding: "ieee-p1363" }).toString("base64url") };
+  };
+}
+
+function installerOffers(store, signer, windows, routes) {
+  const offers = new Map();
+  if (!signer) return () => null;
+  let approved;
+  for (const release of [windows, ...routes.filter(item => item.platform === "windows").map(item => item.release)]) {
+    if (!publishedVersion("windows", release)) continue;
+    const architectures = new Map();
+    for (const arch of ["x64", "arm64"]) {
+      const source = arch === "arm64" ? release.arm64 : release;
+      const url = publishedDownloads("windows", source?.downloads).installer;
+      if (!url || !/\.exe$/i.test(new URL(url).pathname) || new URL(url).hash) continue;
+      if (arch === "arm64" && url === release.downloads?.installer && !source.installerSha256) continue;
+      approved ??= approvedInstallers(store);
+      const upload = approved.get(url);
+      const sha256 = source.installerSha256 || upload?.sha256;
+      if (!installerHash.test(sha256)) continue;
+      const size = upload?.sha256 === sha256 ? upload.size : 0;
+      architectures.set(arch, { version: release.version, arch, url, sha256, size });
+    }
+    offers.set(release, architectures);
+  }
+  return (release, arch) => {
+    const entry = offers.get(release)?.get(arch);
+    if (!entry) return null;
+    const now = Math.floor(Date.now() / 1000);
+    if (!entry.signed || entry.expires - now < 3600) {
+      const expires = now + 86400;
+      entry.signed = signer({ format: 1, product: "Osmium", type: "inno", arch, version: entry.version,
+        url: entry.url, sha256: entry.sha256, size: entry.size, issued: now, expires });
+      entry.expires = expires;
+    }
+    return entry.signed;
+  };
+}
+
 export function openReleaseVersions(store, env) {
+  let signer;
+  try { signer = installerSigner(env); }
+  catch { console.error("[Release] Windows installer signing unavailable"); }
   const read = value => {
     try { return JSON.parse(value || "{}") ?? {}; } catch { return {}; }
   };
@@ -255,11 +349,18 @@ export function openReleaseVersions(store, env) {
 
   function refresh() {
     const current = settings();
-    env.RELEASE_UPDATES = {
+    const windows = current.manifests.windows.value;
+    let installerFor;
+    try { installerFor = installerOffers(store, signer, windows, current.routes.value); }
+    catch { console.error("[Release] Windows installer metadata unavailable"); }
+    const updates = {
+      chunkUpdates: windows?.chunkUpdates === true,
       manifests: Object.fromEntries(releasePlatforms.map(platform => [platform, current.manifests[platform].value])),
       routes: current.routes.value,
       limits: current.limits.value
     };
+    Object.defineProperty(updates, "installerFor", { value: installerFor });
+    env.RELEASE_UPDATES = updates;
   }
 
   function apply(kind, data) {

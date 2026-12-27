@@ -805,6 +805,10 @@ function updateManifestResponse(request, url, config, updates) {
     return okJson(ERR.OK, {
       ...info,
       notes: notes?.trim().slice(0, 12000) ?? "",
+      ...(platform === "windows" ? {
+        chunkUpdates: updates?.chunkUpdates === true && release.fullPackageOnly !== true,
+        installerOffer: updates?.installerFor?.(release, arch) ?? null
+      } : {}),
       downloads
     }, 200, { Vary: "X-Client-Version" });
   } catch {

@@ -613,7 +613,16 @@ export function openReleasePortal(db, env, { origin, secure, peerIp, host,
   }
   if (!runtime.managed) runtime.timer = setInterval(maintain, 5000).unref();
 
-  return { handle, maintain, refresh: releases.refresh, serveWindowsUpdate: (req, res) => windows.response(req, res, secure), async close() {
+  function serveWindowsUpdate(req, res) {
+    if (env.RELEASE_UPDATES?.chunkUpdates === true || req.method !== "GET" || !secure(req)) {
+      return windows.response(req, res, secure);
+    }
+    res.writeHead(426, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "private, no-store",
+      "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer", "Vary": "X-Client-Version" });
+    res.end(JSON.stringify({ ok: false, code: "RP-426", chunkUpdates: false }));
+  }
+
+  return { handle, maintain, refresh: releases.refresh, serveWindowsUpdate, async close() {
     runtime.closing = true;
     clearInterval(runtime.timer);
     await runtime.mailJob;
