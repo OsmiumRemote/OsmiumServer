@@ -29,6 +29,22 @@ trait Community
         return $page;
     }
 
+    private function pageSize(array $params, int $default = 20, int $limit = 100): int
+    {
+        $size = filter_var($params['pageSize'] ?? $default,FILTER_VALIDATE_INT);
+        if (!$size || $size<1 || $size>$limit) throw new FeedbackError(422,'invalid');
+        return $size;
+    }
+
+    private function communityWindow($query, int $page, int $size): array
+    {
+        $total = (clone $query)->reorder()->count();
+        $pages = max(1,(int)ceil($total/$size));
+        $page = min($pages,$page);
+        $query->offset(($page-1)*$size)->limit($size);
+        return ['total'=>$total,'page'=>$page,'pageSize'=>$size,'totalPages'=>$pages,'more'=>$page<$pages];
+    }
+
     private function personForAction(array $input): object
     {
         $id = $input['user'] ?? null;
@@ -101,10 +117,10 @@ trait Community
     {
         if (!$this->admin) throw new FeedbackError(403, 'denied');
         $page = $this->communityPage($params);
-        $items = $this->db->table('feedback_suspensions as s')
-            ->join('feedback_people as p', 'p.user_id', '=', 's.user_id')->orderByDesc('s.created')->orderByDesc('s.user_id')
-            ->offset(($page - 1) * 20)->limit(21)->get(['s.user_id as id', 'p.display_name as name', 's.created']);
-        return ['items' => $items->take(20)->values(), 'more' => $items->count() > 20];
+        $query = $this->db->table('feedback_suspensions as s')
+            ->join('feedback_people as p', 'p.user_id', '=', 's.user_id')->orderByDesc('s.created')->orderByDesc('s.user_id');
+        $window = $this->communityWindow($query,$page,$this->pageSize($params));
+        return $window + ['items'=>$query->get(['s.user_id as id','p.display_name as name','s.created'])];
     }
 
     private function mentionProof(int $topic, array $person): string
@@ -203,9 +219,9 @@ trait Community
             ->join('posts as p', 'p.id', '=', 'm.post')->join('feedback_people as u', 'u.user_id', '=', 'p.user_id')
             ->where('m.recipient', $this->actor->id)->where('m.notified', 1)
             ->whereNull('p.hidden_at')->where('p.is_private', 0)->where('p.type', 'comment')
-            ->orderByDesc('m.post')->offset(($page-1)*20)->limit(21)
-            ->get(['m.post', 'm.topic', 'm.created', 'd.title', 'u.display_name as author', 'u.user_id as owner']);
-        $visible = $items->take(20)->values();
-        return ['items' => $visible, 'more' => $items->count() > 20] + $this->authorProfiles($visible->pluck('owner')->all());
+            ->orderByDesc('m.post');
+        $window = $this->communityWindow($items,$page,$this->pageSize($params));
+        $visible = $items->get(['m.post', 'm.topic', 'm.created', 'd.title', 'u.display_name as author', 'u.user_id as owner']);
+        return $window + ['items'=>$visible] + $this->authorProfiles($visible->pluck('owner')->all());
     }
 }

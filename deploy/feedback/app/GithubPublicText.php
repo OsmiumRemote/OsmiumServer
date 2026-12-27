@@ -11,7 +11,8 @@ final class GithubPublicText
         $text = preg_replace('/[\x00-\x08\x0b-\x1f\x7f\p{Cf}]/u', '', $text);
         $text = preg_replace('~(?:https?://)[^/\s]+@~iu', 'https://[已隐藏]@', $text);
         $text = preg_replace('/[\w.+-]+@[\w.-]+\.[a-z]{2,}/iu', '[邮箱已隐藏]', $text);
-        $text = preg_replace('/(?<!\d)(?:\d{1,3}\.){3}\d{1,3}(?!\d)/', '[地址已隐藏]', $text);
+        $text = preg_replace_callback('/(?:(?:版本(?:号)?|version|osmium|\bv)[\s:：#*\x60-]{0,16}v?)?(?<!\d)(?:\d{1,3}\.){3}\d{1,3}(?!\d)/iu',
+            static fn ($match) => preg_match('/^\d/',$match[0]) ? '[地址已隐藏]' : $match[0],$text);
         $text = preg_replace_callback('/(?<![a-f0-9:])(?:[a-f0-9]{0,4}:){2,7}[a-f0-9]{0,4}(?![a-f0-9:])/i',
             static fn ($match) => filter_var($match[0], FILTER_VALIDATE_IP, FILTER_FLAG_IPV6) ? '[地址已隐藏]' : $match[0], $text);
         $text = preg_replace('/(?:gh[pousr]_|github_pat_|AKIA|sk-|fb_|w?[sl]t_)[a-z0-9_-]{12,}/i', '[凭据已隐藏]', $text);
@@ -70,8 +71,10 @@ final class GithubPublicText
     public static function reply(int $topic, int $post, string $id, string $text, ?string $parent, int $number): string
     {
         $source = 'https://feedback.osmium.org.cn/d/'.$topic.'?post='.$post;
+        $content = str_replace(['<','@','!['],['&lt;','&#64;','['],self::clean($text));
+        $content = preg_replace('/^(\h*)\/(?=[a-z])/im','$1&#47;',$content);
         return '[反馈社区 #'.$number.']('.self::marker($topic,$id).') - [查看留言]('.$source.')'.
-            ($parent ? ' - [回复原消息]('.$parent.')' : '')."\n\n".self::literal($text);
+            ($parent ? ' - [回复原消息]('.$parent.')' : '')."\n\n".$content;
     }
 
     public static function progress(int $topic, string $state, string $id, int $number): string

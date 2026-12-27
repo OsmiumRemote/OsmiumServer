@@ -98,17 +98,19 @@ trait FeedbackMedia
         $profiles = ['avatars' => new stdClass(), 'contributors' => new stdClass()];
         if (!$authors) return $profiles;
         $people = $this->db->table('feedback_people')->whereIn('user_id', array_unique($authors))
-            ->limit(26)->pluck('uid', 'user_id')->all();
-        if (!$people) return $profiles;
-        try {
-            $batch = $this->bridge->call('avatars', ['ids' => array_values($people)]);
-            foreach (array_keys($people) as $index => $person) {
-                if (($batch['contributors'][$index] ?? false) === true) $profiles['contributors']->{$person} = true;
-                $image = $this->thumbnail($batch['avatars'][$index] ?? null);
-                if ($image !== null) $profiles['avatars']->{$person} = $image;
+            ->limit(100)->pluck('uid', 'user_id')->all();
+        foreach (array_chunk($people,26,true) as $chunk) {
+            try {
+                $batch = $this->bridge->call('avatars', ['ids'=>array_values($chunk)]);
+                foreach (array_keys($chunk) as $index=>$person) {
+                    if (($batch['contributors'][$index] ?? false)===true) $profiles['contributors']->{$person} = true;
+                    $image = $this->thumbnail($batch['avatars'][$index] ?? null);
+                    if ($image!==null) $profiles['avatars']->{$person} = $image;
+                }
+            } catch (Throwable) {
+                error_log('Feedback profiles temporarily unavailable');
+                break;
             }
-        } catch (Throwable) {
-            error_log('Feedback profiles temporarily unavailable');
         }
         return $profiles;
     }

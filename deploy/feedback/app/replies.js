@@ -1,8 +1,8 @@
 import { el, link, authorAvatar } from './elements.js';
 import { contributor } from './community.js';
 import { githubCards, imageGallery } from './media.js';
-import { markedText } from './references.js';
-import { githubReceipts } from './tracking.js';
+import { githubReceipts, githubBody, githubAuthor, githubMessageLink } from './tracking.js';
+import { translator } from './translate.js';
 
 const reactions = [
     ['like','👍','赞同'], ['dislike','👎','不赞同'], ['laugh','😄','开心'],
@@ -138,12 +138,16 @@ export function replyTree(view, options) {
     closePicker();
     const root = el('div', 'reply-tree');
     const nodes = new Map();
-    const jump = post => '/d/' + view.topic.topic + '?post=' + post;
+    const jump = (post,github=false) => '/d/' + view.topic.topic + (github ? '?github=' : '?post=') + post + '&pageSize=' + view.pageSize;
     for (const reply of view.replies) {
-        const parent = nodes.get(reply.parent?.id);
+        const remote = Boolean(reply.githubId);
+        const profile = view.githubAuthors?.[reply.githubUser];
+        const origin = reply.githubSync?.find(row => row.parentId);
+        const parent = nodes.get(origin ? 'github-' + origin.parentId : 'post-' + reply.parent?.id);
         const depth = parent ? parent.depth + 1 : 0;
-        const name = el('strong', 'reply-name', reply.name);
+        const name = remote ? githubAuthor(profile,reply.name) : el('strong', 'reply-name', reply.name);
         const header = el('div', 'reply-header', name, contributor(view.contributors, reply.authorId),
+            remote ? githubMessageLink(reply) : null,
             reply.admin ? el('span', 'badge', '管理员') : null, reply.supplement ? el('span', 'badge', '作者补充') : null,
             postedAt(reply.time));
         if (reply.parent) {
@@ -154,19 +158,27 @@ export function replyTree(view, options) {
             }
             header.append(context);
         }
-        const body = el('p', 'body', ...(reply.mentions || []).map(value => el('span', 'mentioned', '@' + value)),
-            markedText(reply.content, view.documents));
+        if (origin && !parent) header.append(link(jump(origin.parentId,true),'回复 ' + origin.author,'reply-context'));
+        const body = githubBody(reply.content,remote ? null : view.documents);
+        body.classList.add('reply-text');
+        body.dataset.readable='reply';
+        body.dataset.origin = remote ? 'github' : 'post';
+        body.dataset.entry = String(reply.id);
         const actions = el('div', 'reply-actions');
+        if (remote || reply.githubSync?.length) actions.title=reply.kind==='line' || reply.kind==='review' ?
+            '代码审核和行内评论的表情仅在本站显示。' : '支持同步的表情由社区机器人合并发送至GitHub。';
         if (options.react || reply.reactions?.length || Object.keys(reply.githubReactions || {}).length) {
             actions.append(reactionBar(reply, options));
         }
-        const content = el('div', 'reply-content', header, githubReceipts(reply.githubSync), body, githubCards(reply.github, reply.content),
-            imageGallery(reply.images, reply.id));
+        const content = el('div', 'reply-content', header, githubReceipts(reply.githubSync),
+            ...(reply.mentions || []).map(value => el('span','mentioned','@' + value)), body,
+            remote ? null : githubCards(reply.github,reply.content), remote ? null : imageGallery(reply.images,reply.id));
         const item = el('article', 'reply', content);
-        item.id = 'post-' + reply.id;
-        authorAvatar(view.avatars?.[reply.authorId], reply.name, content);
+        item.id = (remote ? 'github-' : 'post-') + reply.id;
+        authorAvatar(remote ? profile?.avatar : view.avatars?.[reply.authorId],profile?.name || reply.name,content);
+        content.append(actions);
         options.actions(actions, reply, item);
-        if (actions.childElementCount) content.append(actions);
+        translator(actions,content,[body],options.picker);
         const branch = el('div', 'reply-branch', item);
         branch.dataset.depth = Math.min(depth, 3);
         if (reply.later) branch.append(link(jump(reply.later.id), '查看后续' + reply.later.count + '条回复', 'reply-later'));
@@ -177,7 +189,7 @@ export function replyTree(view, options) {
             }
             parent.children.append(branch);
         } else root.append(branch);
-        nodes.set(reply.id, { branch, depth });
+        nodes.set(item.id, { branch, depth });
     }
     return root;
 }

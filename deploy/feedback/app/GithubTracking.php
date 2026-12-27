@@ -69,7 +69,7 @@ trait GithubTracking
         $rows = $this->db->query()->fromSub($receipt->unionAll($waiting),'r')
             ->join('feedback_git_links as l','l.id','=','r.link')
             ->leftJoin('feedback_git_messages as m','m.id','=','r.reply')->where('l.topic',$topic)
-            ->orderBy('l.created')->get(['r.post','r.comment','l.kind','l.number','l.status',
+            ->orderBy('l.created')->get(['r.post','r.comment','r.reply','l.kind','l.number','l.status',
                 'm.remote_id','m.kind as origin','m.author']);
         $links = [];
         foreach ($rows as $row) {
@@ -78,7 +78,7 @@ trait GithubTracking
                 'kind'=>$row->kind, 'number'=>$row->number, 'failed'=>!$row->comment && $row->status==='failed',
                 'url'=>$base && $row->comment ? $base.GithubPublicText::anchor('comment',$row->comment) : null,
                 'parent'=>$base && $row->remote_id ? $base.GithubPublicText::anchor($row->origin,$row->remote_id) : null,
-                'author'=>$row->author
+                'author'=>$row->author,'parentId'=>$row->reply
             ];
         }
         return $links;
@@ -162,45 +162,78 @@ trait GithubTracking
         return $map;
     }
 
+    private function githubProfiles(array $ids): array
+    {
+        $ids = array_unique(array_filter($ids));
+        $people = new stdClass();
+        if ($ids) {
+            $items = $this->db->table('feedback_git_people')->whereIn('github_id',$ids)->get();
+            foreach ($items as $row) {
+                $people->{$row->github_id} = ['name'=>$row->name ?: $row->login,'login'=>$row->login,
+                    'avatar'=>$row->expires>time() ? $row->avatar : null];
+            }
+        }
+        return ['githubAuthors'=>$people];
+    }
+
+    private function githubMessages(int $topic, array $ids): array
+    {
+        if (!$ids) return [];
+        $messages = $this->db->table('feedback_git_messages as m')->join('feedback_git_links as l','l.id','=','m.link')
+            ->leftJoin('feedback_git_counts as c',function ($join) {
+                $join->on('c.link','=','m.link')->on('c.kind','=','m.kind')->on('c.remote_id','=','m.remote_id');
+            })->leftJoin('feedback_git_authors as a',function ($join) {
+                $join->on('a.link','=','m.link')->on('a.kind','=','m.kind')->on('a.remote_id','=','m.remote_id');
+            })
+            ->where('l.topic',$topic)->whereNotNull('l.remote_id')->whereIn('m.id',$ids)
+            ->get(['m.id','m.kind','m.author','m.body','m.created','m.updated','m.remote_id',
+                'l.kind as target','l.number','m.link','c.totals','a.github_id as githubUser']);
+        $reactions = $this->reactions($topic,$ids,true);
+        $result = [];
+        foreach ($messages as $item) {
+            $item->url = GithubPublicText::target($item->target,$item->number).GithubPublicText::anchor($item->kind,$item->remote_id);
+            $item->source = GithubPublicText::messageKey($item);
+            $item->reactions = $reactions[$item->id] ?? [];
+            $item->githubReactions = json_decode($item->totals ?? '[]',true,3,JSON_THROW_ON_ERROR);
+            unset($item->remote_id,$item->totals,$item->link);
+            $result[$item->id] = $item;
+        }
+        return $result;
+    }
+
     public function githubThread(int $topic, array $params): array
     {
         $this->topicId(['topic'=>$topic]);
         $owner = $this->actor && $this->baseQuery()->where('f.topic',$topic)->value('d.user_id') === $this->actor->id;
         $manage = $this->admin || $owner;
         $query = $this->db->table('feedback_git_links as l')->leftJoin('feedback_git_labels as g','g.link','=','l.id')
+            ->leftJoin('feedback_git_progress as pr','pr.link','=','l.id')
             ->leftJoin('feedback_git_imports as i','i.link','=','l.id')
             ->where('l.topic',$topic);
         if (!$manage) $query->where('status','<>','requested');
         $links = $query->orderByDesc('automatic')->orderByDesc('i.number')->orderBy('created')
-            ->select(['l.id','kind','automatic','l.number','status','title','remote_state','l.checked','failure','g.labels','i.topic as imported'])
+            ->select(['l.id','kind','automatic','l.number','status','title','remote_state','l.checked','failure','g.labels','i.topic as imported',
+                'pr.total','pr.done','pr.milestone','pr.assigned'])
             ->selectSub($this->db->table('feedback_git_outbox')->selectRaw('count(*)')->whereColumn('link','l.id'),'waiting')->get();
         foreach ($links as $link) $link->labels = json_decode($link->labels ?? '[]',true,6,JSON_THROW_ON_ERROR);
-        $page = $this->communityPage($params);
-        $rows = $this->db->table('feedback_git_messages as m')->join('feedback_git_links as l','l.id','=','m.link')
-            ->leftJoin('feedback_git_counts as c',function ($join) {
-                $join->on('c.link','=','m.link')->on('c.kind','=','m.kind')->on('c.remote_id','=','m.remote_id');
-            })
-            ->where('l.topic',$topic)->whereNotNull('l.remote_id')->orderByDesc('m.created')->orderByDesc('m.id')
-            ->offset(($page-1)*15)->limit(16)->get(['m.id','m.kind','m.author','m.body','m.created','m.updated','m.remote_id',
-                'l.kind as target','l.number','m.link','c.totals']);
-        $messages = $rows->take(15)->values();
-        $reactions = $this->reactions($topic,$messages->pluck('id')->all(),true);
-        foreach ($messages as $message) {
-            $message->url = GithubPublicText::target($message->target,$message->number).
-                GithubPublicText::anchor($message->kind,$message->remote_id);
-            $message->source = GithubPublicText::messageKey($message);
-            $message->reactions = $reactions[$message->id] ?? [];
-            $message->githubReactions = json_decode($message->totals ?? '[]',true,3,JSON_THROW_ON_ERROR);
-            unset($message->remote_id,$message->totals,$message->link);
+        $messages = [];
+        $window = ['more'=>false,'page'=>1];
+        if (($params['summary'] ?? '')!=='1') {
+            $query = $this->db->table('feedback_git_messages as m')->join('feedback_git_links as l','l.id','=','m.link')
+                ->where('l.topic',$topic)->whereNotNull('l.remote_id')->orderByDesc('m.created')->orderByDesc('m.id');
+            $window = $this->communityWindow($query,$this->communityPage($params),$this->pageSize($params,15,50));
+            $ids = $query->pluck('m.id')->all();
+            $items = $this->githubMessages($topic,$ids);
+            foreach ($ids as $id) if (isset($items[$id])) $messages[] = $items[$id];
         }
         $receipts = [];
-        if (isset($params['posts']) && is_string($params['posts']) && preg_match('/^[1-9][0-9]{0,11}(?:,[1-9][0-9]{0,11}){0,24}$/D',$params['posts'])) {
+        if (isset($params['posts']) && is_string($params['posts']) && preg_match('/^[1-9][0-9]{0,11}(?:,[1-9][0-9]{0,11}){0,49}$/D',$params['posts'])) {
             $ids = array_map('intval',explode(',',$params['posts']));
             $visible = $this->visibleReplies($topic,0)->whereIn('posts.id',$ids)->pluck('posts.id')->all();
             $receipts = $this->githubReceipts($topic,$visible);
         }
         $number = $this->db->table('feedback_git_numbers')->where('topic',$topic)->value('number');
-        return ['links'=>$links, 'messages'=>$messages, 'more'=>count($rows)>15, 'page'=>$page, 'manage'=>$manage,
-            'issueNumber'=>$number, 'receipts'=>$receipts];
+        return $window + ['links'=>$links, 'messages'=>$messages, 'manage'=>$manage,
+            'issueNumber'=>$number, 'receipts'=>$receipts] + $this->githubProfiles(array_column($messages,'githubUser'));
     }
 }

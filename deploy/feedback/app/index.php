@@ -27,9 +27,10 @@ header('Referrer-Policy: no-referrer');
 header('X-Content-Type-Options: nosniff');
 header('Permissions-Policy: camera=(), microphone=(), geolocation=(), payment=()');
 header('X-Frame-Options: DENY');
-header("Content-Security-Policy: default-src 'none'; frame-ancestors 'none'; style-src 'self'; script-src 'self'; font-src 'self'; connect-src 'self'; img-src 'self' data: blob:; frame-src 'self'; base-uri 'none'; form-action 'self'; object-src 'none'");
 $method = $_SERVER['REQUEST_METHOD'];
 $path = explode('?', $_SERVER['REQUEST_URI'], 2)[0];
+$translations = preg_match('~^/d/[1-9][0-9]{0,11}$~D',$path) ? ' https://translate.googleapis.com https://api.mymemory.translated.net' : '';
+header("Content-Security-Policy: default-src 'none'; frame-ancestors 'none'; style-src 'self'; script-src 'self'; font-src 'self'; connect-src 'self'".$translations."; img-src 'self' data: blob:; frame-src 'self'; base-uri 'none'; form-action 'self'; object-src 'none'");
 
 if (in_array($method, ['HEAD','GET'], true)) {
     if ($path === '/client') {
@@ -46,13 +47,16 @@ if (in_array($method, ['HEAD','GET'], true)) {
         require __DIR__.'/docs-static.php';
     }
     $files = ['/theme.js' => 'application/javascript', '/app.js' => 'application/javascript', '/style.css' => 'text/css',
-        '/client.js' => 'application/javascript',
+        '/client.js' => 'application/javascript', '/scrollbars.css'=>'text/css', '/community-tools.css'=>'text/css',
+        '/pagination.js'=>'application/javascript','/translate.js'=>'application/javascript','/github-md.js'=>'application/javascript',
+        '/selection.js'=>'application/javascript',
         '/tracking.js' => 'application/javascript', '/tracking.css' => 'text/css',
         '/replies.js' => 'application/javascript', '/replies.css' => 'text/css',
         '/skeleton.css' => 'text/css', '/community.js' => 'application/javascript', '/references.js' => 'application/javascript',
         '/effects.js' => 'application/javascript', '/elements.js' => 'application/javascript', '/media.js' => 'application/javascript', '/github.svg' => 'image/svg+xml',
         '/logo.png' => 'image/png', '/challenge.js' => 'application/javascript'];
     $theme = [
+        '/markdown-it-15.2.1.js'=>'application/javascript','/dompurify-3.5.2.js'=>'application/javascript',
         '/sky.webp' => 'image/webp', '/sky-dark.webp' => 'image/webp', '/guide.webp' => 'image/webp',
         '/blueaka.css' => 'text/css', '/THEME-LICENSES' => 'text/plain', '/EFFECT-LICENSES' => 'text/plain',
         '/ba-click-fx-1.3.15.js' => 'application/javascript'
@@ -89,6 +93,7 @@ if (in_array($method, ['HEAD','GET'], true)) {
     }
 }
 if (!str_starts_with($path, '/feedback/')) respond(['error' => 'missing'], 404);
+if ($method==='GET' && $path==='/feedback/github/revision') respond(['revision'=>FeedbackCache::githubRevision()]);
 if (!in_array($method, ['GET','POST'], true)) respond(['error' => 'method'], 405);
 if ($path === '/feedback/github/webhook') {
     if ($method!=='POST' || $_COOKIE || strtolower(trim(explode(';',$_SERVER['CONTENT_TYPE'] ?? '')[0]))!=='application/json') {
@@ -100,7 +105,7 @@ if ($path === '/feedback/github/webhook') {
         $event = $_SERVER['HTTP_X_GITHUB_EVENT'] ?? '';
         if (!preg_match('/^sha256=[a-f0-9]{64}$/D',$signature) ||
             !preg_match('/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/Di',$delivery) ||
-            !in_array($event,['ping','issues','issue_comment'],true)) respond(['error'=>'denied'],403);
+            !in_array($event,['ping','issues','issue_comment','pull_request'],true)) respond(['error'=>'denied'],403);
         $body = file_get_contents('php://input',false,null,0,2097153);
         if (!is_string($body) || strlen($body)>2097152) respond(['error'=>'limit'],413);
         $secret = trim((string)@file_get_contents('/bridge/github-webhook.key'));
@@ -112,13 +117,17 @@ if ($path === '/feedback/github/webhook') {
         $repo = $data['repository'] ?? [];
         if (($repo['id'] ?? null)!==1466886638 || ($repo['owner']['id'] ?? null)!==359910785 ||
             ($repo['full_name'] ?? null)!=='OsmiumRemote/Osmium' || ($repo['private'] ?? true)!==false ||
-            ($event==='ping' && !isset($data['zen'])) || ($event==='issue_comment')!==isset($data['comment'])) {
+            ($event==='ping' && !isset($data['zen'])) || ($event==='issue_comment')!==isset($data['comment']) ||
+            ($event==='pull_request')!==isset($data['pull_request'])) {
             respond(['error'=>'denied'],403);
         }
         require __DIR__.'/bootstrap.php';
         require_once __DIR__.'/GithubWorkflow.php';
         $changed = (new GithubWorkflow($db))->webhook($event,strtolower($delivery),hash('sha256',$body),$data);
-        if ($changed && $event!=='ping') FeedbackCache::invalidate();
+        if ($changed && $event!=='ping') {
+            FeedbackCache::invalidate();
+            FeedbackCache::githubChanged();
+        }
         respond(['ok'=>true]);
     } catch (FeedbackError $error) {
         respond(['error'=>$error->getMessage()],$error->status);
@@ -238,6 +247,7 @@ try {
     }
     if ($path === '/feedback/reaction') FeedbackCache::invalidate($payload['topic']);
     if ($path === '/feedback/github/bind') FeedbackCache::invalidate();
+    if ($path==='/feedback/progress') FeedbackCache::githubChanged();
     if (in_array($path, ['/feedback/create', '/feedback/reply', '/feedback/delete-topic', '/feedback/delete-reply',
         '/feedback/progress', '/feedback/follow', '/feedback/feature', '/feedback/suspend'], true)) FeedbackCache::invalidate();
     respond($result);

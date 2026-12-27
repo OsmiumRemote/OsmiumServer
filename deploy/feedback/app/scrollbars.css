@@ -1,0 +1,34 @@
+:root {
+    --scroll-thumb:rgba(104,100,139,.44);
+    --scroll-over:rgba(100,83,164,.7);
+    --scroll-active:#7556bb;
+    --scroll-rail:rgba(113,94,154,.055);
+}
+:root[data-theme=dark],:root.dark {
+    --scroll-thumb:rgba(186,174,224,.38);
+    --scroll-over:rgba(200,183,252,.66);
+    --scroll-active:#c4a9fa;
+    --scroll-rail:rgba(181,156,239,.055);
+}
+@media (forced-colors:none) {
+    html,body,body * {scrollbar-width:thin;scrollbar-color:var(--scroll-thumb) transparent}
+    @supports selector(::-webkit-scrollbar) {
+        html,body,body *,body .wiki .wiki-links,body .wiki .wiki-outline,body .choice-menu {
+            scrollbar-width:auto;scrollbar-color:auto;
+        }
+        ::-webkit-scrollbar {width:11px;height:11px}
+        ::-webkit-scrollbar-track {background:var(--scroll-rail);border-radius:999px}
+        ::-webkit-scrollbar-thumb {
+            min-height:42px;background:var(--scroll-thumb);border-radius:999px;
+            border:3px solid transparent;background-clip:padding-box;
+        }
+        ::-webkit-scrollbar-thumb:hover {background-color:var(--scroll-over);border-width:2px}
+        ::-webkit-scrollbar-thumb:active {background-color:var(--scroll-active);border-width:2px}
+        ::-webkit-scrollbar-corner {background:transparent}
+        ::-webkit-scrollbar-button {display:none}
+        @media(pointer:coarse) {
+            ::-webkit-scrollbar {width:7px;height:7px}
+            ::-webkit-scrollbar-thumb {border-width:2px}
+        }
+    }
+}

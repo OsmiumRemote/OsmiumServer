@@ -18,6 +18,8 @@ RUN curl --fail --location --proto '=https' --proto-redir '=https' --retry 3 --m
 FROM runtime
 COPY app /opt/feedback
 COPY --from=docs /site/site/.vuepress/dist /opt/feedback-docs
+COPY --from=docs /site/node_modules/markdown-it/dist/browser/markdown-it.esm.min.mjs /opt/feedback/markdown-it-15.2.1.js
+COPY --from=docs /site/node_modules/dompurify/dist/purify.es.mjs /opt/feedback/dompurify-3.5.2.js
 COPY --from=effects /tmp/ba-click-fx-1.3.15.js /tmp/EFFECT-LICENSES /opt/feedback/
 RUN chmod 0755 /opt/feedback && chmod 0644 /opt/feedback/*
 USER 33:33

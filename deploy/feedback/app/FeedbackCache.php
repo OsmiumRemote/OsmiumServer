@@ -5,6 +5,7 @@ final class FeedbackCache
 {
     private const DIRECTORY = '/tmp/feedback-views';
     private const REVISION = '/ipc/feedback-view-revision';
+    private const GITHUB = '/ipc/feedback-github-revision';
     private const SLOTS = 96;
     private const MAX_BYTES = 262144;
     private const TTL = 30;
@@ -32,12 +33,24 @@ final class FeedbackCache
         }
     }
 
+    public static function githubChanged(): void
+    {
+        $revision = bin2hex(random_bytes(12));
+        if (@file_put_contents(self::GITHUB,$revision,LOCK_EX)!==strlen($revision)) error_log('GitHub update signal delayed');
+    }
+
+    public static function githubRevision(): string
+    {
+        $revision = (string)@file_get_contents(self::GITHUB,false,null,0,25);
+        return preg_match('/^[0-9a-f]{24}$/D',$revision) ? $revision : 'initial';
+    }
+
     public function __construct(string $scope, string $path, array $params)
     {
         if (!self::ready()) return;
         $revision = @file_get_contents(self::REVISION);
         if ($revision !== false && strlen($revision) !== 32) return;
-        $params = array_intersect_key($params, array_flip(['filter', 'q', 'category', 'platform', 'state', 'page', 'post', 'history']));
+        $params = array_intersect_key($params, array_flip(['filter', 'q', 'category', 'platform', 'state', 'page', 'pageSize', 'post', 'github', 'history']));
         ksort($params);
         $topicRevision = preg_match('~^/feedback/topics/([0-9]+)$~D', $path, $matches)
             ? @file_get_contents(self::topicRevision((int) $matches[1])) : null;

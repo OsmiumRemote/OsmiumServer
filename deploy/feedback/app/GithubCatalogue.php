@@ -4,6 +4,7 @@ declare(strict_types=1);
 trait GithubCatalogue
 {
     private const API = 'https://api.github.com/repos/'.GithubPublicText::REPOSITORY;
+    private const NORMALIZATION = 'profiles-progress-2';
     private const AREA = [
         'area-win'=>'windows','area-mac'=>'macos','area-android'=>'android','area-ios'=>'ios',
         'area-linux'=>'linux','area-web'=>'web','area-harmony'=>'harmony'
@@ -14,6 +15,17 @@ trait GithubCatalogue
         $author = $item['user']['login'] ?? 'ghost';
         if (!is_string($author) || !preg_match('/^[a-z0-9_-]{1,64}(?:\[bot\])?$/iD',$author)) return 'ghost';
         return $author;
+    }
+
+    private function recordAuthor(object $link, string $kind, int $remoteId, mixed $id, string $login): void
+    {
+        if (!is_int($id) || $id<1 || !preg_match('/^[a-z0-9_-]{1,64}(?:\[bot\])?$/iD',$login)) return;
+        $this->db->statement('INSERT INTO feedback_git_people(github_id,login) VALUES(?,?)
+            ON CONFLICT(github_id) DO UPDATE SET login=excluded.login,refresh=0
+            WHERE feedback_git_people.login<>excluded.login',[$id,$login]);
+        $this->db->statement('INSERT INTO feedback_git_authors(link,kind,remote_id,github_id) VALUES(?,?,?,?)
+            ON CONFLICT(link,kind,remote_id) DO UPDATE SET github_id=excluded.github_id
+            WHERE feedback_git_authors.github_id<>excluded.github_id',[$link->id,$kind,$remoteId,$id]);
     }
 
     private function catalogueDate(array $item, string $field): int
@@ -128,12 +140,10 @@ trait GithubCatalogue
             $this->db->statement('UPDATE feedback_topics SET platform=?,updated=MAX(updated,?) WHERE topic=?',
                 [$fields['platform'],$fields['updated'],$link->topic]);
         }
-        if ($state!==$link->remote_state) {
-            $this->progress($link,$number,$state,$fields['updated']);
-            $changed = true;
-        }
+        $this->syncProgress($link,$issue,$fields['labels'],$state,$fields['updated']);
         $this->update($link,['title'=>$fields['title'],'remote_state'=>$state,'remote_stamp'=>$fields['updated'],'checked'=>$this->now]);
         $link->lease = $batch;
+        $this->recordAuthor($link,'description',$issue['id'],$issue['user']['id'] ?? null,$fields['author']);
         $this->reactions->record($link,'description',$issue['id'],$issue['reactions'] ?? []);
         return $changed;
     }
@@ -151,7 +161,7 @@ trait GithubCatalogue
         if ($newer) return;
         $link->lease = $batch;
         $this->receive($link,['items'=>[[
-            'kind'=>'comment','id'=>$id,'author'=>$this->catalogueAuthor($comment),'body'=>$comment['body'] ?? '',
+            'kind'=>'comment','id'=>$id,'userId'=>$comment['user']['id'] ?? null,'author'=>$this->catalogueAuthor($comment),'body'=>$comment['body'] ?? '',
             'created'=>$this->catalogueDate($comment,'created_at'),'updated'=>$updated,'reactions'=>$comment['reactions'] ?? []
         ]]],true);
     }
@@ -163,7 +173,7 @@ trait GithubCatalogue
         $snapshot = $this->db->table('feedback_git_snapshots')->where('remote_id',$issue['id']);
         if ($comments===null) $snapshot->delete();
         else {
-            $digest = hash('sha256',serialize([$issue,$comments]));
+            $digest = hash('sha256',serialize([self::NORMALIZATION,$issue,$comments]));
             if ($snapshot->value('digest')===$digest) return;
         }
         $fields = $this->importedFields($issue);
@@ -233,6 +243,7 @@ trait GithubCatalogue
             }
         }
         $this->db->table('feedback_git_deliveries')->where('created','<',$this->now-2592000)->delete();
+        $this->db->table('feedback_git_people')->whereNotIn('github_id',$this->db->table('feedback_git_authors')->select('github_id'))->delete();
         $this->db->table('feedback_sync')->updateOrInsert(['key'=>'github-catalogue'],['value'=>$this->now]);
         $this->db->table('feedback_sync')->updateOrInsert(['key'=>'github-catalogue-count'],['value'=>count($ids)]);
     }
@@ -245,6 +256,10 @@ trait GithubCatalogue
                 'delivery'=>$id,'digest'=>$digest,'event'=>$event,'created'=>$this->now
             ])) return false;
             if ($event==='ping') return true;
+            if ($event==='pull_request') {
+                if (!is_array($data['pull_request'] ?? null)) throw new FeedbackError(422,'invalid');
+                return $this->mirrorPull($data['pull_request']);
+            }
             $issue = $data['issue'] ?? null;
             if (!is_array($issue) || !is_string($action)) throw new FeedbackError(422,'invalid');
             $number = $this->catalogueIssue($issue);

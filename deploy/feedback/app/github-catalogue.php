@@ -7,12 +7,13 @@ require __DIR__.'/bootstrap.php';
 require_once __DIR__.'/FeedbackCache.php';
 require_once __DIR__.'/GithubWorkflow.php';
 require_once __DIR__.'/GithubTransport.php';
+require_once __DIR__.'/GithubProfiles.php';
 
 final class GithubScanner
 {
     private const ROOT = 'https://api.github.com/repos/'.GithubPublicText::REPOSITORY;
     private const FIELDS = ['id','number','user','body','title','state','created_at','updated_at','comments',
-        'reactions','labels','url','html_url','repository_url','issue_url'];
+        'reactions','labels','url','html_url','repository_url','issue_url','closed_at','state_reason','assignees','sub_issues_summary','milestone'];
     private int $requests = 0;
     private int $available = 5000;
     private int $reset = 0;
@@ -21,17 +22,22 @@ final class GithubScanner
     {
     }
 
-    private function read(string $path, bool $confirm = false): ?array
+    public static function identity(): string
     {
-        if ($this->available<3 && $this->reset>time()) throw new RuntimeException('Rate limited',429);
         $raw = @file_get_contents('/run/catalogue/reader',false,null,0,2048);
         $auth = $raw ? json_decode($raw,true,4,JSON_THROW_ON_ERROR) : null;
         if (($auth['expires'] ?? 0)<time()+60 || !is_string($auth['token'] ?? null) ||
             !preg_match('/^[a-zA-Z0-9_.-]{30,1024}$/D',$auth['token'])) throw new RuntimeException('Identity unavailable',401);
+        return $auth['token'];
+    }
+
+    private function read(string $path, bool $confirm = false): ?array
+    {
+        if ($this->available<3 && $this->reset>time()) throw new RuntimeException('Rate limited',429);
         $request = GithubTransport::open(self::ROOT.$path);
         curl_setopt_array($request,[
             CURLOPT_USERAGENT=>'Osmium-GitHub-Catalogue',
-            CURLOPT_HTTPHEADER=>['Accept: application/vnd.github+json','Authorization: Bearer '.$auth['token']],
+            CURLOPT_HTTPHEADER=>['Accept: application/vnd.github+json','Authorization: Bearer '.self::identity()],
             CURLOPT_RETURNTRANSFER=>true,CURLOPT_ENCODING=>'',CURLOPT_CONNECTTIMEOUT=>6,CURLOPT_TIMEOUT=>28,
             CURLOPT_MAXFILESIZE=>16777216,CURLOPT_HEADERFUNCTION=>function ($request,$line) {
                 if (preg_match('/^x-ratelimit-(remaining|reset):\s*(\d+)/i',$line,$m)) {
@@ -102,7 +108,14 @@ final class GithubScanner
             $count += count($thread);
         }
         $this->db->transaction(fn () => $workflow->finishCatalogue($ids,$stamp,$confirmed),5);
+        $pulls = $this->db->table('feedback_git_links')->where('kind','pull')->whereNotNull('remote_id')
+            ->where('status','active')->distinct()->pluck('number');
+        foreach ($pulls as $number) {
+            $pull = $this->read('/pulls/'.$number,true);
+            if ($pull) $this->db->transaction(fn () => $workflow->mirrorPull($pull),3);
+        }
         FeedbackCache::invalidate();
+        FeedbackCache::githubChanged();
         printf("GitHub catalogue updated: %d issues, %d comments, %d requests, %d remaining.\n",
             count($ids),$count,$this->requests,$this->available);
     }
@@ -118,6 +131,7 @@ umask(0077);
 $lock = fopen('/ipc/github-catalogue.lock','c');
 if (!$lock || !flock($lock,LOCK_EX|LOCK_NB)) throw new RuntimeException('Catalogue already running');
 $errors = 0;
+$profiles = new GithubProfiles($db);
 do {
     touch('/tmp/catalogue-pulse');
     $started = time();
@@ -132,6 +146,14 @@ do {
     $until = time()+$scanner->delay($errors,$started);
     while (time()<$until) {
         touch('/tmp/catalogue-pulse');
-        sleep(max(1,min(30,$until-time())));
+        $delay = 15;
+        if (!$errors && time()+10<$until) {
+            try {
+                if ($profiles->refresh([GithubScanner::class,'identity'])) $delay = 2;
+            } catch (Throwable $error) {
+                error_log('GitHub profiles delayed '.get_class($error).' '.(int)$error->getCode());
+            }
+        }
+        sleep(max(1,min($delay,$until-time())));
     }
 } while (true);

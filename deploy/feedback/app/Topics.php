@@ -44,18 +44,22 @@ trait Topics
             ->whereColumn('c.discussion_id', 'd.id')->where('c.type', 'comment')
             ->whereNull('c.hidden_at')->where('c.is_private', 0)->selectRaw('count(*)');
         return $this->baseQuery()->leftJoin('feedback_featured as featured', 'featured.topic', '=', 'f.topic')
+            ->leftJoin('feedback_git_authors as original', function ($join) {
+                $join->on('original.link','=','imported.link')->on('original.remote_id','=','imported.remote_id')
+                    ->where('original.kind','description');
+            })
             ->leftJoin('feedback_git_numbers as n','n.topic','=','f.topic')
             ->leftJoin('feedback_suggestions as suggestion', 'suggestion.topic', '=', 'f.topic')
             ->leftJoin('feedback_stars as stars', function ($join) {
                 $join->on('stars.topic', '=', 'f.topic')->where('stars.user_id', '=', $this->actor?->id ?? 0);
-            })->select('f.topic', 'f.platform', 'f.version', 'f.state', 'f.updated','imported.number as importedNumber',
+            })->select('f.topic', 'f.platform', 'f.version', 'f.state', 'f.updated','imported.number as importedNumber','original.github_id as githubUser',
                 'd.title', 'd.user_id as owner', 'stars.topic as followed', 'featured.created as featuredAt',
                 'featured.archived as archivedAt','n.number as issueNumber')->selectRaw("COALESCE(suggestion.category, 'issue') AS category")
             ->selectSub($this->db->table('feedback_git_links')->selectRaw('1')->whereColumn('topic','f.topic')
                 ->where('automatic',1)->where('status','queued')->whereNull('number')->limit(1),'pendingIssue')
             ->selectRaw('COALESCE(imported.author,author.display_name) AS author')
             ->selectSub($this->db->table('feedback_git_messages as gm')->join('feedback_git_links as gl','gm.link','=','gl.id')
-                ->whereColumn('gl.topic','f.topic')->where('gm.kind','<>','description')->selectRaw('count(*)'),'githubCount')
+                ->whereColumn('gl.topic','f.topic')->selectRaw('count(*)'),'githubCount')
             ->selectSub($count, 'count');
     }
 
@@ -107,7 +111,12 @@ trait Topics
         elseif (in_array($category, self::SUGGESTION_CATEGORIES, true)) $query->where('suggestion.category', $category);
         elseif ($category !== '') throw new FeedbackError(422, 'invalid');
         if (in_array($params['platform'] ?? '', [...self::PLATFORMS, 'general'], true)) $query->where('f.platform', $params['platform']);
-        if (in_array($params['state'] ?? '', [...self::STATES, ...self::SUGGESTION_STATES], true)) $query->where('f.state', $params['state']);
+        $state = ($params['state'] ?? '') ?: 'open';
+        $ended = ['fixed','closed','declined'];
+        if ($state==='open') $query->whereNotIn('f.state',$ended);
+        elseif ($state==='ended') $query->whereIn('f.state',$ended);
+        elseif (in_array($state,[...self::STATES,...self::SUGGESTION_STATES],true)) $query->where('f.state',$state);
+        elseif ($state!=='all') throw new FeedbackError(422,'invalid');
         if (isset($params['q']) && is_string($params['q']) && trim($params['q']) !== '') {
             $search = trim($params['q']);
             if (!mb_check_encoding($search, 'UTF-8') || mb_strlen($search) > 64 || preg_match('/\p{Cc}/u', $search)) {
@@ -115,14 +124,15 @@ trait Topics
             }
             $this->searchTopics($query, $search);
         }
-        $items = $query->orderByDesc('f.updated')->orderByDesc('f.topic')->offset(($page-1)*20)->limit(21)->get();
-        $visible = $items->take(20)->values();
+        $window = $this->communityWindow($query,$page,$this->pageSize($params));
+        $visible = $query->orderByDesc('f.updated')->orderByDesc('f.topic')->get();
         $labels = $this->githubLabels($visible->pluck('topic')->all());
         foreach ($visible as $item) {
             $item->featured = $item->featuredAt !== null && $item->archivedAt === null;
             $item->githubLabels = array_values($labels[$item->topic] ?? []);
         }
-        return ['items' => $visible, 'more' => count($items) > 20] + $this->authorProfiles($visible->pluck('owner')->all());
+        return $window + ['items'=>$visible] + $this->authorProfiles($visible->pluck('owner')->all())
+            + $this->githubProfiles($visible->pluck('githubUser')->all());
     }
 
     public function topic(int $id, array $params): array
@@ -144,15 +154,29 @@ trait Topics
         $record->created = $first->created_at->getTimestamp();
         $page = $this->communityPage($params);
         $posts = $this->visibleReplies($id, $record->first_post_id);
-        $target = filter_var($params['post'] ?? 0, FILTER_VALIDATE_INT);
-        if ($target > 0) $page = 1 + intdiv((clone $posts)->where('posts.id', '<', $target)->count(), 25);
-        $rows = $posts->leftJoin('feedback_supplements as s', 's.post', '=', 'posts.id')
+        $size = $this->pageSize($params,25,50);
+        $local = (clone $posts)->toBase()->select('posts.id as entry')->selectRaw('unixepoch(posts.created_at) AS stamp,1 AS local');
+        $github = $this->db->table('feedback_git_messages as m')->join('feedback_git_links as l','l.id','=','m.link')
+            ->where('l.topic',$id)->whereNotNull('l.remote_id')->select('m.id as entry','m.created as stamp')->selectRaw('0 AS local');
+        $stream = $this->db->query()->fromSub($local->unionAll($github),'timeline');
+        $target = filter_var($params['post'] ?? $params['github'] ?? 0,FILTER_VALIDATE_INT);
+        if ($target>0) {
+            $row = (clone $stream)->where('local',isset($params['post']) ? 1 : 0)->where('entry',$target)->first();
+            if ($row) {
+                $before = (clone $stream)->whereRaw('(stamp,local,entry)<(?,?,?)',[$row->stamp,$row->local,$row->entry])->count();
+                $page = 1 + intdiv($before,$size);
+            }
+        }
+        $window = $this->communityWindow($stream,$page,$size);
+        $order = $stream->orderBy('stamp')->orderBy('local')->orderBy('entry')->get();
+        $remote = $this->githubMessages($id,$order->where('local',0)->pluck('entry')->all());
+        $visible = $posts->whereIn('posts.id',$order->where('local',1)->pluck('entry')->all())
+            ->leftJoin('feedback_supplements as s', 's.post', '=', 'posts.id')
             ->addSelect('s.post as supplement', 's.purge_at as expiry')
-            ->orderBy('posts.id')->offset(($page-1)*25)->limit(26)->get();
-        $visible = $rows->take(25);
+            ->orderBy('posts.id')->get();
         $replyIds = $visible->pluck('id')->all();
         $postIds = [$record->first_post_id, ...$replyIds];
-        $threads = $this->replyLinks($id, $replyIds, count($rows) > 25);
+        $threads = $this->replyLinks($id, $replyIds, $window['more']);
         $reactions = $this->reactions($id, $postIds);
         $githubReactions = (new GithubReactions($this->db))->postCounts($id,$postIds);
         $record->reactions = $reactions[$record->first_post_id] ?? [];
@@ -163,9 +187,9 @@ trait Topics
         $receipts = $this->githubReceipts($id,$replyIds);
         $record->github = $links[$record->first_post_id] ?? [];
         $record->images = $images[$record->first_post_id] ?? [];
-        $replies = [];
+        $entries = [];
         foreach ($visible as $post) {
-            $replies[] = ['id' => $post->id, 'name' => $post->speaker, 'admin' => $this->staffReply($post),
+            $entries[$post->id] = ['id' => $post->id, 'name' => $post->speaker, 'admin' => $this->staffReply($post),
                 'githubSync' => $receipts[$post->id] ?? [],
                 'authorId' => $post->user_id, 'canDelete' => $this->canDeleteReply($record->owner, $post),
                 'github' => $links[$post->id] ?? [], 'mentions' => $mentions[$post->id] ?? [],
@@ -178,12 +202,25 @@ trait Topics
                 'hasLogs' => ($this->admin || $this->actor?->id === $record->owner) && $post->expiry > time(),
                 'time' => $post->created_at->getTimestamp(), 'content' => $post->content];
         }
+        $replies = [];
+        foreach ($order as $row) {
+            if ($row->local) {
+                if (isset($entries[$row->entry])) $replies[] = $entries[$row->entry];
+                continue;
+            }
+            $entry = $remote[$row->entry] ?? null;
+            if (!$entry) continue;
+            $replies[] = ['id'=>$entry->id,'githubId'=>$entry->id,'source'=>$entry->source,'githubUser'=>$entry->githubUser,
+                'name'=>$entry->author,'time'=>$entry->created,'content'=>$entry->body,'kind'=>$entry->kind,'target'=>$entry->target,
+                'number'=>$entry->number,'url'=>$entry->url,'reactions'=>$entry->reactions,'githubReactions'=>$entry->githubReactions];
+        }
         $changes = $this->db->table('feedback_changes as c')->leftJoin('feedback_git_transitions as g','g.change_id','=','c.id')
             ->where('c.topic',$id)->orderByDesc('c.id')->limit(100)
             ->get(['c.state','c.created','g.kind','g.number','g.remote_state']);
         $record->tracking = $this->db->table('feedback_git_links')->where('topic',$id)->where('status','<>','requested')->exists();
-        return ['topic' => $record, 'changes' => $changes, 'replies' => $replies, 'page' => $page, 'more' => count($rows) > 25,
+        return $window + ['topic' => $record, 'changes' => $changes, 'replies' => $replies,
             'documents' => $this->documentNames($postIds)]
+            + $this->githubProfiles([$record->githubUser, ...array_column($remote,'githubUser')])
             + $this->authorProfiles([$record->owner, ...$visible->pluck('user_id')]);
     }
 

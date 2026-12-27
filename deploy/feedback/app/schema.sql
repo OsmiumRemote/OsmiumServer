@@ -135,6 +135,14 @@ CREATE TABLE IF NOT EXISTS feedback_git_labels (
     link TEXT PRIMARY KEY REFERENCES feedback_git_links(id) ON DELETE CASCADE,
     labels TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS feedback_git_progress (
+    link TEXT PRIMARY KEY REFERENCES feedback_git_links(id) ON DELETE CASCADE,
+    done INTEGER NOT NULL,
+    total INTEGER NOT NULL,
+    milestone TEXT,
+    assigned INTEGER NOT NULL,
+    CHECK(done>=0 AND total>=done AND assigned IN (0,1))
+);
 CREATE TABLE IF NOT EXISTS feedback_git_messages (
     id INTEGER PRIMARY KEY,
     link TEXT NOT NULL REFERENCES feedback_git_links(id) ON DELETE CASCADE,
@@ -257,6 +265,27 @@ CREATE TABLE IF NOT EXISTS feedback_git_snapshots (
     remote_id INTEGER PRIMARY KEY,
     digest TEXT NOT NULL CHECK(length(digest)=64)
 );
+CREATE TABLE IF NOT EXISTS feedback_git_people (
+    github_id INTEGER PRIMARY KEY CHECK(github_id>0),
+    login TEXT NOT NULL,
+    name TEXT,
+    avatar TEXT,
+    refresh INTEGER NOT NULL DEFAULT 0,
+    expires INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS feedback_git_people_refresh ON feedback_git_people(refresh);
+CREATE TABLE IF NOT EXISTS feedback_git_authors (
+    link TEXT NOT NULL REFERENCES feedback_git_links(id) ON DELETE CASCADE,
+    kind TEXT NOT NULL CHECK(kind IN ('description','comment','line','review')),
+    remote_id INTEGER NOT NULL,
+    github_id INTEGER NOT NULL REFERENCES feedback_git_people(github_id),
+    PRIMARY KEY(link,kind,remote_id)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS feedback_git_authors_people ON feedback_git_authors(github_id);
+CREATE TRIGGER IF NOT EXISTS feedback_git_remove_author AFTER DELETE ON feedback_git_messages
+BEGIN
+    DELETE FROM feedback_git_authors WHERE link=OLD.link AND kind=OLD.kind AND remote_id=OLD.remote_id;
+END;
 CREATE TABLE IF NOT EXISTS feedback_git_excluded (
     remote_id INTEGER PRIMARY KEY,
     created INTEGER NOT NULL

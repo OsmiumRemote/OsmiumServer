@@ -9,10 +9,12 @@ require_once __DIR__.'/GithubReactions.php';
 require_once __DIR__.'/GithubCleanup.php';
 require_once __DIR__.'/GithubCommentCleanup.php';
 require_once __DIR__.'/GithubCatalogue.php';
+require_once __DIR__.'/GithubProgress.php';
 
 final class GithubWorkflow
 {
     use GithubCatalogue;
+    use GithubProgress;
 
     private int $now;
     private GithubReactions $reactions;
@@ -56,6 +58,7 @@ final class GithubWorkflow
         },3);
         if (!empty($result['invalidate'])) {
             FeedbackCache::invalidate(is_int($result['invalidate']) ? $result['invalidate'] : null);
+            FeedbackCache::githubChanged();
             unset($result['invalidate']);
         }
         return $result;
@@ -190,7 +193,7 @@ final class GithubWorkflow
         if (isset($input['reactions'])) $this->reactions->record($link,'description',$remote,$input['reactions']);
         $changed = isset($input['labels']) && $this->syncLabels($link,$input['labels']);
         $invalidate = $changed || $link->remote_state !== $state || $link->title !== $title;
-        if ($link->remote_state !== $state) $this->progress($link,$number,$state);
+        if ($link->remote_state!==$state || $changed) $this->progress($link,$number,$state,null,$input['labels'] ?? []);
         $tasks = [];
         $rows = $this->db->table('feedback_git_outbox')->where('link',$link->id)
             ->orderByRaw('post IS NOT NULL DESC')->orderBy('created')->orderBy('rowid')->limit(6)->get();
@@ -219,26 +222,6 @@ final class GithubWorkflow
         return ['tasks'=>$tasks,'votes'=>$this->reactions->pending($link,$this->now),'invalidate'=>$invalidate];
     }
 
-    private function progress(object $link, int $number, string $remote, ?int $updated = null): void
-    {
-        $complete = ($link->kind === 'issue' && $remote === 'closed') || ($link->kind === 'pull' && $remote === 'merged');
-        if ($complete) {
-            $state = 'fixed';
-        } elseif ($link->kind === 'issue' && $link->remote_state === 'closed' && $remote === 'open') {
-            $latest = $this->db->table('feedback_changes')->where('topic',$link->topic)->orderByDesc('id')->first();
-            if (!$latest || $latest->state !== 'fixed' ||
-                !$this->db->table('feedback_git_transitions')->where('change_id',$latest->id)->exists() ||
-                $this->db->table('feedback_git_links')->where('topic',$link->topic)
-                    ->whereRaw("((kind='issue' AND remote_state='closed') OR (kind='pull' AND remote_state='merged'))")->exists()) return;
-            $state = 'in_progress';
-        } else return;
-        if ($link->local_state === $state) return;
-        $stamp = $updated ?? $this->now;
-        $this->db->statement('UPDATE feedback_topics SET state=?,updated=MAX(updated,?) WHERE topic=?',[$state,$stamp,$link->topic]);
-        $id = $this->db->table('feedback_changes')->insertGetId(['topic'=>$link->topic,'actor'=>1,'state'=>$state,'created'=>$stamp]);
-        $this->db->table('feedback_git_transitions')->insert(['change_id'=>$id,'kind'=>$link->kind,'number'=>$number,'remote_state'=>$remote]);
-    }
-
     private function receive(object $link, array $input, bool $catalogue = false): array
     {
         $items = $input['items'] ?? null;
@@ -260,6 +243,7 @@ final class GithubWorkflow
             if ($kind==='comment' && !empty($link->imported) && !$catalogue) continue;
             if (isset($item['reactions']) && $kind!=='description') $this->reactions->record($link,$kind,$id,$item['reactions']);
             if ($author === 'github-actions[bot]' && preg_match('~https://feedback\.osmium\.org\.cn/d/[0-9]+#sync-[0-9a-f]{32}~',$body)) continue;
+            $this->recordAuthor($link,$kind,$id,$item['userId'] ?? null,$author);
             $this->db->table('feedback_git_messages')->updateOrInsert(['link'=>$link->id,'kind'=>$kind,'remote_id'=>$id],[
                 'author'=>$author,'body'=>GithubPublicText::clean($body),'created'=>$created,'updated'=>$updated,'seen'=>$link->lease
             ]);

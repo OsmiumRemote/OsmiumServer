@@ -31,40 +31,38 @@ export function githubSource(row, open = false) {
     return open ? external(repository + '/issues/' + row.importedNumber,label) : label;
 }
 
-function attachment(value, title) {
-    let url;
-    try { url = new URL(value); } catch { return null; }
-    if (url.protocol !== 'https:' || url.username || url.password || url.port || value.length > 2048 ||
-        /[\x00-\x20\\]|%(?:00|0a|0d|2f|5c|2e)|\/\.\.?\//i.test(value)) return null;
-    const file = url.hostname === 'github.com' && /^\/(?:user-attachments\/(?:files|assets)\/|[^/]+\/[^/]+\/(?:files|assets|releases\/download)\/)/i.test(url.pathname);
-    const uploaded = ['user-images.githubusercontent.com','private-user-images.githubusercontent.com','github-production-user-asset-6210df.s3.amazonaws.com'].includes(url.hostname);
-    if (!file && !uploaded && url.hostname !== 'github.com' && url.hostname !== 'raw.githubusercontent.com') return null;
-    let name = url.pathname.split('/').filter(Boolean).pop() || 'GitHub';
-    try { name = decodeURIComponent(name); } catch {}
-    if (/^[a-f0-9-]{30,}$/i.test(name)) name = '查看原附件';
-    const hint = title?.trim().replace(/[\u0000-\u001f\u202a-\u202e\u2066-\u2069]/g,'').slice(0,100);
-    const label = file || uploaded ? 'GitHub附件 - ' + (hint || name) : value;
-    const card = external(url.href,label,file || uploaded ? 'sync-attachment' : 'link');
-    card.title = url.hostname + url.pathname;
-    return card;
-}
-
-export function githubBody(value) {
-    const body = el('div','sync-message-body');
+let renderer;
+export function githubBody(value, documents=null) {
+    const body = el('div','github-markdown');
     if (!value) return el('p','hint','原帖未填写正文。');
-    const pattern = /!?\[([^\]\n]{0,240})\]\((https:\/\/[^\s"'<>()]+)\)|<(?:img|video|source)\b[^<>]{0,680}?\bsrc=["'](https:\/\/[^\s"'<>()]+)["'][^<>]{0,680}>|https:\/\/[^\s"'<>()[\]，。！？、；]+/gi;
-    let offset = 0;
-    for (const found of value.matchAll(pattern)) {
-        const raw = found[2] || found[3] || found[0].replace(/[.,;:!]+$/,'');
-        const item = attachment(raw,found[1]);
-        if (!item) continue;
-        body.append(value.slice(offset,found.index),item);
-        offset = found.index + (found[2] || found[3] ? found[0].length : raw.length);
-    }
-    body.append(value.slice(offset));
+    body.setAttribute('aria-busy','true');
+    body.append(el('div','sk-lines',el('span','skeleton sk-long'),el('span','skeleton sk-medium')));
+    renderer ||= import('./github-md.js');
+    body.ready = renderer.then(module => {
+        if (!body.isConnected) return;
+        reveal(body,module.renderGithub(value,documents));
+    }).catch(() => {
+        renderer = null;
+        body.replaceChildren(el('p','body',value));
+    }).finally(() => body.removeAttribute('aria-busy'));
     return body;
 }
 
+export function githubAuthor(profile, login, clickable = true) {
+    const name = profile?.name || login;
+    const account = profile?.login || login;
+    const valid = /^[a-z0-9_-]{1,64}$/i.test(account);
+    const entry = clickable && valid ? external('https://github.com/' + account,name,'reply-name github-author') :
+        el('strong','github-author',name);
+    entry.title = valid ? '@' + account : name;
+    if (clickable && valid && account!==name) entry.append(el('span','github-login','@' + account));
+    return entry;
+}
+
+export function githubMessageLink(item) {
+    const caption = (item.target === 'pull' ? 'PR' : 'Issue') + ' #' + item.number + ' - ' + kinds[item.kind];
+    return external(item.url,el('span','sync-source',mark(),caption),'reply-context');
+}
 export function githubReceipts(entries) {
     if (!entries?.length) return null;
     const row = el('div','line sync-receipts');
@@ -123,29 +121,41 @@ export function feedbackNumber(row) {
     return row.issueNumber ? '#' + row.issueNumber : row.pendingIssue ? '正在获取Issue编号' : 'F-' + row.topic;
 }
 
-export function githubActivity({ topic, user, aside, comments, selectReply, request, notice, challenge, button, time,
-    confirmAction, failure, reactionBar, number }) {
+export function watchGithub(request,refresh) {
+    let version;
+    let reading=false;
+    async function read() {
+        if (document.hidden || reading || !navigator.onLine) return;
+        reading=true;
+        try {
+            const { revision } = await request('github/revision');
+            if (version && revision!==version && await refresh()===false) return;
+            version=revision;
+        } catch {} finally { reading=false; }
+    }
+    read();
+    setInterval(read,12000);
+    document.addEventListener('visibilitychange',read);
+    window.addEventListener('online',read);
+}
+
+export function githubActivity({ topic, user, aside, comments, request, notice, challenge, button, time,
+    confirmAction, number, onRefresh }) {
     const owner = user?.id === topic.owner;
     const admin = Boolean(user?.admin);
     if (!owner && !admin && !topic.tracking) return;
     const box = el('section','panel sync-panel stack');
     const links = el('div','sync-targets',el('div','sk-lines',el('span','skeleton sk-long'),el('span','skeleton sk-medium')));
-    const pending = el('span','sync-count');
-    const feed = el('section','panel sync-feed');
-    feed.hidden = true;
-    const discussion = el('div','sync-messages');
-    const pages = el('div','line sync-pages');
-    let active = 1;
+    let refreshOnLoad = false;
     let sequence = 0;
     let delayed;
     let interval = 2000;
     let watching = false;
-    box.append(el('div','heading',el('h2','sync-heading',mark(),'GitHub关联'),button('刷新','ghost',() => load(active))), links);
+    box.append(el('div','heading',el('h2','sync-heading',mark(),'GitHub关联'),button('刷新','ghost',() => {
+        refreshOnLoad = true;
+        return load();
+    })), links);
     aside.append(box);
-    const legend = el('small','sync-vote-hint','表情总数包含本站和GitHub的回应。本站同类表情会合并为一枚机器人表情。小丑、代码审核和行内评论的表情仅在本站显示。');
-    feed.append(el('div','heading',el('h2','sync-heading',mark(),'GitHub动态'),pending), legend, discussion, pages);
-    comments.prepend(feed);
-
     async function act(item, action, label, description) {
         if (!await confirmAction(label + '？', description, label)) return;
         await request('github/bind', { topic: topic.topic, link: item.id, action });
@@ -164,6 +174,15 @@ export function githubActivity({ topic, user, aside, comments, selectReply, requ
         const tile = el('article','sync-target',el('div','heading',heading,state));
         if (item.title) tile.append(el('div','sync-title',item.title));
         if (item.labels?.length) tile.append(githubLabels(item.labels));
+        if (item.milestone) tile.append(el('small','sync-milestone','里程碑 - '+item.milestone));
+        if (item.total>0) {
+            const gauge=el('progress','sync-meter');
+            gauge.max=item.total;
+            gauge.value=item.done;
+            gauge.setAttribute('aria-label','GitHub任务完成度');
+            const percent=Math.floor(item.done*100/item.total);
+            tile.append(el('div','sync-completion',el('small','','任务进度 '+item.done+' / '+item.total+'（'+percent+'%）'),gauge));
+        }
         if (item.failure) tile.append(el('small','sync-warning',problems[item.failure] || '暂未同步'));
         if (item.waiting) tile.append(el('small','',item.waiting + '条消息等待同步'));
         if (item.checked) tile.append(el('small','','已同步 ',time(item.checked)));
@@ -182,37 +201,19 @@ export function githubActivity({ topic, user, aside, comments, selectReply, requ
         return tile;
     }
 
-    function message(item) {
-        const caption = (item.target === 'pull' ? 'PR' : 'Issue') + ' #' + item.number + ' - ' + kinds[item.kind];
-        const meta = el('div','line sync-message-meta',el('strong','',item.author),external(item.url,caption),time(item.created));
-        const actions = el('div','reply-actions');
-        if (user || item.reactions?.length || Object.keys(item.githubReactions || {}).length) {
-            actions.append(reactionBar(item,{
-                react:user && ((message,kind,active,source) => request('reaction',{ topic:topic.topic, message, kind, active, source })),
-                failure
-            }));
-        }
-        if (user) actions.append(button('回复','ghost reply-button',() => selectReply({
-            githubId:item.id, source:item.source, name:item.author + '（GitHub）'
-        })));
-        const article = el('article','sync-message',meta,githubBody(item.body));
-        if (actions.childElementCount) article.append(actions);
-        return article;
-    }
-
     function schedule() {
         clearTimeout(delayed);
         if (!watching || document.hidden || !box.isConnected) return;
-        delayed = setTimeout(() => load(active, true), interval);
+        delayed = setTimeout(() => load(true), interval);
         interval = Math.min(30000,Math.round(interval * 1.4));
     }
 
     document.addEventListener('visibilitychange',() => {
         if (document.hidden) clearTimeout(delayed);
-        else if (watching && box.isConnected) load(active,true);
+        else if (watching && box.isConnected) load(true);
     });
 
-    async function load(page = 1, silent = false) {
+    async function load(silent = false) {
         clearTimeout(delayed);
         const seq = ++sequence;
         if (!silent) {
@@ -222,10 +223,8 @@ export function githubActivity({ topic, user, aside, comments, selectReply, requ
         const waiting = [...comments.querySelectorAll('.reply .sync-receipts[data-pending]')];
         const posts = waiting.map(el => el.closest('.reply').id.slice(5)).join(',');
         try {
-            const data = await request('topics/' + topic.topic + '/github?page=' + page + (posts ? '&posts=' + posts : ''));
+            const data = await request('topics/' + topic.topic + '/github?summary=1' + (posts ? '&posts=' + posts : ''));
             if (seq !== sequence) return;
-            if (page > 1 && !data.messages.length) return load(page - 1);
-            active = page;
             topic.issueNumber = data.issueNumber;
             topic.pendingIssue = data.links.some(item => item.automatic && !item.number && item.status === 'queued');
             number.textContent = feedbackNumber(topic);
@@ -240,18 +239,8 @@ export function githubActivity({ topic, user, aside, comments, selectReply, requ
             if (!silent || !links.contains(document.activeElement)) {
                 reveal(links,...(data.links.length ? data.links.map(target) : [el('p','hint','尚未关联Issue或PR。')]));
             }
-            if (silent && (discussion.contains(document.activeElement) || discussion.querySelector('[aria-busy=true]') ||
-                discussion.contains(getSelection()?.anchorNode))) return;
-            feed.hidden = !data.messages.length;
-            if (!feed.hidden) {
-                pending.textContent = '第' + page + '页';
-                const top = silent ? discussion.scrollTop : 0;
-                discussion.replaceChildren(...data.messages.map(message));
-                pages.replaceChildren();
-                if (page > 1) pages.append(button('上一页','ghost',() => load(page - 1)));
-                if (data.more) pages.append(button('下一页','ghost',() => load(page + 1)));
-                discussion.scrollTop = top;
-            }
+            if (refreshOnLoad || (silent && !watching)) await onRefresh();
+            refreshOnLoad = false;
         } catch {
             if (seq !== sequence) return;
             if (topic.pendingIssue || waiting.length) watching = true;
@@ -285,5 +274,9 @@ export function githubActivity({ topic, user, aside, comments, selectReply, requ
         box.append(el('div','sync-bind rule',input,
             el('small','','仅支持OsmiumRemote/Osmium。关联后，后续公开留言和进度将同步到GitHub。'),bind));
     }
+    watchGithub(request,() => {
+        if (watching || links.contains(document.activeElement)) return false;
+        return load(true);
+    });
     load();
 }

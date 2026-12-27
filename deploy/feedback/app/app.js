@@ -4,7 +4,10 @@ import { contributor, featuredTag, profileMenu, mentionEditor } from './communit
 import { markedText, referencePicker } from './references.js';
 import { replyTree, reactionBar } from './replies.js';
 import { bindEffects } from './effects.js';
-import { githubActivity, githubLabels, issueOption, feedbackNumber, githubBody, githubSource } from './tracking.js';
+import { githubActivity, githubLabels, issueOption, feedbackNumber, githubBody, githubSource, githubAuthor, watchGithub } from './tracking.js';
+import { pager, pageAddress, rememberList, returnToList, sizeOf } from './pagination.js';
+import { translator } from './translate.js';
+import { bindSelection, replyMarkdown } from './selection.js';
 
 const $ = id => document.getElementById(id);
 bindEffects($('pointer-effects'));
@@ -178,7 +181,6 @@ function picker(name, options, initial, prompt, label) {
     menu.hidden = true;
     menu.setAttribute('role', 'listbox');
     menu.setAttribute('aria-label', label);
-    document.body.append(menu);
     const rows = entries.map(([key, title], index) => {
         const row = el('div', 'choice-option', title);
         if (name === 'state' && key) row.dataset.state = key;
@@ -231,6 +233,7 @@ function picker(name, options, initial, prompt, label) {
     function close() {
         if (menu.hidden) return;
         menu.hidden = true;
+        menu.remove();
         trigger.setAttribute('aria-expanded', 'false');
         trigger.removeAttribute('aria-activedescendant');
         document.removeEventListener('pointerdown', dismiss, true);
@@ -244,6 +247,7 @@ function picker(name, options, initial, prompt, label) {
         if (!menu.hidden) return;
         collapsePicker?.();
         collapsePicker = close;
+        document.body.append(menu);
         menu.hidden = false;
         trigger.setAttribute('aria-expanded', 'true');
         position();
@@ -280,7 +284,10 @@ function picker(name, options, initial, prompt, label) {
         event.preventDefault();
     };
     select(Math.max(0, entries.findIndex(([key]) => initial === key)), false);
-    return { root, field, trigger };
+    return { root, field, trigger, update(value) {
+        const index = entries.findIndex(([key]) => key===value);
+        if (index>=0) select(index,false);
+    } };
 }
 function editorField(label, input, choice = null) {
     const control = choice?.trigger ?? input;
@@ -418,17 +425,8 @@ async function request(path, data = null) {
         return json;
     } finally { clearTimeout(timeout); }
 }
-function pagination(current, more) {
-    if (current === 1 && !more) return null;
-    const to = n => {
-        const url = new URL(location.href);
-        url.hash = '';
-        url.searchParams.delete('post');
-        url.searchParams.set('page', String(n));
-        return url.pathname + url.search;
-    };
-    return el('div', 'pages', current > 1 ? link(to(current - 1), '上一页', 'btn') : null,
-        '第' + current + '页', more ? link(to(current + 1), '下一页', 'btn') : null);
+function pagination(view) {
+    return pager(view,picker,'listing',(page,size) => location.assign(pageAddress(page,size)));
 }
 function guide(suggest = false) {
     const step = (title, info) => el('li', '', el('strong', '', title), el('p', '', info));
@@ -457,9 +455,10 @@ async function list() {
     search.setAttribute('aria-label', search.placeholder);
     const category = picker('category', categories, params.get('category'), '全部分类', '筛选分类');
     const kind = category.field.value;
-    const platform = picker('platform', kind === 'issue' ? platforms : targets, params.get('platform'), '全部平台', '筛选平台');
+    const platform = picker('platform', targets, params.get('platform'), '全部平台', '筛选平台');
     const progress = kind === 'issue' ? states : kind && kind !== 'github' ? suggestionStates : allStates;
-    const state = picker('state', progress, params.get('state'), '全部进度', '筛选进度');
+    const groups = { open:'开放中', ended:'已关闭或结束', all:'全部进度' };
+    const state = picker('state', { ...groups,...progress }, params.get('state') || 'open', null, '筛选进度');
     const controls = el('form', 'tools', search, category.root, platform.root, state.root, submit('搜索'));
     controls.noValidate = true;
     controls.action = path;
@@ -467,13 +466,16 @@ async function list() {
     controls.onsubmit = () => controls.querySelector('[type="submit"]').setAttribute('aria-busy', 'true');
     controls.onchange = event => {
         if (event.target === category.field && category.field.value === 'issue') {
-            if (!Object.hasOwn(states, state.field.value)) state.field.value = '';
-            if (platform.field.value === 'general') platform.field.value = '';
+            if (!Object.hasOwn(states,state.field.value) && !Object.hasOwn(groups,state.field.value)) state.field.value = 'open';
         }
         if (event.target !== search) controls.requestSubmit();
     };
     const filter = path === '/' ? 'all' : path.slice(1);
-    const qs = new URLSearchParams({ filter, page, q: search.value, category: kind, state: state.field.value, platform: platform.field.value });
+    const pageSize = sizeOf('listing');
+    const perPage = el('input');
+    Object.assign(perPage,{type:'hidden',name:'pageSize',value:String(pageSize)});
+    controls.append(perPage);
+    const qs = new URLSearchParams({ filter, page, pageSize, q: search.value, category: kind, state: state.field.value, platform: platform.field.value });
     if (historyView) {
         const saved = el('input');
         Object.assign(saved, { type: 'hidden', name: 'history', value: '1' });
@@ -501,28 +503,43 @@ async function list() {
         };
         column.prepend(el('div', 'line feature-tabs', tab('当前精选', false), tab('历史精选', true)));
     }
-    const suggesting = Boolean(kind && kind !== 'issue');
+    const suggesting = Boolean(kind && kind !== 'issue' && kind !== 'github');
     reveal(main, heading, el('div', 'layout', column, guide(suggesting)));
     loadBanner();
-    const { items, more, avatars, contributors } = await request('topics?' + qs);
-    const rows = items.map(row => {
-        const a = link('/d/' + row.topic, '', 'row');
-        const tags = el('div', 'details', categoryTag(row.category), githubSource(row), el('span', '', feedbackNumber(row)), el('span', '', targets[row.platform]),
-            el('span', 'author-name', row.author, contributor(contributors, row.owner)),
-            el('span', '', (Math.max(0, row.count - 1) + (row.githubCount || 0)) + '条回复'), time(featured ? row.featuredAt : row.updated));
-        const badge = row.featured || historyView ? featuredTag(row.featured) : null;
-        const tile = el('div', 'tile', el('h3', '', badge, row.title), tags, githubLabels(row.githubLabels,4));
-        a.append(tile, stateTag(row.state, row.category));
-        authorAvatar(avatars?.[row.owner], row.author, tile);
-        return a;
+    let previous='';
+    const pagesHost=el('div','page-host');
+    column.append(pagesHost);
+    async function showItems() {
+        const listing = await request('topics?' + qs);
+        const signature=JSON.stringify(listing);
+        if (signature===previous) return;
+        previous=signature;
+        const { items, avatars, contributors, githubAuthors } = listing;
+        rememberList(listing.page,listing.pageSize);
+        const rows = items.map(row => {
+            const profile = githubAuthors?.[row.githubUser];
+            const a = link('/d/' + row.topic, '', 'row');
+            const tags = el('div', 'details', categoryTag(row.category), githubSource(row), el('span', '', feedbackNumber(row)), el('span', '', targets[row.platform]),
+                el('span', 'author-name', row.importedNumber ? githubAuthor(profile,row.author,false) : row.author, contributor(contributors, row.owner)),
+                el('span', '', (Math.max(0, row.count - 1) + (row.githubCount || 0)) + '条回复'), time(featured ? row.featuredAt : row.updated));
+            const badge = row.featured || historyView ? featuredTag(row.featured) : null;
+            const tile = el('div', 'tile', el('h3', '', badge, row.title), tags, githubLabels(row.githubLabels,4));
+            a.append(tile, stateTag(row.state, row.category));
+            authorAvatar(row.importedNumber ? profile?.avatar : avatars?.[row.owner], profile?.name || row.author, tile);
+            return a;
+        });
+        if (!rows.length) rows.push(el('div', 'empty', el('div', 'empty-icon'), el('h2', '', suggesting ? '暂无符合条件的建议' : featured ? '暂无精选问题' : '暂时没有反馈'),
+            el('p', '', search.value || kind || state.field.value || platform.field.value ? '试试其他关键词或筛选条件。' :
+                featured ? '管理员精选的问题会展示在这里。' :
+                path === '/following' ? '在反馈详情中选择关注，即可在这里追踪进度。' : '遇到了问题？可以在这里提交反馈。')));
+        reveal(results, el('section', 'panel list', ...rows));
+        pagesHost.replaceChildren(pagination(listing));
+    }
+    await showItems();
+    watchGithub(request,() => {
+        if (column.contains(document.activeElement) || column.contains(getSelection()?.anchorNode)) return false;
+        return showItems();
     });
-    if (!rows.length) rows.push(el('div', 'empty', el('div', 'empty-icon'), el('h2', '', suggesting ? '暂无符合条件的建议' : featured ? '暂无精选问题' : '暂时没有反馈'),
-        el('p', '', search.value || kind || state.field.value || platform.field.value ? '试试其他关键词或筛选条件。' :
-            featured ? '管理员精选的问题会展示在这里。' :
-            path === '/following' ? '在反馈详情中选择关注，即可在这里追踪进度。' : '遇到了问题？可以在这里提交反馈。')));
-    reveal(results, el('section', 'panel list', ...rows));
-    const pager = pagination(page, more);
-    if (pager) column.append(pager);
 }
 function logLabel(log) {
     return el('div', '', el('div', '', roles[log.role], ' - ', time(log.at)),
@@ -831,7 +848,9 @@ async function communityList(moderation) {
     if (moderation && !session.user.admin) throw new Error('denied');
     const title = moderation ? '小黑屋' : '@我的';
     document.title = title + ' - Osmium反馈社区';
-    const { items, more, avatars, contributors } = await request((moderation ? 'moderation' : 'mentions') + '?page=' + page);
+    const listing = await request((moderation ? 'moderation' : 'mentions') + '?page=' + page + '&pageSize=' + sizeOf('listing'));
+    const { items, avatars, contributors } = listing;
+    if (!moderation) rememberList(listing.page,listing.pageSize);
     const rows = items.map(item => {
         if (moderation) {
             const identity = el('div', 'tile', el('h3', '', item.name), el('div', 'details',
@@ -839,7 +858,7 @@ async function communityList(moderation) {
             const release = button('解除限制', '', async () => {
                 if (!await confirmAction('解除对' + item.name + '的限制？', '该用户可重新登录，原有帖子和回复将重新显示。', '解除限制')) return;
                 await request('suspend', { user: item.id, suspended: false });
-                if (items.length === 1 && page > 1) location.replace('/moderation?page=' + (page - 1));
+                if (items.length === 1 && listing.page > 1) location.replace(pageAddress(listing.page-1,listing.pageSize));
                 else location.reload();
             });
             return el('div', 'row', identity, release);
@@ -853,7 +872,7 @@ async function communityList(moderation) {
     if (!rows.length) rows.push(el('section', 'empty', el('h2', '', moderation ? '暂无受限用户' : '暂时没有人提到你')));
     reveal(main, link('/', '← 返回反馈列表', 'back'),
         el('section', 'skyline compact heading', el('h1', '', title)),
-        el('div', 'stack', el('section', 'panel list', ...rows), pagination(page, more)));
+        el('div', 'stack', el('section', 'panel list', ...rows), pagination(listing)));
     loadBanner();
 }
 function watchImages(topicId, currentPage) {
@@ -862,8 +881,8 @@ function watchImages(topicId, currentPage) {
         if (!pending()) return;
         if (!document.hidden) {
             try {
-                const data = await request('topics/' + topicId + '?page=' + currentPage());
-                const images = new Map(data.replies.map(reply => [String(reply.id), reply.images]));
+                const data = await request('topics/' + topicId + '?' + currentPage());
+                const images = new Map(data.replies.filter(reply => !reply.githubId).map(reply => [String(reply.id), reply.images]));
                 images.set(String(data.topic.first_post_id), data.topic.images);
                 for (const gallery of main.querySelectorAll('.photos[data-post]')) {
                     const post = gallery.dataset.post;
@@ -883,30 +902,42 @@ function watchImages(topicId, currentPage) {
     if (pending()) setTimeout(refresh, 5000);
 }
 async function thread(topicId) {
-    const query = new URLSearchParams({ page });
-    const wanted = address.searchParams.get('post');
-    if (/^[0-9]{1,12}$/.test(wanted || '')) query.set('post', wanted);
+    const query = new URLSearchParams({ page, pageSize:sizeOf('thread') });
+    const focusKey = address.searchParams.has('post') ? 'post' : 'github';
+    const wanted = address.searchParams.get(focusKey);
+    if (/^[0-9]{1,12}$/.test(wanted || '')) query.set(focusKey, wanted);
     const data = await request('topics/' + topicId + '?' + query);
     const t = data.topic;
     const suggest = Object.hasOwn(suggestions, t.category);
     const progress = suggest ? suggestionStates : states;
     document.title = feedbackNumber(t) + ' ' + t.title + ' - Osmium反馈社区';
-    const author = el('strong', '', t.author);
+    const profile = data.githubAuthors?.[t.githubUser];
+    const author = t.importedNumber ? githubAuthor(profile,t.author) : el('strong', '', t.author);
     const meta = el('div', 'avatarline', author, contributor(data.contributors, t.owner),
         t.admin ? el('span', 'badge', '管理员') : null, githubSource(t,true), time(t.created));
     const featured = featuredTag();
     featured.hidden = !t.featured;
     const number = el('small', '', feedbackNumber(t));
-    const react = session.user && ((post, kind, active) => request('reaction', { topic: topicId, post, kind, active }));
+    const react = session.user && ((post,kind,active,source) => request('reaction',{
+        topic:topicId,kind,active,...(source ? {message:post,source} : {post})
+    }));
+    const title = el('h1','topic-title',t.title);
+    let articleBody = t.importedNumber ? githubBody(t.body) : formattedBody(t.body,data.documents,suggest);
+    const status = stateTag(t.state,t.category);
     const details = el('section', 'panel stack',
-        el('div', 'tags', categoryTag(t.category), stateTag(t.state, t.category), featured,
+        el('div', 'tags', categoryTag(t.category), status, featured,
             el('span', 'platform', [targets[t.platform], t.version].filter(Boolean).join(' ')), number),
-        el('h1', 'topic-title', t.title), meta, t.importedNumber ? githubBody(t.body) : formattedBody(t.body, data.documents, suggest),
+        title, meta, articleBody,
         t.importedNumber ? null : githubCards(t.github, t.body), imageGallery(t.images, t.first_post_id));
-    authorAvatar(data.avatars?.[t.owner], t.author, author);
+    authorAvatar(t.importedNumber ? profile?.avatar : data.avatars?.[t.owner],profile?.name || t.author,author);
+    const postTools = el('div','reply-actions');
+    if (t.tracking) postTools.title='支持同步的表情由社区机器人合并发送至GitHub，小丑表情仅在本站显示。';
     if (react || t.reactions?.length || Object.keys(t.githubReactions || {}).length) {
-        details.append(reactionBar({ id:t.first_post_id, reactions:t.reactions, githubReactions:t.githubReactions }, { react, failure }));
+        postTools.append(reactionBar({ id:t.first_post_id, reactions:t.reactions, githubReactions:t.githubReactions }, { react, failure }));
     }
+    details.append(postTools);
+    const contents = [title,articleBody];
+    translator(postTools,details,contents,picker);
     if (session.user) {
         const actions = el('div', 'line rule');
         if (t.hasLogs) actions.append(button('查看脱敏日志', '', () => showLogs('topics/' + topicId + '/logs', { topic: topicId })));
@@ -923,17 +954,30 @@ async function thread(topicId) {
         t.followed = !t.followed;
         follow.textContent = t.followed ? '取消关注' : '关注进度';
     });
-    const aside = el('aside', 'aside stack', el('div', 'panel',
-        el('div', 'heading', el('h2', '', '处理进度'), session.user ? follow : null),
-        el('ol', 'timeline', ...data.changes.map(c => {
-            const step = el('li', '', el('strong', '', progress[c.state]), time(c.created));
-            if (c.number) step.append(el('small','sync-progress','GitHub ' + (c.kind === 'pull' ? 'PR' : 'Issue') + ' #' +
-                c.number + ({ closed:'已关闭', merged:'已合并', open:'已重新打开' }[c.remote_state] || '')));
-            step.dataset.state = c.state;
+    const timeline = el('ol','timeline');
+    let statePicker;
+    function refreshProgress(view) {
+        const value = view.topic.state;
+        status.dataset.state = value;
+        status.textContent = progress[value] || allStates[value];
+        if (statePicker && statePicker.field.value===t.state) statePicker.update(value);
+        t.state = value;
+        const captions = {closed:'已关闭',merged:'已合并',open:'已重新打开',label:'更新了进度标签',
+            ready:'正在审核',draft:'已转为草稿',linked:'已关联',assigned:'已分配处理人',tasks:'更新了任务进度'};
+        timeline.replaceChildren(...view.changes.map(change => {
+            const step = el('li','',el('strong','',progress[change.state] || allStates[change.state]),time(change.created));
+            if (change.number) step.append(el('small','sync-progress','GitHub ' + (change.kind==='pull' ? 'PR' : 'Issue') +
+                ' #' + change.number + (captions[change.remote_state] || '')));
+            step.dataset.state=change.state;
             return step;
-        }))));
+        }));
+    }
+    refreshProgress(data);
+    const aside = el('aside','aside stack',el('div','panel',
+        el('div','heading',el('h2','','处理进度'),session.user ? follow : null),timeline));
     if (session.user?.admin) {
         const state = picker('state', progress, t.state, null, '选择处理进度');
+        statePicker = state;
         const toggle = button(t.featured ? '取消精选' : '设为精选', '', async () => {
             const updated = await request('feature', { topic: t.topic, featured: !t.featured });
             t.featured = updated.featured;
@@ -947,8 +991,12 @@ async function thread(topicId) {
         }), toggle, link('/moderation', '小黑屋', 'btn ghost')));
     }
     let currentPage = data.page;
+    let currentSize = data.pageSize;
+    let currentView = data;
+    let sequence = 0;
     let replyTo = null;
     let selectReply;
+    let insertQuote;
     const threadReplies = el('div', 'stack');
     const comments = el('div', 'comments stack', threadReplies);
     if (session.user) {
@@ -976,9 +1024,10 @@ async function thread(topicId) {
                 form.scrollIntoView({ block: 'start', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth' });
             }
         };
+        insertQuote = replyMarkdown(form,editor,selectReply,notice,send);
         enablePublish(form, 'reply', () => {
             const attachments = log?.fields();
-            return { topic: t.topic, parent: replyTo?.id, content: form.elements.content.value,
+            return { topic: t.topic, parent: replyTo?.githubId ? undefined : replyTo?.id, content: form.elements.content.value,
                 githubReply: replyTo?.githubId, githubSource: replyTo?.source, shareGithub: Boolean(t.tracking || replyTo?.githubId),
                 supplement: owner && (!replyTo || Boolean(attachments?.logs.length)), ...attachments };
         }, t.topic);
@@ -986,28 +1035,33 @@ async function thread(topicId) {
     } else comments.append(loginPanel());
 
     function renderReplies(view) {
-        const panel = el('section', 'panel', el('h2', '', '留言与回复'));
+        currentView=view;
+        currentPage=view.page;
+        currentSize=view.pageSize;
+        const panel = el('section', 'panel reply-panel', el('h2', '', '留言与回复',el('small','reply-total',String(view.total))));
         if (!view.replies.length) panel.append(el('p', 'muted', '还没有留言。'));
         else panel.append(replyTree(view, {
             failure,
             react,
+            picker,
             actions(actions, reply, item) {
                 if (selectReply) actions.append(button('回复', 'ghost reply-button', () => selectReply(reply)));
+                if (reply.githubId) return;
                 if (reply.hasLogs) actions.append(button('查看补充日志', 'ghost', () =>
                     showLogs('topics/' + topicId + '/logs?post=' + reply.id, { topic: topicId, post: reply.id })));
                 personActions(actions, reply.authorId, reply.name, reply.admin, t.owner);
                 if (reply.canDelete) actions.append(button('删除留言', 'ghost remove-action', async () => {
                     if (!await confirmRemoval(false,t.tracking)) return;
                     await request('delete-reply', { topic: topicId, post: reply.id });
-                    if (replyTo?.id === reply.id) selectReply(null, false);
+                    if (!replyTo?.githubId && replyTo?.id === reply.id) selectReply(null, false);
                     const placeholder = el('div', 'reply sk-lines', el('span', 'skeleton sk-medium'), el('span', 'skeleton sk-long'));
                     placeholder.setAttribute('aria-hidden', 'true');
                     item.replaceWith(placeholder);
                     if (view.replies.length === 1 && !view.more) currentPage = Math.max(1, currentPage - 1);
-                    const url = '/d/' + topicId + (currentPage > 1 ? '?page=' + currentPage : '');
+                    const url = pageAddress(currentPage,currentSize);
                     history.replaceState(null, '', url);
                     try {
-                        renderReplies(await request('topics/' + topicId + '?page=' + currentPage));
+                        await updateReplies(currentPage,currentSize,true);
                         notice('留言已删除。');
                     } catch {
                         placeholder.replaceWith(link(url, '留言已删除，点击刷新回复列表', 'link'));
@@ -1016,17 +1070,50 @@ async function thread(topicId) {
             }
         }));
         threadReplies.replaceChildren(panel);
-        const pages = pagination(view.page, view.more);
-        if (pages) threadReplies.append(pages);
+        if (view.total) threadReplies.append(pager(view,picker,'thread',async (target,size) => {
+            try {
+                await updateReplies(target,size,true);
+                threadReplies.scrollIntoView({block:'start'});
+            } catch (error) { failure(error); }
+        }));
+    }
+    async function updateReplies(target=currentPage,size=currentSize,navigate=false) {
+        const serial=++sequence;
+        const view=await request('topics/'+topicId+'?'+new URLSearchParams({page:target,pageSize:size}));
+        if (serial!==sequence || !main.isConnected) return;
+        refreshProgress(view);
+        if (view.topic.importedNumber && (view.topic.body!==t.body || view.topic.title!==t.title)) {
+            t.title=view.topic.title;
+            title.textContent=t.title;
+            document.title=feedbackNumber(t)+' '+t.title+' - Osmium反馈社区';
+            t.body=view.topic.body;
+            const nextBody=githubBody(t.body);
+            nextBody.dataset.readable='topic';
+            articleBody.replaceWith(nextBody);
+            contents[1]=articleBody=nextBody;
+        }
+        if (navigate) history.replaceState(null,'',pageAddress(view.page,view.pageSize));
+        if (navigate || (!threadReplies.contains(document.activeElement) &&
+            !threadReplies.querySelector('.translate-panel:not([hidden]),[aria-busy=true]') &&
+            !threadReplies.contains(getSelection()?.anchorNode) && (view.total!==currentView.total ||
+            JSON.stringify(view.replies)!==JSON.stringify(currentView.replies) ||
+            JSON.stringify(view.githubAuthors)!==JSON.stringify(currentView.githubAuthors)))) {
+            renderReplies(view);
+        }
     }
     renderReplies(data);
-    githubActivity({ topic:t, user:session.user, aside, comments, selectReply, request, notice, challenge,
-        button, time, confirmAction, failure, reactionBar, number });
-    reveal(main, link('/', '← 返回反馈列表', 'back'), el('div', 'layout thread', details, aside, comments));
-    watchImages(topicId, () => currentPage);
-    if (wanted && $('post-' + wanted)) {
-        location.hash = 'post-' + wanted;
-        $('post-' + wanted).scrollIntoView({block: 'center'});
+    articleBody.dataset.readable='topic';
+    title.dataset.readable='topic';
+    githubActivity({ topic:t,user:session.user,aside,comments,request,notice,challenge,
+        button,time,confirmAction,number,onRefresh:updateReplies });
+    reveal(main, link(returnToList(), '← 返回反馈列表', 'back'), el('div', 'layout thread', details, aside, comments));
+    bindSelection(main,{ findReply:(id,kind) => currentView.replies.find(row =>
+        row.id===id && Boolean(row.githubId)===(kind==='github')), insertQuote, notice, picker });
+    watchImages(topicId, () => new URLSearchParams({page:currentPage,pageSize:currentSize}));
+    const focusId=focusKey+'-'+wanted;
+    if (wanted && $(focusId)) {
+        history.replaceState(null,'',location.pathname+location.search+'#'+focusId);
+        $(focusId).scrollIntoView({block:'center'});
     }
 }
 async function start() {
