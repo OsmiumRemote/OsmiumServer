@@ -1,8 +1,14 @@
 .wiki-text {
+    --wiki-emphasis:#134e99;
     max-width:100%;line-height:1.9;color:var(--vp-c-text);
     font-family:var(--vp-font);
 }
+[data-theme=dark] .wiki-text {--wiki-emphasis:#d4b3ff}
 .wiki-text :is(h1,h2,h3,h4,h5,h6,strong,dt) {font-family:var(--vp-font);font-weight:700}
+.wiki-text strong {color:var(--wiki-emphasis);letter-spacing:.025em}
+.wiki-text mark strong,.wiki-text strong mark {color:#503209}
+.wiki-text :is(strong a,a strong) {text-decoration:underline;text-underline-offset:.2em}
+@media(forced-colors:active) {.wiki-text strong {text-decoration:underline}}
 .wiki-text :is(p,li,dd) {line-height:1.9}
 .wiki-text :is(ul,ol) {padding-left:1.65em}
 .wiki-text li + li {margin-top:.42em}
@@ -77,7 +83,7 @@
 }
 .wiki-text blockquote > :first-child {margin-top:0}
 .wiki-text blockquote > :last-child {margin-bottom:0}
-.wiki-text blockquote[class] > p:first-child > strong:first-child {color:var(--callout)}
+.wiki-text blockquote[class] > p:first-child > strong:first-child {color:var(--callout,var(--wiki-accent))}
 .wiki-text .md-note {--callout:var(--wiki-accent)}
 .wiki-text .md-tip {--callout:#0e7a53}
 .wiki-text .md-important {--callout:#7743b9}
