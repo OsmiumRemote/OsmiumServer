@@ -2946,7 +2946,7 @@ ${isAndroidHint ? `<script nonce="${nonce}">
     try {
       const to = validateEmail(await decryptField(keys.dataAesKey, owner.email_enc, data.recipient));
       const actionUrl = feedbackOrigin + "/d/" + data.topic + "?post=" + data.post;
-      const description = "你的反馈“" + data.title + "”收到了管理员回复。\n\n" + data.text;
+      const description = "你的反馈" + feedbackNumber(data) + "“" + data.title + "”收到了管理员回复。\n\n" + data.text;
       const message = renderAccountEmail({ appName: "Osmium", email: to, headline: "管理员回复了你的反馈",
         subject: "Osmium反馈有新回复", description, body: description + "\n\n" + actionUrl,
         actionUrl, actionLabel: "查看反馈进度", footer: "你收到这封邮件是因为你在Osmium反馈论坛提交了问题。" });
@@ -2957,6 +2957,15 @@ ${isAndroidHint ? `<script nonce="${nonce}">
       feedbackMail.delete(id);
       return errJson(503, ERR.SMTP_SEND_FAILED);
     }
+  }
+
+  function feedbackIssue({ issueNumber }) {
+    return Number.isSafeInteger(issueNumber) && issueNumber > 0 && issueNumber <= 2147483647 ? issueNumber : null;
+  }
+
+  function feedbackNumber(data) {
+    const number = feedbackIssue(data);
+    return number ? "#" + number : "F-" + data.topic;
   }
 
   async function feedbackMention(hub, cfg, keys, data, now) {
@@ -2975,7 +2984,7 @@ ${isAndroidHint ? `<script nonce="${nonce}">
     if (!user) return okJson(ERR.OK, { skipped: true });
     if (channel === "center") {
       if (!env.LAYOUT_EXCHANGE) return errJson(503, ERR.INTERNAL_ERROR);
-      if (env.LAYOUT_EXCHANGE.recordMention(recipient, topic, post, now)) hub.broadcastMessageCenterChanged(recipient);
+      if (env.LAYOUT_EXCHANGE.recordMention(recipient, topic, post, now, feedbackIssue(data))) hub.broadcastMessageCenterChanged(recipient);
       return okJson(ERR.OK, { delivered: true, mail: Boolean(user.has_email && user.email_enc) });
     }
     if (!user.has_email || !user.email_enc) return okJson(ERR.OK, { skipped: true });
@@ -2987,7 +2996,7 @@ ${isAndroidHint ? `<script nonce="${nonce}">
     try {
       const to = validateEmail(await decryptField(keys.dataAesKey, user.email_enc, recipient));
       const actionUrl = feedbackOrigin + "/d/" + topic + "?post=" + post;
-      const description = "有人在反馈#" + topic + "的回复中提到了你。打开反馈社区即可查看这条回复。";
+      const description = "有人在反馈" + feedbackNumber(data) + "的回复中提到了你。打开反馈社区即可查看这条回复。";
       const message = renderAccountEmail({ appName: "Osmium", email: to, headline: "有人在反馈社区提到了你",
         subject: "Osmium反馈社区提及提醒", description, body: description + "\n\n" + actionUrl,
         actionUrl, actionLabel: "查看回复", footer: "每天最多发送一封提及提醒，其他提及可在消息中心查看。" });

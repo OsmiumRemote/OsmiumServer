@@ -248,7 +248,9 @@ export function openLayoutExchange(db, accountStorage, secret, mail, runtime = {
   const lastUnread = db.prepare(`SELECT seq FROM account_notices WHERE recipient=? AND seq>? AND expires>? AND is_read=0
     AND (kind<>'login_ip' OR ?) AND (kind='login_ip' OR ?) AND (kind<>'feedback_mention' OR ?) ORDER BY seq DESC LIMIT 1`);
   const addMention = db.prepare(`INSERT OR IGNORE INTO account_notices(recipient,kind,ref,created,expires)
-    VALUES(?,'feedback_mention',?,?,?)`);
+    SELECT ?,'feedback_mention',?,?,? WHERE NOT EXISTS (
+      SELECT 1 FROM account_notices WHERE kind='feedback_mention' AND (ref=? OR ref GLOB ?)
+    )`);
   const readNotice = db.prepare(`UPDATE account_notices SET is_read=1
     WHERE recipient=? AND seq=? AND expires>? AND is_read=0`);
   const hasReadNotice = db.prepare("SELECT 1 FROM account_notices WHERE recipient=? AND seq=? AND expires>? AND is_read=1");
@@ -366,17 +368,20 @@ export function openLayoutExchange(db, accountStorage, secret, mail, runtime = {
     return hasReadNotice.get(uid, seq, now) ? false : null;
   }
 
-  function recordMention(uid, topic, post, now) {
+  function recordMention(uid, topic, post, now, issueNumber) {
     const key = createHmac("sha256", secret).update("feedback-mention:" + uid + ":" + post).digest("hex");
-    return Boolean(addMention.run(uid, topic + ":" + post + ":" + key, now, now + 90 * dayMs).changes);
+    const base = topic + ":" + post + ":" + key;
+    const ref = issueNumber ? base + ":" + issueNumber : base;
+    return Boolean(addMention.run(uid, ref, now, now + 90 * dayMs, base, base + ":*").changes);
   }
 
   function mentionMessage(row, language, detail = false) {
-    const [topic, post] = row.ref.split(":");
+    const [topic, post, , issueNumber] = row.ref.split(":");
+    const number = issueNumber ? "#" + issueNumber : "F-" + topic;
     const english = language === "en";
     const title = english ? "You were mentioned in Feedback" : "有人在反馈社区提到了你";
-    const preview = english ? "You were mentioned in a reply to feedback #" + topic + "." :
-      "你在反馈#" + topic + "的回复中被提及。";
+    const preview = english ? "You were mentioned in a reply to feedback " + number + "." :
+      "你在反馈" + number + "的回复中被提及。";
     const summary = { id: -row.seq, kind: "feedback_mention", publishedAt: row.created, title, preview };
     if (!detail) return summary;
     const link = "https://feedback.osmium.org.cn/d/" + topic + "?post=" + post;
