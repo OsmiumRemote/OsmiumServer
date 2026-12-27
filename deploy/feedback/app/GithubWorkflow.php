@@ -7,18 +7,21 @@ use Illuminate\Database\ConnectionInterface;
 require_once __DIR__.'/GithubPublicText.php';
 require_once __DIR__.'/GithubReactions.php';
 require_once __DIR__.'/GithubCleanup.php';
+require_once __DIR__.'/GithubCommentCleanup.php';
 
 final class GithubWorkflow
 {
     private int $now;
     private GithubReactions $reactions;
     private GithubCleanup $cleanup;
+    private GithubCommentCleanup $comments;
 
     public function __construct(private readonly ConnectionInterface $db)
     {
         $this->now = time();
         $this->reactions = new GithubReactions($db);
         $this->cleanup = new GithubCleanup($db);
+        $this->comments = new GithubCommentCleanup($db);
     }
 
     public function handle(array $input, string $token, int $expires): array
@@ -32,6 +35,7 @@ final class GithubWorkflow
             if ($action === 'claim') return $this->claim($input);
             if (!is_string($input['id'] ?? null) || !is_string($input['lease'] ?? null)) throw new FeedbackError(422,'invalid');
             if ($action === 'cleanup') return $this->cleanup->complete($input);
+            if ($action === 'removeComment') return $this->comments->complete($input);
             $link = $this->visible()->where('l.id',$input['id'])->where('l.lease',$input['lease'])
                 ->where('l.lease_until','>',$this->now)->first();
             if (!$link) throw new FeedbackError(409,'expired');
@@ -113,7 +117,8 @@ final class GithubWorkflow
             $jobs[] = $job;
         }
         $cleanup = ($input['version'] ?? null) === 2 && !$number ? $this->cleanup->claim() : [];
-        return ['jobs'=>$jobs,'cleanup'=>$cleanup];
+        $comments = ($input['comments'] ?? false)===true ? $this->comments->claim() : [];
+        return ['jobs'=>$jobs,'cleanup'=>$cleanup,'comments'=>$comments];
     }
 
     private function syncLabels(object $link, mixed $items): bool
@@ -147,6 +152,7 @@ final class GithubWorkflow
         $visible = $this->db->table('posts')->where('id',$task->post)->where('discussion_id',$link->topic)
             ->where('is_private',0)->whereNull('hidden_at')->where('type','comment')
             ->whereNotIn('user_id',$this->db->table('feedback_suspensions')->select('user_id'))->exists();
+        if ($visible) $this->comments->sending($link,$task);
         return ['send'=>$visible];
     }
 
@@ -258,6 +264,7 @@ final class GithubWorkflow
         $queue = $this->db->table('feedback_git_outbox')->where('link',$link->id)->where('id',$task);
         $row = $queue->first();
         if ($row && $row->post && $comment) {
+            $this->comments->sent($link,$row,$comment);
             $this->db->table('feedback_git_receipts')->insert([
                 'link'=>$link->id,'post'=>$row->post,'reply'=>$row->reply,'comment'=>$comment
             ]);

@@ -50,6 +50,11 @@ $db->statement("INSERT OR IGNORE INTO feedback_git_origins(id,topic,owner,first_
     SELECT l.id,l.topic,d.user_id,d.first_post_id,l.created,l.created,l.number,l.remote_id
     FROM feedback_git_links l JOIN discussions d ON d.id=l.topic
     WHERE l.kind='issue' AND l.automatic=1 AND d.user_id=l.actor AND d.first_post_id IS NOT NULL");
+$db->statement("INSERT OR IGNORE INTO feedback_git_comment_cleanup(id,link,topic,post,number,kind,remote_id,comment,created,legacy)
+    SELECT lower(hex(randomblob(16))),r.link,l.topic,r.post,l.number,l.kind,l.remote_id,r.comment,
+        COALESCE(unixepoch(p.created_at),l.created),1
+    FROM feedback_git_receipts r JOIN feedback_git_links l ON l.id=r.link JOIN posts p ON p.id=r.post
+    WHERE l.remote_id IS NOT NULL AND p.discussion_id=l.topic AND p.number>1 AND p.type='comment'");
 if (!is_dir('/data/wiki') && !mkdir('/data/wiki', 0700)) throw new RuntimeException('Document storage unavailable');
 (new WikiStore())->install();
 if (!$db->table('feedback_sync')->where('key', 'indexed')->exists()) {

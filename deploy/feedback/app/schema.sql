@@ -199,6 +199,34 @@ CREATE TABLE IF NOT EXISTS feedback_git_receipts (
     UNIQUE (link,comment)
 );
 CREATE INDEX IF NOT EXISTS feedback_git_receipts_post ON feedback_git_receipts(post);
+CREATE TABLE IF NOT EXISTS feedback_git_comment_cleanup (
+    id TEXT PRIMARY KEY CHECK(length(id)=32),
+    link TEXT NOT NULL,
+    topic INTEGER NOT NULL,
+    post INTEGER NOT NULL,
+    number INTEGER NOT NULL CHECK(number BETWEEN 1 AND 2147483647),
+    kind TEXT NOT NULL CHECK(kind IN ('issue','pull')),
+    remote_id INTEGER NOT NULL CHECK(remote_id>0),
+    comment INTEGER UNIQUE CHECK(comment>0),
+    created INTEGER NOT NULL,
+    legacy INTEGER NOT NULL DEFAULT 0 CHECK(legacy IN (0,1)),
+    requested INTEGER,
+    due INTEGER,
+    lease TEXT,
+    lease_until INTEGER NOT NULL DEFAULT 0,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    failure TEXT,
+    done INTEGER,
+    UNIQUE(link,post)
+);
+CREATE INDEX IF NOT EXISTS feedback_git_comment_due ON feedback_git_comment_cleanup(due,lease_until) WHERE done IS NULL;
+CREATE INDEX IF NOT EXISTS feedback_git_comment_post ON feedback_git_comment_cleanup(topic,post);
+CREATE TRIGGER IF NOT EXISTS feedback_git_remove_comment BEFORE DELETE ON posts
+WHEN OLD.type='comment' AND OLD.number>1
+BEGIN
+    UPDATE feedback_git_comment_cleanup SET requested=unixepoch(),due=0
+        WHERE topic=OLD.discussion_id AND post=OLD.id AND requested IS NULL AND done IS NULL;
+END;
 CREATE TABLE IF NOT EXISTS feedback_git_transitions (
     change_id INTEGER PRIMARY KEY REFERENCES feedback_changes(id) ON DELETE CASCADE,
     kind TEXT NOT NULL,

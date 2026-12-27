@@ -24,6 +24,8 @@ final class GithubDispatch
                 AND EXISTS (SELECT 1 FROM discussions d WHERE d.id=l.topic AND d.hidden_at IS NULL AND d.is_private=0
                     AND d.user_id NOT IN (SELECT user_id FROM feedback_suspensions))
                 UNION ALL SELECT 1 FROM feedback_git_cleanup WHERE done IS NULL AND due<=unixepoch()
+                    AND lease_until<=unixepoch()
+                UNION ALL SELECT 1 FROM feedback_git_comment_cleanup WHERE done IS NULL AND due<=unixepoch()
                     AND lease_until<=unixepoch() LIMIT 1");
             if ($ready && !is_link($path)) file_put_contents($path,bin2hex(random_bytes(16)),LOCK_EX);
         } catch (Throwable) {

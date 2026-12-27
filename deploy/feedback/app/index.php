@@ -195,7 +195,7 @@ try {
     }
     $result = $forum->write($path, $payload);
     if (in_array($path,['/feedback/create','/feedback/reply','/feedback/progress','/feedback/suspend',
-        '/feedback/delete-topic','/feedback/reaction','/feedback/github/bind'],true)) {
+        '/feedback/delete-topic','/feedback/delete-reply','/feedback/reaction','/feedback/github/bind'],true)) {
         require_once __DIR__.'/GithubDispatch.php';
         GithubDispatch::signal($db,true);
     }

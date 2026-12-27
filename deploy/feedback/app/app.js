@@ -793,7 +793,8 @@ function confirmRemoval(wholeTopic, linked, automatic = false) {
         '反馈和全部回复将从社区移除，随附的图片和诊断日志也会删除。此操作无法撤销。' :
         '留言及随附的图片和诊断日志将被删除。此操作无法撤销。';
     const github = automatic ? '由本帖自动创建的GitHub Issue也会永久删除。手动关联的Issue和PR会保留。' :
-        linked ? '已同步到GitHub的公开内容会保留。' : '';
+        wholeTopic ? (linked ? '手动关联的GitHub原帖会保留。' : '') :
+        '如果这条留言已同步到GitHub，对应的机器人评论也将被删除。';
     return confirmAction(wholeTopic ? '删除这条反馈？' : '删除这条留言？', detail + github, '确认删除');
 }
 function confirmAction(title, description, accept) {
