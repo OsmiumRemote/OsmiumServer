@@ -88,3 +88,47 @@ CREATE TABLE IF NOT EXISTS wiki_state (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS wiki_sections (
+    id TEXT PRIMARY KEY,
+    title TEXT NOT NULL CHECK(length(title) BETWEEN 1 AND 24),
+    canonical TEXT NOT NULL UNIQUE,
+    icon TEXT NOT NULL,
+    created INTEGER NOT NULL
+);
+INSERT OR IGNORE INTO wiki_sections(id,title,canonical,icon,created) VALUES
+    ('guide','使用指南','使用指南','guide',0),
+    ('community','社区协作','社区协作','community',1),
+    ('more','更多文档','更多文档','more',2);
+CREATE TABLE IF NOT EXISTS wiki_section_requests (
+    id TEXT PRIMARY KEY,
+    actor INTEGER NOT NULL,
+    title TEXT NOT NULL CHECK(length(title) BETWEEN 1 AND 24),
+    canonical TEXT NOT NULL,
+    icon TEXT NOT NULL,
+    summary TEXT NOT NULL,
+    status TEXT NOT NULL CHECK(status IN ('pending','approved','rejected','cancelled')),
+    created INTEGER NOT NULL,
+    reviewer INTEGER,
+    reviewed INTEGER,
+    reason TEXT
+);
+CREATE UNIQUE INDEX IF NOT EXISTS wiki_section_pending ON wiki_section_requests(canonical) WHERE status='pending';
+CREATE INDEX IF NOT EXISTS wiki_section_queue ON wiki_section_requests(status,created DESC,id);
+CREATE INDEX IF NOT EXISTS wiki_section_actor ON wiki_section_requests(actor,created DESC,id);
+CREATE TABLE IF NOT EXISTS wiki_proposal_sections (
+    proposal TEXT PRIMARY KEY REFERENCES wiki_proposals(id) ON DELETE CASCADE,
+    section TEXT NOT NULL REFERENCES wiki_sections(id)
+);
+CREATE TABLE IF NOT EXISTS wiki_page_sections (
+    slug TEXT PRIMARY KEY,
+    section TEXT NOT NULL REFERENCES wiki_sections(id),
+    actor INTEGER NOT NULL,
+    changed INTEGER NOT NULL
+);
+CREATE VIEW IF NOT EXISTS wiki_directory AS
+SELECT p.slug,p.current,coalesce(s.section,CASE
+    WHEN p.slug='guide' THEN 'guide'
+    WHEN p.slug IN ('community','contributing') THEN 'community'
+    ELSE 'more'
+END) AS section
+FROM wiki_pages p LEFT JOIN wiki_page_sections s ON s.slug=p.slug;

@@ -16,6 +16,7 @@ require_once __DIR__.'/Diagnostics.php';
 require_once __DIR__.'/Community.php';
 require_once __DIR__.'/Documents.php';
 require_once __DIR__.'/WikiNotes.php';
+require_once __DIR__.'/WikiSections.php';
 
 final class Forum
 {
@@ -27,6 +28,7 @@ final class Forum
     use Community;
     use Documents;
     use WikiNotes;
+    use WikiSections;
     use DispatchEventsTrait;
 
     public const ORIGIN = 'https://feedback.osmium.org.cn';
@@ -185,18 +187,23 @@ final class Forum
         $this->cookie($token, $expires);
     }
 
-    public function sessionInfo(): array
+    public function sessionInfo(bool $documents = false): array
     {
         if (!$this->actor) return ['user' => null];
-        $draft = $this->readDraft();
-        $draft['logs'] = $this->logSummaries($draft['logs']);
-        return [
+        $info = [
             'user' => ['id' => $this->actor->id, 'name' => $this->identity['name'] ?: 'Osmium-'.$this->actor->id,
                 'avatar' => $this->identity['avatar'] ?? null, 'admin' => $this->admin],
             'csrf' => $this->bridge->csrf($this->session->sid),
-            'captcha' => $this->identity['captcha'],
-            'draft' => $draft
+            'captcha' => $this->identity['captcha']
         ];
+        if ($documents) {
+            $info['user']['sectionRole'] = $this->sectionRole();
+        } else {
+            $draft = $this->readDraft();
+            $draft['logs'] = $this->logSummaries($draft['logs']);
+            $info['draft'] = $draft;
+        }
+        return $info;
     }
 
     public function validateWrite(string $csrf): void
@@ -248,6 +255,9 @@ final class Forum
         if ($path === '/feedback/docs/review') return $this->reviewDocument($input);
         if ($path === '/feedback/docs/notes') return $this->suggestDocumentText($input);
         if ($path === '/feedback/docs/notes/review') return $this->reviewDocumentNote($input);
+        if ($path === '/feedback/docs/sections') return $this->submitSection($input);
+        if ($path === '/feedback/docs/sections/review') return $this->reviewSection($input);
+        if ($path === '/feedback/docs/sections/move') return $this->moveDocument($input);
         if ($path === '/feedback/delete-reply') return $this->remove($input, false);
         if ($path === '/feedback/delete-topic') return $this->remove($input, true);
         if ($path === '/feedback/create' || $path === '/feedback/reply') return $this->post($path, $input);

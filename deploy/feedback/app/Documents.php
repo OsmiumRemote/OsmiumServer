@@ -25,12 +25,14 @@ trait Documents
         $query = trim($query);
         $page = $this->communityPage($params);
         $docs = $this->documents();
-        $items = $docs->rows("SELECT p.slug,r.title,r.created,r.revision FROM wiki_pages p
-            JOIN wiki_revisions r ON p.current=r.seq
+        $items = $docs->rows("SELECT p.slug,r.title,r.created,r.revision,p.section FROM wiki_directory p
+            JOIN wiki_revisions r ON p.current=r.seq JOIN wiki_sections s ON s.id=p.section
             WHERE ?='' OR instr(lower(r.title),lower(?))>0 OR instr(p.slug,lower(?))>0 OR instr(lower(r.markdown),lower(?))>0
-            ORDER BY p.slug='guide' DESC,r.created DESC,p.slug LIMIT 31 OFFSET ?",
-            [$query,$query,$query,$query,($page-1)*30]);
-        return ['items' => array_slice($items, 0, 30), 'more' => count($items) > 30];
+                OR instr(lower(s.title),lower(?))>0
+            ORDER BY s.id='more',s.created,s.rowid,p.slug='guide' DESC,p.slug='community' DESC,
+                p.slug='contributing' DESC,r.created DESC,p.slug LIMIT 31 OFFSET ?",
+            [$query,$query,$query,$query,$query,($page-1)*30]);
+        return ['items' => array_slice($items, 0, 30), 'more' => count($items)>30, 'sections' => $this->directorySections()];
     }
 
     private function localCredits(array $authors): array
@@ -88,8 +90,9 @@ trait Documents
         $row = $revision === $current['revision'] ? $current :
             $wiki->first('SELECT * FROM wiki_revisions WHERE slug=? AND revision=?', [$slug,$revision]);
         if (!$row) throw new FeedbackError(404, 'missing');
+        $section = $wiki->first('SELECT section FROM wiki_directory WHERE slug=?', [$slug]);
         return ['slug' => $slug, 'title' => $row['title'], 'markdown' => $row['markdown'], 'created' => $row['created'],
-            'revision' => $row['revision'], 'current' => $current['revision']];
+            'revision' => $row['revision'], 'current' => $current['revision'], 'section' => $section['section'] ?? null];
     }
 
     public function documentHistory(string $slug, array $params): array
@@ -168,6 +171,8 @@ trait Documents
         }
         $base = $input['base'] ?? '';
         if (!is_string($base) || ($base !== '' && !preg_match('/^[0-9a-f]{40}$/D', $base))) throw new FeedbackError(422, 'invalid');
+        if ($base !== '' && isset($input['section'])) throw new FeedbackError(403, 'denied');
+        $section = $base === '' ? $this->sectionId($input['section'] ?? 'more') : null;
         $resolve = $input['resolveNote'] ?? null;
         if ($resolve !== null && (!$this->admin || !is_array($resolve))) throw new FeedbackError(403, 'denied');
         $this->verifyDocumentRequest($input);
@@ -176,7 +181,7 @@ trait Documents
         $now = time();
         $actor = $this->actor->id;
         $status = $this->admin ? 'queued' : 'pending';
-        return $wiki->transaction(function () use ($slug,$title,$base,$markdown,$summary,$actor,$id,$wiki,$status,$now,$resolve) {
+        return $wiki->transaction(function () use ($slug,$title,$base,$markdown,$summary,$actor,$id,$wiki,$status,$now,$resolve,$section) {
             $current = $wiki->current($slug);
             if (($current['revision'] ?? '') !== $base) throw new FeedbackError(409, 'conflict');
             if (($current['markdown'] ?? '') === $markdown) throw new FeedbackError(422, 'unchanged');
@@ -185,6 +190,7 @@ trait Documents
             $wiki->run('INSERT INTO wiki_proposals(id,slug,title,base,markdown,summary,actor,status,created,reviewed,reviewer)
                 VALUES(?,?,?,?,?,?,?,?,?,?,?)', [$id,$slug,$title,$base,$markdown,$summary,$actor,$status,$now,
                     $this->admin ? $now : null,$this->admin ? $actor : null]);
+            if ($section !== null) $wiki->run('INSERT INTO wiki_proposal_sections(proposal,section) VALUES(?,?)', [$id,$section]);
             if ($resolve !== null) $this->linkDocumentNote($resolve, $slug, $id);
             return ['id' => $id, 'status' => $status];
         });
@@ -233,10 +239,12 @@ trait Documents
                 [...$args,$params['id']]);
             if (!$row) throw new FeedbackError(404, 'missing');
             $row['previous'] = $wiki->current($row['slug'])['markdown'] ?? '';
+            $row['section'] = $wiki->first('SELECT section FROM wiki_proposal_sections WHERE proposal=?', [$row['id']])['section'] ?? null;
             return $row;
         }
         $page = $this->communityPage($params);
-        $rows = $wiki->rows('SELECT id,slug,title,summary,status,reason,created,actor FROM wiki_proposals WHERE '.$where.
+        $rows = $wiki->rows('SELECT id,slug,title,summary,status,reason,created,actor,
+            (SELECT section FROM wiki_proposal_sections WHERE proposal=wiki_proposals.id) AS section FROM wiki_proposals WHERE '.$where.
             ' ORDER BY created DESC,id LIMIT 21 OFFSET ?', [...$args,($page-1)*20]);
         $items = array_slice($rows, 0, 20);
         $authors = $this->localCredits(array_column($items,'actor'));

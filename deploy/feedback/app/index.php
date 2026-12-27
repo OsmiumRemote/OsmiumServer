@@ -121,12 +121,13 @@ try {
     }
     if ($upload) respond($forum->uploadImage($_SERVER['HTTP_X_CSRF_TOKEN'] ?? ''));
     if ($method === 'GET') {
-        if ($path === '/feedback/session') respond($forum->sessionInfo());
+        if ($path === '/feedback/session') respond($forum->sessionInfo(($_GET['docs'] ?? '') === '1'));
         if ($path === '/feedback/moderation') respond($forum->suspensions($_GET));
         if ($path === '/feedback/mentions') respond($forum->mentionInbox($_GET));
         if ($path === '/feedback/docs') respond($forum->documentIndex($_GET));
         if ($path === '/feedback/docs/changes') respond($forum->proposals($_GET));
         if ($path === '/feedback/docs/notes') respond($forum->documentNotes($_GET));
+        if ($path === '/feedback/docs/sections') respond($forum->sectionRequests($_GET));
         if (preg_match('~^/feedback/docs/page/([a-z0-9-]{1,64})(?:/(history|credits|references))?$~D', $path, $parts)) {
             respond(match ($parts[2] ?? '') {
                 'credits' => $forum->documentCredits($parts[1], $_GET),

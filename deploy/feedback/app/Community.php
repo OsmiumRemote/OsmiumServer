@@ -84,6 +84,7 @@ trait Community
             $wiki = $this->documents();
             $wiki->transaction(function () use ($wiki, $id) {
                 $wiki->run("UPDATE wiki_proposals SET status='cancelled' WHERE actor=? AND status IN ('pending','queued')", [$id]);
+                $wiki->run("UPDATE wiki_section_requests SET status='cancelled',reviewed=? WHERE actor=? AND status='pending'", [time(),$id]);
                 $wiki->run("DELETE FROM wiki_note_exports WHERE state IN ('queued','failed') AND note IN
                     (SELECT id FROM wiki_notes WHERE actor=?)", [$id]);
                 $wiki->run("UPDATE wiki_notes SET status='cancelled',version=version+1

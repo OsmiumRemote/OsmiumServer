@@ -102,6 +102,12 @@ final class WikiSync
             }
             if ($proposal) {
                 $this->store->run("UPDATE wiki_proposals SET status='published',revision=? WHERE id=?", [$revision,$proposal['id']]);
+                if ($proposal['base'] === '') {
+                    $this->store->run('INSERT INTO wiki_page_sections(slug,section,actor,changed)
+                        SELECT ?,section,?,? FROM wiki_proposal_sections WHERE proposal=?
+                        ON CONFLICT(slug) DO UPDATE SET section=excluded.section,actor=excluded.actor,changed=excluded.changed',
+                        [$slug,$proposal['reviewer'],time(),$proposal['id']]);
+                }
                 $this->store->run("UPDATE wiki_notes SET status='resolved',reviewed=?,reviewer=?,version=version+1
                     WHERE slug=? AND status IN ('private','shared') AND EXISTS (
                         SELECT 1 FROM wiki_note_resolutions r WHERE r.proposal=? AND r.note=wiki_notes.id AND r.version=wiki_notes.version
@@ -140,6 +146,7 @@ final class WikiSync
             }
             $this->store->run('DELETE FROM wiki_pages WHERE slug NOT IN (SELECT value FROM json_each(?))',
                 [json_encode($paths, JSON_THROW_ON_ERROR)]);
+            $this->store->run('DELETE FROM wiki_page_sections WHERE slug NOT IN (SELECT slug FROM wiki_pages)');
             $this->store->run("UPDATE wiki_proposals SET status='conflict' WHERE status IN ('pending','queued','publishing')
                 AND base<>coalesce((SELECT r.revision FROM wiki_pages p JOIN wiki_revisions r ON p.current=r.seq
                     WHERE p.slug=wiki_proposals.slug),'')");
