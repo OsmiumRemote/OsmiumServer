@@ -171,6 +171,13 @@ final class WikiSync
 }
 
 umask(0077);
+if (($argv[1] ?? '')!=='once') {
+    require_once __DIR__.'/GithubDispatch.php';
+    $parent = getmypid();
+    $dispatch = pcntl_fork();
+    if ($dispatch===-1) throw new RuntimeException('Dispatch process unavailable');
+    if ($dispatch===0) GithubDispatch::listen($parent);
+}
 $store = new WikiStore('/wiki');
 $store->install();
 $github = new WikiGithub();
@@ -180,6 +187,9 @@ $comments = new WikiCommentSync($store, $github);
 $workflowKeys = new GithubActionKeys();
 $after = $retry = 0;
 do {
+    if (isset($dispatch) && pcntl_waitpid($dispatch,$status,WNOHANG)!==0) {
+        throw new RuntimeException('Dispatch process stopped');
+    }
     try {
         $refresh = $after <= time();
         $sync->cycle($refresh);

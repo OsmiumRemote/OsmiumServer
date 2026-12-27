@@ -46,6 +46,10 @@ if (!is_file('/data/config.php')) {
 }
 require __DIR__.'/bootstrap.php';
 $db->getPdo()->exec(file_get_contents(__DIR__.'/schema.sql'));
+$db->statement("INSERT OR IGNORE INTO feedback_git_origins(id,topic,owner,first_post,created,started,number,remote_id)
+    SELECT l.id,l.topic,d.user_id,d.first_post_id,l.created,l.created,l.number,l.remote_id
+    FROM feedback_git_links l JOIN discussions d ON d.id=l.topic
+    WHERE l.kind='issue' AND l.automatic=1 AND d.user_id=l.actor AND d.first_post_id IS NOT NULL");
 if (!is_dir('/data/wiki') && !mkdir('/data/wiki', 0700)) throw new RuntimeException('Document storage unavailable');
 (new WikiStore())->install();
 if (!$db->table('feedback_sync')->where('key', 'indexed')->exists()) {

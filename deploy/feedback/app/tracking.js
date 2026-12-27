@@ -32,7 +32,10 @@ export function githubReceipts(entries) {
         const name = (entry.kind === 'pull' ? 'PR' : 'Issue') + (entry.number ? ' #' + entry.number : '');
         if (entry.parent) row.append(external(entry.parent,'回复 ' + entry.author + '（GitHub）','reply-context'));
         if (entry.url) row.append(external(entry.url, name + '上的留言','reply-context'));
-        else row.append(el('small',entry.failed ? 'sync-warning' : '',name + (entry.failed ? '同步失败' : '待同步')));
+        else {
+            if (!entry.failed) row.dataset.pending = 'true';
+            row.append(el('small',entry.failed ? 'sync-warning' : 'sync-pending',name + (entry.failed ? '同步失败' : '已入队，正在同步')));
+        }
     }
     return row;
 }
@@ -76,7 +79,12 @@ export function issueOption(suggest, platform) {
     return { root, input };
 }
 
-export function githubActivity({ topic, user, aside, comments, selectReply, request, notice, challenge, button, time, confirmAction }) {
+export function feedbackNumber(row) {
+    return row.issueNumber ? '#' + row.issueNumber : row.pendingIssue ? '正在获取Issue编号' : 'F-' + row.topic;
+}
+
+export function githubActivity({ topic, user, aside, comments, selectReply, request, notice, challenge, button, time,
+    confirmAction, failure, reactionBar, number }) {
     const owner = user?.id === topic.owner;
     const admin = Boolean(user?.admin);
     if (!owner && !admin && !topic.tracking) return;
@@ -89,9 +97,13 @@ export function githubActivity({ topic, user, aside, comments, selectReply, requ
     const pages = el('div','line sync-pages');
     let active = 1;
     let sequence = 0;
+    let delayed;
+    let interval = 2000;
+    let watching = false;
     box.append(el('div','heading',el('h2','sync-heading',mark(),'GitHub关联'),button('刷新','ghost',() => load(active))), links);
     aside.append(box);
-    feed.append(el('div','heading',el('h2','sync-heading',mark(),'GitHub动态'),pending), discussion, pages);
+    const legend = el('small','sync-vote-hint','表情总数包含本站和GitHub的回应。本站同类表情会合并为一枚机器人表情。小丑、代码审核和行内评论的表情仅在本站显示。');
+    feed.append(el('div','heading',el('h2','sync-heading',mark(),'GitHub动态'),pending), legend, discussion, pages);
     comments.prepend(feed);
 
     async function act(item, action, label, description) {
@@ -105,7 +117,7 @@ export function githubActivity({ topic, user, aside, comments, selectReply, requ
         const heading = item.number ? external(repository + (item.kind === 'pull' ? '/pull/' : '/issues/') + item.number, number) :
             el('strong','',number);
         const label = item.status === 'requested' ? '待审核' : item.status === 'failed' ? '同步失败' :
-            item.status === 'queued' ? (item.number ? '等待关联' : '等待创建') :
+            item.status === 'queued' ? (item.number ? '正在关联' : '已入队，正在创建') :
             item.kind === 'pull' && item.remote_state === 'closed' ? '未合并' : feedback[item.remote_state];
         const state = el('span','sync-state',label);
         state.dataset.status = item.status === 'active' ? item.remote_state : item.status;
@@ -123,7 +135,8 @@ export function githubActivity({ topic, user, aside, comments, selectReply, requ
             } else if (owner) controls.append(button('撤回','ghost',() => act(item,'cancel','撤回申请','该申请将不再进入审核。')));
         } else if (admin || owner) {
             if (item.status === 'failed') controls.append(button('重试','ghost',() => act(item,'retry','重试同步','将重新核对关联目标并继续同步。')));
-            controls.append(button('解除关联','ghost',() => act(item,'unlink','解除关联','停止双向同步，移除本站的相关GitHub动态。GitHub上已发布的内容会保留。')));
+            controls.append(button('解除关联','ghost',() => act(item,'unlink','解除关联','停止双向同步并移除本站的相关GitHub动态。' +
+                (item.automatic ? '本帖被删除或作者被加入小黑屋时，自动创建的Issue仍将删除。' : 'GitHub上已发布的内容会保留。'))));
         }
         if (controls.childElementCount) tile.append(controls);
         return tile;
@@ -132,32 +145,81 @@ export function githubActivity({ topic, user, aside, comments, selectReply, requ
     function message(item) {
         const caption = (item.target === 'pull' ? 'PR' : 'Issue') + ' #' + item.number + ' - ' + kinds[item.kind];
         const meta = el('div','line sync-message-meta',el('strong','',item.author),external(item.url,caption),time(item.created));
-        if (user) meta.append(button('回复','ghost reply-button',() => selectReply({ githubId:item.id, name:item.author + '（GitHub）' })));
-        return el('article','sync-message',meta,el('p','sync-message-body',item.body));
+        const actions = el('div','reply-actions');
+        if (user || item.reactions?.length || Object.keys(item.githubReactions || {}).length) {
+            actions.append(reactionBar(item,{
+                react:user && ((message,kind,active,source) => request('reaction',{ topic:topic.topic, message, kind, active, source })),
+                failure
+            }));
+        }
+        if (user) actions.append(button('回复','ghost reply-button',() => selectReply({
+            githubId:item.id, source:item.source, name:item.author + '（GitHub）'
+        })));
+        const article = el('article','sync-message',meta,el('p','sync-message-body',item.body));
+        if (actions.childElementCount) article.append(actions);
+        return article;
     }
 
-    async function load(page = 1) {
+    function schedule() {
+        clearTimeout(delayed);
+        if (!watching || document.hidden || !box.isConnected) return;
+        delayed = setTimeout(() => load(active, true), interval);
+        interval = Math.min(30000,Math.round(interval * 1.4));
+    }
+
+    document.addEventListener('visibilitychange',() => {
+        if (document.hidden) clearTimeout(delayed);
+        else if (watching && box.isConnected) load(active,true);
+    });
+
+    async function load(page = 1, silent = false) {
+        clearTimeout(delayed);
         const seq = ++sequence;
-        links.setAttribute('aria-busy','true');
+        if (!silent) {
+            interval = 2000;
+            links.setAttribute('aria-busy','true');
+        }
+        const waiting = [...comments.querySelectorAll('.reply .sync-receipts[data-pending]')];
+        const posts = waiting.map(el => el.closest('.reply').id.slice(5)).join(',');
         try {
-            const data = await request('topics/' + topic.topic + '/github?page=' + page);
+            const data = await request('topics/' + topic.topic + '/github?page=' + page + (posts ? '&posts=' + posts : ''));
             if (seq !== sequence) return;
             if (page > 1 && !data.messages.length) return load(page - 1);
             active = page;
-            reveal(links,...(data.links.length ? data.links.map(target) : [el('p','hint','尚未关联Issue或PR。')]));
+            topic.issueNumber = data.issueNumber;
+            topic.pendingIssue = data.links.some(item => item.automatic && !item.number && item.status === 'queued');
+            number.textContent = feedbackNumber(topic);
+            for (const row of waiting) {
+                const post = row.closest('.reply')?.id.slice(5);
+                const updated = data.receipts?.[post];
+                if (updated?.length) row.replaceWith(githubReceipts(updated));
+                else if (row.isConnected) row.remove();
+            }
+            watching = data.links.some(item => item.status === 'queued' || (item.waiting && item.status === 'active'));
+            if (!silent || !links.contains(document.activeElement)) {
+                reveal(links,...(data.links.length ? data.links.map(target) : [el('p','hint','尚未关联Issue或PR。')]));
+            }
+            if (silent && (discussion.contains(document.activeElement) || discussion.querySelector('[aria-busy=true]') ||
+                discussion.contains(getSelection()?.anchorNode))) return;
             feed.hidden = !data.messages.length;
             if (!feed.hidden) {
                 pending.textContent = '第' + page + '页';
+                const top = silent ? discussion.scrollTop : 0;
                 discussion.replaceChildren(...data.messages.map(message));
                 pages.replaceChildren();
                 if (page > 1) pages.append(button('上一页','ghost',() => load(page - 1)));
                 if (data.more) pages.append(button('下一页','ghost',() => load(page + 1)));
-                discussion.scrollTop = 0;
+                discussion.scrollTop = top;
             }
         } catch {
-            if (seq === sequence) links.replaceChildren(el('p','hint','暂时无法加载关联，请刷新。'));
+            if (seq !== sequence) return;
+            if (topic.pendingIssue || waiting.length) watching = true;
+            if (!silent) links.replaceChildren(el('p','hint','暂时无法加载关联，请刷新。'));
         } finally {
-            if (seq === sequence) links.removeAttribute('aria-busy');
+            if (seq === sequence) {
+                links.removeAttribute('aria-busy');
+                schedule();
+            }
         }
     }
 

@@ -69,7 +69,7 @@ onMounted(() => {
         </div>
         <a v-for="row in references.items" :key="row.post" class="wiki-reference"
           :href="'/d/' + row.topic + '?post=' + row.post">
-          <span>#{{ row.topic }}</span><span>{{ row.title }}</span><WikiIcon name="chevron" />
+          <span>{{ row.issueNumber ? '#' + row.issueNumber : 'F-' + row.topic }}</span><span>{{ row.title }}</span><WikiIcon name="chevron" />
         </a>
         <button v-if="references.more || references.error" class="wiki-reference-more" :disabled="references.loading"
           @click="load(references,'references')">

@@ -6,6 +6,7 @@ use Flarum\Post\CommentPost;
 
 require __DIR__.'/bootstrap.php';
 require __DIR__.'/MentionDelivery.php';
+require_once __DIR__.'/GithubDispatch.php';
 $bridge = new Bridge();
 $forum = new Forum($db, $container->make(Client::class), $bridge);
 $mentions = new MentionDelivery($db, $bridge);
@@ -49,6 +50,7 @@ function deliver(): void
             $title = $db->table('discussions')->where('id', $mail->topic)->whereNull('hidden_at')->value('title');
             if ($post && $title) {
                 $bridge->call('notify', ['topic' => $mail->topic, 'post' => $mail->post, 'recipient' => $mail->recipient,
+                    'issueNumber'=>$db->table('feedback_git_numbers')->where('topic',$mail->topic)->value('number'),
                     'author' => $mail->author, 'text' => $post->content, 'title' => $title]);
             }
             $db->table('feedback_notifications')->where('post', $mail->post)->delete();
@@ -83,6 +85,7 @@ $failures = 0;
 do {
     $more = false;
     try {
+        GithubDispatch::signal($db);
         if ($nextClean <= time()) {
             maintenance();
             $nextClean = time() + 60;

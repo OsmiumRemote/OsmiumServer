@@ -2,9 +2,9 @@ import { el, link, authorAvatar, imageLoading, reveal } from './elements.js';
 import { githubURL, githubCards, githubLines, imageEditor, imageGallery } from './media.js';
 import { contributor, featuredTag, profileMenu, mentionEditor } from './community.js';
 import { markedText, referencePicker } from './references.js';
-import { replyTree } from './replies.js';
+import { replyTree, reactionBar } from './replies.js';
 import { bindEffects } from './effects.js';
-import { githubActivity, githubLabels, issueOption } from './tracking.js';
+import { githubActivity, githubLabels, issueOption, feedbackNumber } from './tracking.js';
 
 const $ = id => document.getElementById(id);
 bindEffects($('pointer-effects'));
@@ -507,7 +507,7 @@ async function list() {
     const { items, more, avatars, contributors } = await request('topics?' + qs);
     const rows = items.map(row => {
         const a = link('/d/' + row.topic, '', 'row');
-        const tags = el('div', 'details', categoryTag(row.category), el('span', '', '#' + row.topic), el('span', '', targets[row.platform]),
+        const tags = el('div', 'details', categoryTag(row.category), el('span', '', feedbackNumber(row)), el('span', '', targets[row.platform]),
             el('span', 'author-name', row.author, contributor(contributors, row.owner)),
             el('span', '', Math.max(0, row.count - 1) + '条回复'), time(featured ? row.featuredAt : row.updated));
         const badge = row.featured || historyView ? featuredTag(row.featured) : null;
@@ -788,12 +788,13 @@ function formattedBody(value, names, suggest) {
     return el('div', '', ...titles.map((title, i) => el('section', 'topic-section',
         el('h3', '', title), el('p', 'body', markedText(parts[i + 1], names)))));
 }
-function confirmRemoval(wholeTopic, linked) {
+function confirmRemoval(wholeTopic, linked, automatic = false) {
     const detail = wholeTopic ?
         '反馈和全部回复将从社区移除，随附的图片和诊断日志也会删除。此操作无法撤销。' :
         '留言及随附的图片和诊断日志将被删除。此操作无法撤销。';
-    return confirmAction(wholeTopic ? '删除这条反馈？' : '删除这条留言？',
-        detail + (linked ? '已同步到GitHub的公开内容会保留。' : ''), '确认删除');
+    const github = automatic ? '由本帖自动创建的GitHub Issue也会永久删除。手动关联的Issue和PR会保留。' :
+        linked ? '已同步到GitHub的公开内容会保留。' : '';
+    return confirmAction(wholeTopic ? '删除这条反馈？' : '删除这条留言？', detail + github, '确认删除');
 }
 function confirmAction(title, description, accept) {
     return new Promise(resolve => {
@@ -819,7 +820,7 @@ function personActions(actions, id, name, admin, owner) {
     }));
     if (session.user.admin) actions.append(button('加入小黑屋', 'ghost person-action', async () => {
         if (!await confirmAction('将' + name + '加入小黑屋？',
-            '该用户将退出反馈社区，无法再次登录，所有帖子和回复都会隐藏。解除限制后可恢复展示。', '加入小黑屋')) return;
+            '该用户将无法登录反馈社区，所有帖子与留言都会隐藏。其帖子自动创建的GitHub Issue将永久删除，解除限制后也不会恢复。手动关联的Issue和PR会保留。', '加入小黑屋')) return;
         await request('suspend', { user: id, suspended: true });
         leave();
     }));
@@ -894,18 +895,23 @@ async function thread(topicId) {
         t.admin ? el('span', 'badge', '管理员') : null, time(t.created));
     const featured = featuredTag();
     featured.hidden = !t.featured;
+    const number = el('small', '', feedbackNumber(t));
+    const react = session.user && ((post, kind, active) => request('reaction', { topic: topicId, post, kind, active }));
     const details = el('section', 'panel stack',
         el('div', 'tags', categoryTag(t.category), stateTag(t.state, t.category), featured,
-            el('span', 'platform', [targets[t.platform], t.version].filter(Boolean).join(' ')), el('small', '', '#' + t.topic)),
+            el('span', 'platform', [targets[t.platform], t.version].filter(Boolean).join(' ')), number),
         el('h1', 'topic-title', t.title), meta, formattedBody(t.body, data.documents, suggest),
         githubCards(t.github, t.body), imageGallery(t.images, t.first_post_id));
     authorAvatar(data.avatars?.[t.owner], t.author, author);
+    if (react || t.reactions?.length || Object.keys(t.githubReactions || {}).length) {
+        details.append(reactionBar({ id:t.first_post_id, reactions:t.reactions, githubReactions:t.githubReactions }, { react, failure }));
+    }
     if (session.user) {
         const actions = el('div', 'line rule');
         if (t.hasLogs) actions.append(button('查看脱敏日志', '', () => showLogs('topics/' + topicId + '/logs', { topic: topicId })));
         personActions(actions, t.owner, t.author, t.admin, t.owner);
         if (t.canDelete) actions.append(button('删除帖子', 'ghost remove-action', async () => {
-            if (!await confirmRemoval(true,t.tracking)) return;
+            if (!await confirmRemoval(true,t.tracking,t.automaticIssue)) return;
             await request('delete-topic', { topic: topicId });
             location.replace('/');
         }));
@@ -972,7 +978,7 @@ async function thread(topicId) {
         enablePublish(form, 'reply', () => {
             const attachments = log?.fields();
             return { topic: t.topic, parent: replyTo?.id, content: form.elements.content.value,
-                githubReply: replyTo?.githubId, shareGithub: Boolean(t.tracking || replyTo?.githubId),
+                githubReply: replyTo?.githubId, githubSource: replyTo?.source, shareGithub: Boolean(t.tracking || replyTo?.githubId),
                 supplement: owner && (!replyTo || Boolean(attachments?.logs.length)), ...attachments };
         }, t.topic);
         comments.append(form);
@@ -983,7 +989,7 @@ async function thread(topicId) {
         if (!view.replies.length) panel.append(el('p', 'muted', '还没有留言。'));
         else panel.append(replyTree(view, {
             failure,
-            react: session.user && ((post, kind, active) => request('reaction', { topic: topicId, post, kind, active })),
+            react,
             actions(actions, reply, item) {
                 if (selectReply) actions.append(button('回复', 'ghost reply-button', () => selectReply(reply)));
                 if (reply.hasLogs) actions.append(button('查看补充日志', 'ghost', () =>
@@ -1013,7 +1019,8 @@ async function thread(topicId) {
         if (pages) threadReplies.append(pages);
     }
     renderReplies(data);
-    githubActivity({ topic:t, user:session.user, aside, comments, selectReply, request, notice, challenge, button, time, confirmAction });
+    githubActivity({ topic:t, user:session.user, aside, comments, selectReply, request, notice, challenge,
+        button, time, confirmAction, failure, reactionBar, number });
     reveal(main, link('/', '← 返回反馈列表', 'back'), el('div', 'layout thread', details, aside, comments));
     watchImages(topicId, () => currentPage);
     if (wanted && $('post-' + wanted)) {

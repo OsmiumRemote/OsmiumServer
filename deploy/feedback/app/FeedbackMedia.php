@@ -162,6 +162,27 @@ trait FeedbackMedia
         return ['url' => $url, 'owner' => $parts[1], 'repo' => $parts[2], 'issue' => $issue];
     }
 
+    private function deferGithubPreviews(array $result, array $links): void
+    {
+        register_shutdown_function(function () use ($result,$links) {
+            if (function_exists('fastcgi_finish_request')) fastcgi_finish_request();
+            try {
+                $post = $result['post'] ?? $this->db->table('discussions')->where('id',$result['topic'])->value('first_post_id');
+                if (!$post || $this->suspended($this->actor->id)) return;
+                foreach ($this->githubPreviews($links) as $position=>$entry) {
+                    if (!$entry['title'] && !$entry['description'] && !$entry['thumbnail']) continue;
+                    $table = $this->db->table($position ? 'feedback_github_links' : 'feedback_github')
+                        ->where('post',$post)->where('url',$entry['url'])->where('title','');
+                    if ($position) $table->where('position',$position);
+                    $table->update($entry);
+                }
+                FeedbackCache::invalidate($result['topic']);
+            } catch (Throwable) {
+                error_log('Feedback link preview deferred');
+            }
+        });
+    }
+
     private function githubPreviews(array $links): array
     {
         $previews = [];

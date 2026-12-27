@@ -2,15 +2,39 @@
 declare(strict_types=1);
 
 require_once __DIR__.'/GithubPublicText.php';
+require_once __DIR__.'/GithubReactions.php';
 
 trait GithubTracking
 {
     private function startIssue(int $topic): void
     {
+        $id = bin2hex(random_bytes(16));
+        $created = time();
+        $first = $this->db->table('discussions')->where('id',$topic)->where('user_id',$this->actor->id)->value('first_post_id');
+        if (!$first) throw new FeedbackError(409,'trackingChanged');
         $this->db->table('feedback_git_links')->insert([
-            'id'=>bin2hex(random_bytes(16)), 'topic'=>$topic, 'actor'=>$this->actor->id,
-            'kind'=>'issue', 'automatic'=>1, 'status'=>'queued', 'created'=>time()
+            'id'=>$id, 'topic'=>$topic, 'actor'=>$this->actor->id,
+            'kind'=>'issue', 'automatic'=>1, 'status'=>'queued', 'created'=>$created
         ]);
+        $this->db->table('feedback_git_origins')->insert([
+            'id'=>$id,'topic'=>$topic,'owner'=>$this->actor->id,'first_post'=>$first,'created'=>$created
+        ]);
+    }
+
+    private function queueIssueRemoval(int $owner, ?int $topic = null): void
+    {
+        $origins = $this->db->table('feedback_git_origins as o')
+            ->join('discussions as d','d.id','=','o.topic')->where('o.owner',$owner)
+            ->whereColumn('o.owner','d.user_id')->whereColumn('o.first_post','d.first_post_id');
+        if ($topic !== null) $origins->where('o.topic',$topic);
+        $this->db->statement('INSERT OR IGNORE INTO feedback_git_cleanup(id,created)
+            SELECT o.id,? FROM feedback_git_origins o JOIN discussions d ON d.id=o.topic
+            WHERE o.owner=? AND d.user_id=o.owner AND d.first_post_id=o.first_post AND o.started IS NOT NULL
+            AND (? IS NULL OR o.topic=?)',[time(),$owner,$topic,$topic]);
+        $this->db->table('feedback_git_links')->where('automatic',1)->where('kind','issue')
+            ->whereIn('id',(clone $origins)->select('o.id'))->delete();
+        $this->db->table('feedback_git_origins')->whereNull('started')
+            ->whereIn('id',$origins->select('o.id'))->delete();
     }
 
     private function queueGithub(int $topic, ?int $post, ?int $change, ?int $reply = null): void
@@ -29,7 +53,10 @@ trait GithubTracking
                 'reply'=>$reply, 'created'=>time()
             ]);
         }
-        $this->db->table('feedback_git_links')->whereIn('id',$ids)->where('attempts',0)->update(['due'=>0]);
+        $this->db->table('feedback_git_links')->whereIn('id',$ids)->where('status','<>','failed')
+            ->where(function ($query) {
+                $query->whereNull('failure')->orWhere('failure','<>','throttled');
+            })->update(['due'=>0]);
     }
 
     private function githubReceipts(int $topic, array $postIds): array
@@ -144,15 +171,30 @@ trait GithubTracking
         foreach ($links as $link) $link->labels = json_decode($link->labels ?? '[]',true,6,JSON_THROW_ON_ERROR);
         $page = $this->communityPage($params);
         $rows = $this->db->table('feedback_git_messages as m')->join('feedback_git_links as l','l.id','=','m.link')
+            ->leftJoin('feedback_git_counts as c',function ($join) {
+                $join->on('c.link','=','m.link')->on('c.kind','=','m.kind')->on('c.remote_id','=','m.remote_id');
+            })
             ->where('l.topic',$topic)->whereNotNull('l.remote_id')->orderByDesc('m.created')->orderByDesc('m.id')
             ->offset(($page-1)*15)->limit(16)->get(['m.id','m.kind','m.author','m.body','m.created','m.updated','m.remote_id',
-                'l.kind as target','l.number']);
+                'l.kind as target','l.number','m.link','c.totals']);
         $messages = $rows->take(15)->values();
+        $reactions = $this->reactions($topic,$messages->pluck('id')->all(),true);
         foreach ($messages as $message) {
             $message->url = GithubPublicText::target($message->target,$message->number).
                 GithubPublicText::anchor($message->kind,$message->remote_id);
-            unset($message->remote_id);
+            $message->source = GithubPublicText::messageKey($message);
+            $message->reactions = $reactions[$message->id] ?? [];
+            $message->githubReactions = json_decode($message->totals ?? '[]',true,3,JSON_THROW_ON_ERROR);
+            unset($message->remote_id,$message->totals,$message->link);
         }
-        return ['links'=>$links, 'messages'=>$messages, 'more'=>count($rows)>15, 'page'=>$page, 'manage'=>$manage];
+        $receipts = [];
+        if (isset($params['posts']) && is_string($params['posts']) && preg_match('/^[1-9][0-9]{0,11}(?:,[1-9][0-9]{0,11}){0,24}$/D',$params['posts'])) {
+            $ids = array_map('intval',explode(',',$params['posts']));
+            $visible = $this->visibleReplies($topic,0)->whereIn('posts.id',$ids)->pluck('posts.id')->all();
+            $receipts = $this->githubReceipts($topic,$visible);
+        }
+        $number = $this->db->table('feedback_git_numbers')->where('topic',$topic)->value('number');
+        return ['links'=>$links, 'messages'=>$messages, 'more'=>count($rows)>15, 'page'=>$page, 'manage'=>$manage,
+            'issueNumber'=>$number, 'receipts'=>$receipts];
     }
 }

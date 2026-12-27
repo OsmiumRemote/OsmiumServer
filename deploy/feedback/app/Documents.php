@@ -121,9 +121,10 @@ trait Documents
         $page = $this->communityPage($params);
         if (!$this->documents()->current($slug)) throw new FeedbackError(404, 'missing');
         $items = $this->visibleAuthors($this->baseQuery(), 'p.user_id')
+            ->leftJoin('feedback_git_numbers as n','n.topic','=','f.topic')
             ->join('posts as p', 'p.discussion_id', '=', 'f.topic')->join('feedback_doc_refs as ref', 'ref.post', '=', 'p.id')
             ->where('ref.slug', $slug)->whereNull('p.hidden_at')->where('p.is_private', 0)->where('p.type', 'comment')
-            ->orderByDesc('p.id')->offset(($page-1)*10)->limit(11)->get(['f.topic','d.title','p.id as post']);
+            ->orderByDesc('p.id')->offset(($page-1)*10)->limit(11)->get(['f.topic','n.number as issueNumber','d.title','p.id as post']);
         return ['items' => $items->take(10)->values(), 'more' => count($items)>10];
     }
 

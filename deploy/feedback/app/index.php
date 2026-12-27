@@ -194,6 +194,11 @@ try {
         respond(['ok' => true]);
     }
     $result = $forum->write($path, $payload);
+    if (in_array($path,['/feedback/create','/feedback/reply','/feedback/progress','/feedback/suspend',
+        '/feedback/delete-topic','/feedback/reaction','/feedback/github/bind'],true)) {
+        require_once __DIR__.'/GithubDispatch.php';
+        GithubDispatch::signal($db,true);
+    }
     if ($path === '/feedback/reaction') FeedbackCache::invalidate($payload['topic']);
     if ($path === '/feedback/github/bind') FeedbackCache::invalidate();
     if (in_array($path, ['/feedback/create', '/feedback/reply', '/feedback/delete-topic', '/feedback/delete-reply',

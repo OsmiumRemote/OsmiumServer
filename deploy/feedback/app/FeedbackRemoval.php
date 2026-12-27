@@ -53,6 +53,7 @@ trait FeedbackRemoval
             if ($wholeTopic) {
                 if (!$this->canDeleteTopic($record->user_id)) throw new FeedbackError(403, 'denied');
                 $discussion = Discussion::findOrFail($topic);
+                $this->queueIssueRemoval($record->user_id, $topic);
                 $protected = !$this->admin && $replies->where(function ($query) {
                     $query->whereNotNull('staff.post')->orWhereNotNull('admins.user_id');
                 })->exists();

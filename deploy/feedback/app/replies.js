@@ -56,7 +56,7 @@ function smile() {
     return icon;
 }
 
-function reactionBar(reply, options) {
+export function reactionBar(reply, options) {
     const root = el('div', 'reactions');
     root.setAttribute('role', 'group');
     root.setAttribute('aria-label', '表情回应');
@@ -72,7 +72,7 @@ function reactionBar(reply, options) {
         closePicker(true);
         root.setAttribute('aria-busy', 'true');
         try {
-            const result = await options.react(reply.id, kind, active);
+            const result = await options.react(reply.id, kind, active, reply.source);
             const focus = counts.contains(document.activeElement);
             items = result.reactions;
             render();
@@ -87,10 +87,13 @@ function reactionBar(reply, options) {
     function pill(kind, emoji, text, item, showCount) {
         const canReact = Boolean(options.react);
         const node = el(canReact ? 'button' : 'span', 'reaction-pill', el('span', 'emoji', emoji));
-        if (showCount) node.append(String(item.count));
-        node.title = text;
+        const local = item?.count || 0;
+        const github = reply.githubReactions?.[kind] || 0;
+        if (showCount) node.append(String(local + github));
+        const summary = github ? '，本站' + local + '，GitHub' + github : local ? '，本站' + local : '';
+        node.title = text + summary;
         node.dataset.kind = kind;
-        node.setAttribute('aria-label', text + (showCount ? '，' + item.count + '人' : ''));
+        node.setAttribute('aria-label', node.title);
         if (canReact) {
             node.type = 'button';
             node.setAttribute('aria-pressed', String(!!item?.mine));
@@ -103,7 +106,7 @@ function reactionBar(reply, options) {
         choices.replaceChildren();
         for (const [kind, emoji, label] of reactions) {
             const item = items.find(row => row.kind === kind);
-            if (item?.count) counts.append(pill(kind, emoji, label, item, true));
+            if (item?.count || reply.githubReactions?.[kind]) counts.append(pill(kind, emoji, label, item, true));
             if (options.react && !choices.hidden) choices.append(pill(kind, emoji, label, item, false));
         }
     }
@@ -112,7 +115,7 @@ function reactionBar(reply, options) {
         trigger.title = '添加表情回应';
         trigger.setAttribute('aria-label', trigger.title);
         trigger.setAttribute('aria-expanded', 'false');
-        choices.id = 'reactions-' + reply.id;
+        choices.id = 'reactions-' + (reply.source ? 'github-' : 'post-') + reply.id;
         choices.hidden = true;
         trigger.setAttribute('aria-controls', choices.id);
         trigger.onclick = event => {
@@ -154,7 +157,9 @@ export function replyTree(view, options) {
         const body = el('p', 'body', ...(reply.mentions || []).map(value => el('span', 'mentioned', '@' + value)),
             markedText(reply.content, view.documents));
         const actions = el('div', 'reply-actions');
-        if (options.react || reply.reactions?.length) actions.append(reactionBar(reply, options));
+        if (options.react || reply.reactions?.length || Object.keys(reply.githubReactions || {}).length) {
+            actions.append(reactionBar(reply, options));
+        }
         const content = el('div', 'reply-content', header, githubReceipts(reply.githubSync), body, githubCards(reply.github, reply.content),
             imageGallery(reply.images, reply.id));
         const item = el('article', 'reply', content);

@@ -62,6 +62,7 @@ final class MentionDelivery
                 return;
             }
             $payload = ['topic' => $item->topic, 'post' => $item->post, 'author' => $target->author,
+                'issueNumber'=>$this->db->table('feedback_git_numbers')->where('topic',$item->topic)->value('number'),
                 'recipient' => $target->recipient, 'owner' => $target->owner, 'day' => $day];
             $result = $this->bridge->call('mention', ['channel' => 'center'] + $payload);
             if (($result['delivered'] ?? false) !== true) {

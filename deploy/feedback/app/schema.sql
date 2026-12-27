@@ -99,6 +99,38 @@ CREATE TABLE IF NOT EXISTS feedback_git_links (
 CREATE UNIQUE INDEX IF NOT EXISTS feedback_git_auto ON feedback_git_links(topic) WHERE automatic=1;
 CREATE INDEX IF NOT EXISTS feedback_git_due ON feedback_git_links(status,due,lease_until);
 CREATE INDEX IF NOT EXISTS feedback_git_remote ON feedback_git_links(number);
+CREATE INDEX IF NOT EXISTS feedback_git_primary_issue ON feedback_git_links(topic,automatic DESC,created,id)
+    WHERE kind='issue' AND remote_id IS NOT NULL;
+CREATE VIEW IF NOT EXISTS feedback_git_numbers AS
+    SELECT topic,number FROM feedback_git_links AS l
+    WHERE l.kind='issue' AND l.remote_id IS NOT NULL AND l.id=(
+        SELECT chosen.id FROM feedback_git_links AS chosen
+        WHERE chosen.topic=l.topic AND chosen.kind='issue' AND chosen.remote_id IS NOT NULL
+        ORDER BY chosen.automatic DESC,chosen.created,chosen.id LIMIT 1
+    );
+CREATE TABLE IF NOT EXISTS feedback_git_origins (
+    id TEXT PRIMARY KEY CHECK(length(id)=32),
+    topic INTEGER NOT NULL,
+    owner INTEGER NOT NULL,
+    first_post INTEGER NOT NULL,
+    created INTEGER NOT NULL,
+    started INTEGER,
+    number INTEGER UNIQUE,
+    remote_id INTEGER UNIQUE,
+    CHECK((number IS NULL)=(remote_id IS NULL))
+);
+CREATE INDEX IF NOT EXISTS feedback_git_origin_owner ON feedback_git_origins(owner,topic,first_post);
+CREATE TABLE IF NOT EXISTS feedback_git_cleanup (
+    id TEXT PRIMARY KEY REFERENCES feedback_git_origins(id),
+    created INTEGER NOT NULL,
+    due INTEGER NOT NULL DEFAULT 0,
+    lease TEXT,
+    lease_until INTEGER NOT NULL DEFAULT 0,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    failure TEXT,
+    done INTEGER
+);
+CREATE INDEX IF NOT EXISTS feedback_git_cleanup_due ON feedback_git_cleanup(due,lease_until) WHERE done IS NULL;
 CREATE TABLE IF NOT EXISTS feedback_git_labels (
     link TEXT PRIMARY KEY REFERENCES feedback_git_links(id) ON DELETE CASCADE,
     labels TEXT NOT NULL
@@ -116,6 +148,34 @@ CREATE TABLE IF NOT EXISTS feedback_git_messages (
     UNIQUE(link,kind,remote_id)
 );
 CREATE INDEX IF NOT EXISTS feedback_git_thread ON feedback_git_messages(link,created DESC,id DESC);
+CREATE TABLE IF NOT EXISTS feedback_git_reactions (
+    message INTEGER NOT NULL REFERENCES feedback_git_messages(id) ON DELETE CASCADE,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    kind TEXT NOT NULL CHECK(kind IN ('like','dislike','laugh','celebrate','confused','heart','rocket','eyes','clown')),
+    PRIMARY KEY(message,kind,user_id)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS feedback_git_reactors ON feedback_git_reactions(user_id);
+CREATE TABLE IF NOT EXISTS feedback_git_counts (
+    link TEXT NOT NULL REFERENCES feedback_git_links(id) ON DELETE CASCADE,
+    kind TEXT NOT NULL CHECK(kind IN ('description','comment','line')),
+    remote_id INTEGER NOT NULL CHECK(remote_id>0),
+    totals TEXT NOT NULL,
+    seen TEXT NOT NULL,
+    PRIMARY KEY(link,kind,remote_id)
+) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS feedback_git_votes (
+    link TEXT NOT NULL REFERENCES feedback_git_links(id) ON DELETE CASCADE,
+    kind TEXT NOT NULL CHECK(kind IN ('description','comment')),
+    remote_id INTEGER NOT NULL CHECK(remote_id>0),
+    emoji TEXT NOT NULL CHECK(emoji IN ('like','dislike','laugh','celebrate','confused','heart','rocket','eyes')),
+    wanted INTEGER NOT NULL CHECK(wanted IN (0,1)),
+    reaction INTEGER CHECK(reaction>0),
+    revision TEXT NOT NULL,
+    due INTEGER,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY(link,kind,remote_id,emoji)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS feedback_git_votes_due ON feedback_git_votes(due,link) WHERE due IS NOT NULL;
 CREATE TABLE IF NOT EXISTS feedback_git_outbox (
     id TEXT PRIMARY KEY,
     link TEXT NOT NULL REFERENCES feedback_git_links(id) ON DELETE CASCADE,
@@ -129,6 +189,7 @@ CREATE TABLE IF NOT EXISTS feedback_git_outbox (
 );
 CREATE INDEX IF NOT EXISTS feedback_git_pending ON feedback_git_outbox(link,created);
 CREATE INDEX IF NOT EXISTS feedback_git_post_pending ON feedback_git_outbox(post) WHERE post IS NOT NULL;
+CREATE INDEX IF NOT EXISTS feedback_git_pending_replies ON feedback_git_outbox(link,created) WHERE post IS NOT NULL;
 CREATE TABLE IF NOT EXISTS feedback_git_receipts (
     link TEXT NOT NULL REFERENCES feedback_git_links(id) ON DELETE CASCADE,
     post INTEGER NOT NULL REFERENCES posts(id) ON DELETE CASCADE,

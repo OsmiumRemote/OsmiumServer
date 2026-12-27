@@ -42,17 +42,29 @@ trait Topics
             ->whereColumn('c.discussion_id', 'd.id')->where('c.type', 'comment')
             ->whereNull('c.hidden_at')->where('c.is_private', 0)->selectRaw('count(*)');
         return $this->baseQuery()->leftJoin('feedback_featured as featured', 'featured.topic', '=', 'f.topic')
+            ->leftJoin('feedback_git_numbers as n','n.topic','=','f.topic')
             ->leftJoin('feedback_suggestions as suggestion', 'suggestion.topic', '=', 'f.topic')
             ->leftJoin('feedback_stars as stars', function ($join) {
                 $join->on('stars.topic', '=', 'f.topic')->where('stars.user_id', '=', $this->actor?->id ?? 0);
             })->select('f.topic', 'f.platform', 'f.version', 'f.state', 'f.updated', 'author.display_name as author',
                 'd.title', 'd.user_id as owner', 'stars.topic as followed', 'featured.created as featuredAt',
-                'featured.archived as archivedAt')->selectRaw("COALESCE(suggestion.category, 'issue') AS category")
+                'featured.archived as archivedAt','n.number as issueNumber')->selectRaw("COALESCE(suggestion.category, 'issue') AS category")
+            ->selectSub($this->db->table('feedback_git_links')->selectRaw('1')->whereColumn('topic','f.topic')
+                ->where('automatic',1)->where('status','queued')->whereNull('number')->limit(1),'pendingIssue')
             ->selectSub($count, 'count');
     }
 
     private function searchTopics($query, string $search): void
     {
+        if (preg_match('/^F-([1-9][0-9]{0,11})$/iD',$search,$local)) {
+            $query->where('f.topic',(int)$local[1]);
+            return;
+        }
+        if (preg_match('/^#([1-9][0-9]{0,9})$/D',$search,$github)) {
+            $query->whereIn('f.topic',$this->db->table('feedback_git_links')->select('topic')
+                ->where('number',(int)$github[1])->whereNotNull('remote_id'));
+            return;
+        }
         $query->where(function ($q) use ($search) {
             if (mb_strlen($search) >= 3) {
                 $q->whereRaw('f.topic IN (SELECT rowid FROM feedback_search WHERE feedback_search MATCH ?)',
@@ -61,7 +73,11 @@ trait Topics
                 $q->whereRaw('f.topic IN (SELECT rowid FROM feedback_search WHERE instr(lower(title),lower(?))>0 OR instr(lower(body),lower(?))>0)',
                     [$search, $search]);
             }
-            if (preg_match('/^#?\d{1,12}$/D', $search)) $q->orWhere('f.topic', (int) ltrim($search, '#'));
+            if (preg_match('/^[1-9][0-9]{0,11}$/D',$search)) {
+                $q->orWhereIn('f.topic',$this->db->table('feedback_git_links')->select('topic')
+                    ->where('number',(int)$search)->whereNotNull('remote_id'))
+                    ->orWhere(fn ($local) => $local->whereNull('n.number')->where('f.topic',(int)$search));
+            }
         });
     }
 
@@ -110,6 +126,9 @@ trait Topics
         $record->featured = $record->featuredAt !== null && $record->archivedAt === null;
         $record->admin = $this->moderator($record->owner);
         $record->canDelete = $this->canDeleteTopic($record->owner);
+        $record->automaticIssue = $record->canDelete && $this->db->table('feedback_git_origins as o')
+            ->where('o.topic',$id)->where('o.owner',$record->owner)->where('o.first_post',$record->first_post_id)
+            ->whereNotIn('o.id',$this->db->table('feedback_git_cleanup')->select('id'))->exists();
         $record->hasLogs = ($this->admin || $this->actor?->id === $record->owner) && $record->purge_at > time();
         unset($record->purge_at);
         $first = CommentPost::where('discussion_id', $id)->whereNull('hidden_at')->findOrFail($record->first_post_id);
@@ -126,7 +145,10 @@ trait Topics
         $replyIds = $visible->pluck('id')->all();
         $postIds = [$record->first_post_id, ...$replyIds];
         $threads = $this->replyLinks($id, $replyIds, count($rows) > 25);
-        $reactions = $this->reactions($id, $replyIds);
+        $reactions = $this->reactions($id, $postIds);
+        $githubReactions = (new GithubReactions($this->db))->postCounts($id,$postIds);
+        $record->reactions = $reactions[$record->first_post_id] ?? [];
+        $record->githubReactions = $githubReactions[$record->first_post_id] ?? [];
         $links = $this->publishedLinks($postIds);
         $mentions = $this->mentionedPeople($postIds);
         $images = $this->publishedImages($postIds);
@@ -143,6 +165,7 @@ trait Topics
                 'parent' => $threads[$post->id]['parent'] ?? null,
                 'later' => $threads[$post->id]['later'] ?? null,
                 'reactions' => $reactions[$post->id] ?? [],
+                'githubReactions' => $githubReactions[$post->id] ?? [],
                 'supplement' => $post->supplement !== null,
                 'hasLogs' => ($this->admin || $this->actor?->id === $record->owner) && $post->expiry > time(),
                 'time' => $post->created_at->getTimestamp(), 'content' => $post->content];
@@ -222,6 +245,7 @@ trait Topics
         $new = $path === '/feedback/create';
         $createIssue = $input['createIssue'] ?? false;
         $remoteReply = $input['githubReply'] ?? null;
+        $remoteSource = $input['githubSource'] ?? null;
         $share = $input['shareGithub'] ?? false;
         if (!is_bool($createIssue) || !is_bool($share) || (!$new && $createIssue) || ($new && $share) ||
             ($remoteReply !== null && (!$share || !is_int($remoteReply) || $remoteReply < 1 || isset($input['parent'])))) {
@@ -294,11 +318,11 @@ trait Topics
             $content = $check['comment'];
             $links = $this->githubLinks($input, $content);
         }
-        $previews = $this->githubPreviews($links);
+        $previews = array_map(static fn ($item) => ['url'=>$item['url'],'title'=>'','description'=>'','thumbnail'=>null],$links);
         $targets = $new ? [] : $this->resolveMentions($topic, $input, $content);
         $references = $this->documentLinks($content);
-        return $this->db->transaction(function () use ($key, $new, $category, $parent, $supplement, $title, $platform, $version, $content,
-            $topic, $logs, $previews, $images, $targets, $references, $createIssue, $share, $remoteReply) {
+        $result = $this->db->transaction(function () use ($key, $new, $category, $parent, $supplement, $title, $platform, $version, $content,
+            $topic, $logs, $previews, $images, $targets, $references, $createIssue, $share, $remoteReply, $remoteSource) {
             $claimed = $this->db->table('feedback_submissions')->insertOrIgnore([
                 'nonce' => $key, 'user_id' => $this->actor->id, 'result' => '', 'expires' => time() + 86400
             ]);
@@ -321,6 +345,10 @@ trait Topics
             } else {
                 $this->topicId(['topic' => $topic]);
                 if ($parent !== null) $this->requireReply($topic, $parent);
+                if ($remoteReply!==null && $remoteSource!==null) {
+                    $message = $this->db->table('feedback_git_messages')->where('id',$remoteReply)->first();
+                    if (!$message || GithubPublicText::messageKey($message)!==$remoteSource) throw new FeedbackError(409,'trackingChanged');
+                }
                 $post = $this->publish('posts', ['attributes' => ['content' => $content],
                     'relationships' => ['discussion' => ['data' => ['type' => 'discussions', 'id' => (string) $topic]]]]);
                 if ($parent !== null) {
@@ -364,5 +392,7 @@ trait Topics
             $this->db->table('feedback_submissions')->where('nonce', $key)->update(['result' => json_encode($result, JSON_THROW_ON_ERROR)]);
             return $result;
         }, 3);
+        if ($links) $this->deferGithubPreviews($result,$links);
+        return $result;
     }
 }

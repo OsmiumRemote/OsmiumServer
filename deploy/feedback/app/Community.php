@@ -73,6 +73,7 @@ trait Community
                 'user_id' => $id, 'actor' => $this->actor->id, 'created' => time()
             ]);
             $this->db->table('feedback_sessions')->where('user_id', $id)->delete();
+            $this->queueIssueRemoval($id);
             $this->db->table('feedback_git_outbox')->whereIn('post', $this->db->table('posts')->select('id')->where('user_id', $id))->delete();
             $this->db->table('feedback_git_links')->where('actor',$id)->where('status','requested')->delete();
             $this->db->table('feedback_notifications')->where('recipient', $person->uid)->orWhere('author', $person->uid)->delete();
