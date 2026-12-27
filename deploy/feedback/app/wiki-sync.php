@@ -4,6 +4,7 @@ declare(strict_types=1);
 require_once __DIR__.'/WikiStore.php';
 require_once __DIR__.'/WikiGithub.php';
 require_once __DIR__.'/WikiAvatars.php';
+require_once __DIR__.'/WikiCommentSync.php';
 
 final class WikiSync
 {
@@ -101,6 +102,10 @@ final class WikiSync
             }
             if ($proposal) {
                 $this->store->run("UPDATE wiki_proposals SET status='published',revision=? WHERE id=?", [$revision,$proposal['id']]);
+                $this->store->run("UPDATE wiki_notes SET status='resolved',reviewed=?,reviewer=?,version=version+1
+                    WHERE slug=? AND status IN ('private','shared') AND EXISTS (
+                        SELECT 1 FROM wiki_note_resolutions r WHERE r.proposal=? AND r.note=wiki_notes.id AND r.version=wiki_notes.version
+                    )", [time(), $proposal['actor'], $slug, $proposal['id']]);
             }
         });
         touch('/tmp/pulse');
@@ -163,6 +168,7 @@ $store->install();
 $github = new WikiGithub();
 $sync = new WikiSync($store, $github);
 $avatars = new WikiAvatars($store);
+$comments = new WikiCommentSync($store, $github);
 $after = $retry = 0;
 do {
     try {
@@ -176,6 +182,11 @@ do {
         if ($retry === 1 || $retry % 5 === 0) {
             error_log('Document sync retry '.get_class($error).' '.$error->getCode().' at '.basename($error->getFile()).':'.$error->getLine());
         }
+    }
+    try {
+        $comments->cycle();
+    } catch (Throwable $error) {
+        error_log('Document comment queue delayed '.get_class($error));
     }
     try {
         $avatars->refresh();

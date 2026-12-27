@@ -50,6 +50,40 @@ CREATE INDEX IF NOT EXISTS wiki_proposals_user ON wiki_proposals(actor,created D
 CREATE INDEX IF NOT EXISTS wiki_proposals_review ON wiki_proposals(status,due,created);
 CREATE UNIQUE INDEX IF NOT EXISTS wiki_proposals_pending ON wiki_proposals(actor,slug) WHERE status IN ('pending','queued','publishing');
 CREATE UNIQUE INDEX IF NOT EXISTS wiki_proposals_outbound ON wiki_proposals(slug) WHERE status IN ('queued','publishing');
+CREATE TABLE IF NOT EXISTS wiki_notes (
+    id TEXT PRIMARY KEY,
+    slug TEXT NOT NULL,
+    revision TEXT NOT NULL,
+    first_line INTEGER NOT NULL CHECK(first_line>=2),
+    last_line INTEGER NOT NULL CHECK(last_line BETWEEN first_line AND first_line+59),
+    payload TEXT NOT NULL,
+    actor INTEGER NOT NULL,
+    status TEXT NOT NULL CHECK(status IN ('pending','private','shared','resolved','rejected','cancelled')),
+    version INTEGER NOT NULL DEFAULT 1,
+    created INTEGER NOT NULL,
+    reviewer INTEGER,
+    reviewed INTEGER,
+    reason TEXT,
+    FOREIGN KEY(slug, revision) REFERENCES wiki_revisions(slug, revision)
+);
+CREATE INDEX IF NOT EXISTS wiki_notes_user ON wiki_notes(actor,created DESC,id);
+CREATE INDEX IF NOT EXISTS wiki_notes_queue ON wiki_notes(status,created DESC,id);
+CREATE INDEX IF NOT EXISTS wiki_notes_editor ON wiki_notes(slug,status,created DESC,id);
+CREATE TABLE IF NOT EXISTS wiki_note_exports (
+    note TEXT PRIMARY KEY REFERENCES wiki_notes(id) ON DELETE CASCADE,
+    state TEXT NOT NULL CHECK(state IN ('queued','sending','published','failed')),
+    body TEXT,
+    comment INTEGER,
+    due INTEGER NOT NULL DEFAULT 0,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    CHECK((state='published' AND comment IS NOT NULL AND comment>0 AND body IS NULL) OR (state<>'published' AND body IS NOT NULL AND comment IS NULL))
+);
+CREATE INDEX IF NOT EXISTS wiki_note_exports_due ON wiki_note_exports(state,due);
+CREATE TABLE IF NOT EXISTS wiki_note_resolutions (
+    proposal TEXT PRIMARY KEY REFERENCES wiki_proposals(id) ON DELETE CASCADE,
+    note TEXT NOT NULL REFERENCES wiki_notes(id) ON DELETE CASCADE,
+    version INTEGER NOT NULL
+);
 CREATE TABLE IF NOT EXISTS wiki_state (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL

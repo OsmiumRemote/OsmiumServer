@@ -126,6 +126,7 @@ try {
         if ($path === '/feedback/mentions') respond($forum->mentionInbox($_GET));
         if ($path === '/feedback/docs') respond($forum->documentIndex($_GET));
         if ($path === '/feedback/docs/changes') respond($forum->proposals($_GET));
+        if ($path === '/feedback/docs/notes') respond($forum->documentNotes($_GET));
         if (preg_match('~^/feedback/docs/page/([a-z0-9-]{1,64})(?:/(history|credits|references))?$~D', $path, $parts)) {
             respond(match ($parts[2] ?? '') {
                 'credits' => $forum->documentCredits($parts[1], $_GET),

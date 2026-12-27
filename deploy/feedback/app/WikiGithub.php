@@ -99,6 +99,31 @@ final class WikiGithub
         return $this->request('/repos/'.WikiStore::REPOSITORY.'/contents/articles/'.$change['slug'].'.md', $this->token, 'PUT', $payload);
     }
 
+    public function comment(string $revision, string $body): int
+    {
+        if (!preg_match('/^[a-f0-9]{40}$/D', $revision) || $body === '' || strlen($body) > 16384) {
+            throw new RuntimeException('Invalid document comment', 422);
+        }
+        if (!$this->writable()) throw new RuntimeException('Comment publisher unavailable');
+        $path = '/repos/'.WikiStore::REPOSITORY.'/commits/'.$revision.'/comments';
+        for ($page = 1; $page <= 5; $page++) {
+            $batch = $this->request($path.'?per_page=100&page='.$page, $this->token);
+            if (!array_is_list($batch)) throw new RuntimeException('Unexpected comment list');
+            foreach ($batch as $comment) {
+                if (($comment['commit_id'] ?? '') === $revision && ($comment['user']['type'] ?? '') === 'Bot' &&
+                    str_replace("\r\n", "\n", $comment['body'] ?? '') === $body && is_int($comment['id'] ?? null) &&
+                    $comment['id'] > 0) return $comment['id'];
+            }
+            if (count($batch) < 100) break;
+            if ($page === 5) throw new RuntimeException('Too many comments to verify', 422);
+        }
+        $result = $this->request($path, $this->token, 'POST', ['body' => $body]);
+        if (($result['commit_id'] ?? '') !== $revision || !is_int($result['id'] ?? null) || $result['id'] < 1) {
+            throw new RuntimeException('Unconfirmed GitHub comment');
+        }
+        return $result['id'];
+    }
+
     private function account(array &$people, mixed $user): void
     {
         if (!is_array($user) || ($user['type'] ?? '') !== 'User' || !is_int($user['id'] ?? null) || $user['id'] < 1 ||

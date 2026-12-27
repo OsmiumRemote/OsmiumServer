@@ -81,7 +81,14 @@ trait Community
             })->update(['due' => null]);
         }, 3);
         if ($suspend) {
-            $this->documents()->run("UPDATE wiki_proposals SET status='cancelled' WHERE actor=? AND status IN ('pending','queued')", [$id]);
+            $wiki = $this->documents();
+            $wiki->transaction(function () use ($wiki, $id) {
+                $wiki->run("UPDATE wiki_proposals SET status='cancelled' WHERE actor=? AND status IN ('pending','queued')", [$id]);
+                $wiki->run("DELETE FROM wiki_note_exports WHERE state IN ('queued','failed') AND note IN
+                    (SELECT id FROM wiki_notes WHERE actor=?)", [$id]);
+                $wiki->run("UPDATE wiki_notes SET status='cancelled',version=version+1
+                    WHERE actor=? AND status IN ('pending','private','shared')", [$id]);
+            });
         }
         return ['suspended' => $suspend];
     }

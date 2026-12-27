@@ -15,6 +15,7 @@ require_once __DIR__.'/FeedbackRemoval.php';
 require_once __DIR__.'/Diagnostics.php';
 require_once __DIR__.'/Community.php';
 require_once __DIR__.'/Documents.php';
+require_once __DIR__.'/WikiNotes.php';
 
 final class Forum
 {
@@ -25,6 +26,7 @@ final class Forum
     use Diagnostics;
     use Community;
     use Documents;
+    use WikiNotes;
     use DispatchEventsTrait;
 
     public const ORIGIN = 'https://feedback.osmium.org.cn';
@@ -244,6 +246,8 @@ final class Forum
         if ($path === '/feedback/suspend') return $this->suspendPerson($input);
         if ($path === '/feedback/docs/propose') return $this->propose($input);
         if ($path === '/feedback/docs/review') return $this->reviewDocument($input);
+        if ($path === '/feedback/docs/notes') return $this->suggestDocumentText($input);
+        if ($path === '/feedback/docs/notes/review') return $this->reviewDocumentNote($input);
         if ($path === '/feedback/delete-reply') return $this->remove($input, false);
         if ($path === '/feedback/delete-topic') return $this->remove($input, true);
         if ($path === '/feedback/create' || $path === '/feedback/reply') return $this->post($path, $input);

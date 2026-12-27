@@ -143,6 +143,17 @@ trait Documents
             [json_encode($slugs, JSON_THROW_ON_ERROR)]), 'title', 'slug');
     }
 
+    private function verifyDocumentRequest(array $input): void
+    {
+        $validation = $input['validation'] ?? null;
+        if (!is_array($validation) || array_diff(array_keys($validation), ['lot_number','captcha_output','pass_token','gen_time','captcha_id'])) {
+            throw new FeedbackError(403, 'captcha');
+        }
+        $check = $this->bridge->call('captcha', ['grant' => $this->grant, 'validation' => $validation]);
+        if (($check['verified'] ?? null) !== true) throw new FeedbackError(403, 'captcha');
+        $this->validateWrite($_SERVER['HTTP_X_CSRF_TOKEN'] ?? '');
+    }
+
     private function propose(array $input): array
     {
         $this->rate('wiki-edit', 10, 600);
@@ -157,19 +168,15 @@ trait Documents
         }
         $base = $input['base'] ?? '';
         if (!is_string($base) || ($base !== '' && !preg_match('/^[0-9a-f]{40}$/D', $base))) throw new FeedbackError(422, 'invalid');
-        $validation = $input['validation'] ?? null;
-        if (!is_array($validation) || array_diff(array_keys($validation), ['lot_number','captcha_output','pass_token','gen_time','captcha_id'])) {
-            throw new FeedbackError(403, 'captcha');
-        }
-        $check = $this->bridge->call('captcha', ['grant' => $this->grant, 'validation' => $validation]);
-        if (($check['verified'] ?? null) !== true) throw new FeedbackError(403, 'captcha');
-        $this->validateWrite($_SERVER['HTTP_X_CSRF_TOKEN'] ?? '');
+        $resolve = $input['resolveNote'] ?? null;
+        if ($resolve !== null && (!$this->admin || !is_array($resolve))) throw new FeedbackError(403, 'denied');
+        $this->verifyDocumentRequest($input);
         $wiki = $this->documents();
         $id = bin2hex(random_bytes(16));
         $now = time();
         $actor = $this->actor->id;
         $status = $this->admin ? 'queued' : 'pending';
-        return $wiki->transaction(function () use ($slug,$title,$base,$markdown,$summary,$actor,$id,$wiki,$status,$now) {
+        return $wiki->transaction(function () use ($slug,$title,$base,$markdown,$summary,$actor,$id,$wiki,$status,$now,$resolve) {
             $current = $wiki->current($slug);
             if (($current['revision'] ?? '') !== $base) throw new FeedbackError(409, 'conflict');
             if (($current['markdown'] ?? '') === $markdown) throw new FeedbackError(422, 'unchanged');
@@ -178,6 +185,7 @@ trait Documents
             $wiki->run('INSERT INTO wiki_proposals(id,slug,title,base,markdown,summary,actor,status,created,reviewed,reviewer)
                 VALUES(?,?,?,?,?,?,?,?,?,?,?)', [$id,$slug,$title,$base,$markdown,$summary,$actor,$status,$now,
                     $this->admin ? $now : null,$this->admin ? $actor : null]);
+            if ($resolve !== null) $this->linkDocumentNote($resolve, $slug, $id);
             return ['id' => $id, 'status' => $status];
         });
     }
