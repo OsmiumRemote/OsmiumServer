@@ -142,6 +142,45 @@ function follow(address, name) {
     link.remove();
 }
 
+function encodeChunk(bytes) {
+    if (bytes.toBase64) return bytes.toBase64();
+    let raw = '';
+    for (let i = 0; i < bytes.length; i += 8192) {
+        raw += String.fromCharCode(...bytes.subarray(i, i + 8192));
+    }
+    return btoa(raw);
+}
+
+async function saveNative(blob, name) {
+    if (window.osmiumAttachment || window !== top || location.origin !== 'https://feedback.osmium.org.cn' ||
+        !/^\/d\/[1-9][0-9]{0,11}$/.test(location.pathname)) throw new Error('unavailable');
+    const nonce = Array.from(crypto.getRandomValues(new Uint8Array(16)), n => n.toString(16).padStart(2, '0')).join('');
+    const bytes = new Uint8Array(await blob.arrayBuffer());
+    if (window.osmiumAttachment) throw new Error('unavailable');
+    const header = encodeChunk(new TextEncoder().encode(JSON.stringify({ name, size: bytes.length })));
+    let timeout;
+    try {
+        await new Promise((resolve, reject) => {
+            timeout = setTimeout(() => reject(new Error('unavailable')), 300000);
+            window.osmiumAttachment = (token, offset) => {
+                if (token !== nonce) return '';
+                if (offset === 'finish' || offset === 'fail') {
+                    if (offset === 'finish') resolve();
+                    else reject(new Error('unavailable'));
+                    return '';
+                }
+                if (offset === 'header') return header;
+                if (!Number.isSafeInteger(offset) || offset < 0 || offset >= bytes.length) return '';
+                return encodeChunk(bytes.subarray(offset, offset + 98304));
+            };
+            window.OsmiumFileHost.postMessage(nonce);
+        });
+    } finally {
+        clearTimeout(timeout);
+        delete window.osmiumAttachment;
+    }
+}
+
 async function save(file, ticket) {
     if (!/^[a-f0-9]{64}$/.test(ticket) || !/^[a-f0-9]{32}$/.test(file.id)) throw new Error('fileTicket');
     const path = '/feedback/files/download/' + file.id + '/' + ticket;
@@ -154,6 +193,7 @@ async function save(file, ticket) {
         if (!response.headers.get('Content-Type')?.startsWith('application/octet-stream')) throw new Error('unavailable');
         const blob = await response.blob();
         if (!blob.size || blob.size !== file.size || blob.size > maxBytes) throw new Error('unavailable');
+        if (typeof window.OsmiumFileHost?.postMessage === 'function') return await saveNative(blob, file.name);
         const address = URL.createObjectURL(blob);
         try { follow(address, file.name); }
         finally { setTimeout(() => URL.revokeObjectURL(address), 60000); }
