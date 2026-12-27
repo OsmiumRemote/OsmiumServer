@@ -23,6 +23,11 @@ CREATE TABLE IF NOT EXISTS feedback_topics (
     purge_at INTEGER
 );
 CREATE INDEX IF NOT EXISTS feedback_topics_order ON feedback_topics(updated DESC,topic DESC);
+CREATE TABLE IF NOT EXISTS feedback_suggestions (
+    topic INTEGER PRIMARY KEY REFERENCES feedback_topics(topic) ON DELETE CASCADE,
+    category TEXT NOT NULL CHECK(category IN ('feature','improvement'))
+);
+CREATE INDEX IF NOT EXISTS feedback_suggestions_category ON feedback_suggestions(category,topic DESC);
 CREATE TABLE IF NOT EXISTS feedback_featured (
     topic INTEGER PRIMARY KEY REFERENCES feedback_topics(topic) ON DELETE CASCADE,
     actor INTEGER NOT NULL REFERENCES users(id),

@@ -42,11 +42,13 @@ trait Topics
             ->whereColumn('c.discussion_id', 'd.id')->where('c.type', 'comment')
             ->whereNull('c.hidden_at')->where('c.is_private', 0)->selectRaw('count(*)');
         return $this->baseQuery()->leftJoin('feedback_featured as featured', 'featured.topic', '=', 'f.topic')
+            ->leftJoin('feedback_suggestions as suggestion', 'suggestion.topic', '=', 'f.topic')
             ->leftJoin('feedback_stars as stars', function ($join) {
                 $join->on('stars.topic', '=', 'f.topic')->where('stars.user_id', '=', $this->actor?->id ?? 0);
             })->select('f.topic', 'f.platform', 'f.version', 'f.state', 'f.updated', 'author.display_name as author',
                 'd.title', 'd.user_id as owner', 'stars.topic as followed', 'featured.created as featuredAt',
-                'featured.archived as archivedAt')->selectSub($count, 'count');
+                'featured.archived as archivedAt')->selectRaw("COALESCE(suggestion.category, 'issue') AS category")
+            ->selectSub($count, 'count');
     }
 
     private function searchTopics($query, string $search): void
@@ -77,8 +79,13 @@ trait Topics
             if ($filter === 'mine') $query->where('d.user_id', $this->actor->id);
             else $query->whereNotNull('stars.topic');
         }
-        if (in_array($params['platform'] ?? '', self::PLATFORMS, true)) $query->where('f.platform', $params['platform']);
-        if (in_array($params['state'] ?? '', self::STATES, true)) $query->where('f.state', $params['state']);
+        $category = $params['category'] ?? '';
+        if ($category === 'issue') $query->whereNull('suggestion.topic');
+        elseif ($category === 'suggestion') $query->whereNotNull('suggestion.topic');
+        elseif (in_array($category, self::SUGGESTION_CATEGORIES, true)) $query->where('suggestion.category', $category);
+        elseif ($category !== '') throw new FeedbackError(422, 'invalid');
+        if (in_array($params['platform'] ?? '', [...self::PLATFORMS, 'general'], true)) $query->where('f.platform', $params['platform']);
+        if (in_array($params['state'] ?? '', [...self::STATES, ...self::SUGGESTION_STATES], true)) $query->where('f.state', $params['state']);
         if (isset($params['q']) && is_string($params['q']) && trim($params['q']) !== '') {
             $search = trim($params['q']);
             if (!mb_check_encoding($search, 'UTF-8') || mb_strlen($search) > 64 || preg_match('/\p{Cc}/u', $search)) {
@@ -164,7 +171,10 @@ trait Topics
         if (!$this->admin) throw new FeedbackError(403, 'denied');
         $topic = $this->topicId($input);
         $state = $input['state'] ?? '';
-        if (!in_array($state, self::STATES, true)) throw new FeedbackError(422, 'invalid');
+        if (!in_array($state, self::STATES, true) && !(in_array($state, self::SUGGESTION_STATES, true)
+            && $this->db->table('feedback_suggestions')->where('topic', $topic)->exists())) {
+            throw new FeedbackError(422, 'invalid');
+        }
         $this->rate('progress', 60, 60);
         $this->db->transaction(function () use ($topic, $state) {
             $updated = $this->db->table('feedback_topics')->where('topic', $topic)
@@ -202,6 +212,10 @@ trait Topics
         $known = $this->db->table('feedback_submissions')->where('nonce', $key)->value('result');
         if ($known) return json_decode($known, true, 8, JSON_THROW_ON_ERROR);
         $new = $path === '/feedback/create';
+        $category = array_key_exists('category', $input) ? $input['category'] : 'issue';
+        if ($category !== 'issue' && (!$new || !in_array($category, self::SUGGESTION_CATEGORIES, true))) {
+            throw new FeedbackError(422, 'invalid');
+        }
         $parent = $input['parent'] ?? null;
         if ($new && $parent !== null) throw new FeedbackError(422, 'invalid');
         $supplement = !$new && ($input['supplement'] ?? false) === true;
@@ -210,14 +224,25 @@ trait Topics
         if ($new) {
             $title = $this->field($input, 'title', 4, 96, false);
             $platform = $input['platform'] ?? '';
-            if (!in_array($platform, self::PLATFORMS, true)) throw new FeedbackError(422, 'invalid');
-            $version = $this->field($input, 'version', 1, 32, false);
-            $system = $this->field($input, 'system', 2, 96, false);
-            $steps = $this->field($input, 'steps', 6, 2000);
-            $expected = $this->field($input, 'expected', 2, 1000);
-            $actual = $this->field($input, 'actual', 5, 2500);
-            $logs = $this->attachments($input);
-            $content = "系统环境\n$system\n\n复现步骤\n$steps\n\n期望结果\n$expected\n\n实际情况\n$actual";
+            if (!in_array($platform, self::PLATFORMS, true) && !($category !== 'issue' && $platform === 'general')) {
+                throw new FeedbackError(422, 'invalid');
+            }
+            if ($category === 'issue') {
+                $version = $this->field($input, 'version', 1, 32, false);
+                $system = $this->field($input, 'system', 2, 96, false);
+                $steps = $this->field($input, 'steps', 6, 2000);
+                $expected = $this->field($input, 'expected', 2, 1000);
+                $actual = $this->field($input, 'actual', 5, 2500);
+                $logs = $this->attachments($input);
+                $content = "系统环境\n$system\n\n复现步骤\n$steps\n\n期望结果\n$expected\n\n实际情况\n$actual";
+            } else {
+                if (($input['logs'] ?? []) !== [] || isset($input['draft'])) throw new FeedbackError(422, 'invalid');
+                $version = '';
+                $logs = [];
+                $scenario = $this->field($input, 'scenario', 6, 1500);
+                $proposal = $this->field($input, 'proposal', 6, 2500);
+                $content = "使用场景\n$scenario\n\n建议内容\n$proposal";
+            }
             if (($input['additional'] ?? '') !== '') {
                 $extra = $this->field($input, 'additional', 1, 2000);
                 $content .= "\n\n补充信息\n$extra";
@@ -231,7 +256,10 @@ trait Topics
             if ($supplement && !$this->baseQuery()->where('f.topic', $topic)->where('d.user_id', $this->actor->id)->exists()) {
                 throw new FeedbackError(403, 'denied');
             }
-            if (!$supplement && !empty($input['logs'])) throw new FeedbackError(403, 'denied');
+            if (!empty($input['logs']) && (!$supplement ||
+                $this->db->table('feedback_suggestions')->where('topic', $topic)->exists())) {
+                throw new FeedbackError(403, 'denied');
+            }
             $logs = $this->attachments($input);
         }
         $links = $this->githubLinks($input, $new ? $content : '');
@@ -254,7 +282,7 @@ trait Topics
         $previews = $this->githubPreviews($links);
         $targets = $new ? [] : $this->resolveMentions($topic, $input, $content);
         $references = $this->documentLinks($content);
-        return $this->db->transaction(function () use ($key, $new, $parent, $supplement, $title, $platform, $version, $content, $topic, $logs, $previews, $images, $targets, $references) {
+        return $this->db->transaction(function () use ($key, $new, $category, $parent, $supplement, $title, $platform, $version, $content, $topic, $logs, $previews, $images, $targets, $references) {
             $claimed = $this->db->table('feedback_submissions')->insertOrIgnore([
                 'nonce' => $key, 'user_id' => $this->actor->id, 'result' => '', 'expires' => time() + 86400
             ]);
@@ -267,6 +295,9 @@ trait Topics
                     'diagnostics' => $logs ? $this->bridge->seal('topic:'.$topic, $logs) : null,
                     'purge_at' => $logs ? time() + 2592000 : null
                 ]);
+                if ($category !== 'issue') {
+                    $this->db->table('feedback_suggestions')->insert(['topic' => $topic, 'category' => $category]);
+                }
                 $this->change($topic, 'submitted');
                 $this->db->table('feedback_search')->insert(['rowid' => $topic, 'title' => $title, 'body' => $content]);
                 $result = ['topic' => $topic];
@@ -299,7 +330,7 @@ trait Topics
                 }
                 $result = ['topic' => $topic, 'post' => $post];
             }
-            if ($logs || ($new && $this->session->draft && $this->session->draft_until > time())) {
+            if ($logs || ($new && $category === 'issue' && $this->session->draft && $this->session->draft_until > time())) {
                 $this->attachLogObjects($logs, $topic, $new ? null : $post);
                 $this->discardDraft();
             }

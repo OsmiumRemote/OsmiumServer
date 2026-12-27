@@ -16,11 +16,16 @@ function failed(text) {
 
 const deadline = setTimeout(() => failed('请从客户端重新打开反馈，或使用Osmium Web登录。'), 30000);
 
-window.osmiumFeedbackManual = mine => {
+function destination(target) {
+    if (target === 'suggest') return '/suggest';
+    return target === 'mine' || target === true ? '/mine' : '/new';
+}
+
+window.osmiumFeedbackManual = target => {
     if (submitted) return;
     submitted = true;
     clearTimeout(deadline);
-    try { sessionStorage.setItem('feedbackReturn', mine ? '/mine' : '/new'); } catch {}
+    try { sessionStorage.setItem('feedbackReturn', destination(target)); } catch {}
     location.replace(manual.href);
 };
 
@@ -35,11 +40,12 @@ window.osmiumFeedbackChunk = value => {
     parts.push(buffer);
 };
 
-window.osmiumFeedbackLogin = async (credential, mine) => {
+window.osmiumFeedbackLogin = async (credential, target) => {
     if (submitted || !/^fb_[A-Za-z0-9_-]{43}\.[A-Za-z0-9_-]{43}$/.test(credential)) return;
     submitted = true;
     clearTimeout(deadline);
-    const next = mine ? '/mine' : '/new';
+    const next = destination(target);
+    if (next === '/suggest' && size) return failed('功能建议不附带日志，请从客户端重新进入。');
     manual.onclick = () => {
         try { sessionStorage.setItem('feedbackReturn', next); } catch {}
     };

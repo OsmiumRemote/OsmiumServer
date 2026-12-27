@@ -79,7 +79,7 @@ if (in_array($method, ['HEAD','GET'], true)) {
         readfile(__DIR__.'/challenge.html');
         exit;
     }
-    if (preg_match('~^/(?:new|featured|mine|following|mentions|moderation|d/[1-9][0-9]{0,11})?$~D', $path)) {
+    if (preg_match('~^/(?:new|suggest|featured|mine|following|mentions|moderation|d/[1-9][0-9]{0,11})?$~D', $path)) {
         header('Content-Type: text/html; charset=utf-8');
         require_once __DIR__.'/skeleton.php';
         echo str_replace(['WALLPAPER_ID', 'PAGE_SKELETON'], [bin2hex(random_bytes(8)), feedbackSkeleton($path)],

@@ -37,7 +37,7 @@ final class FeedbackCache
         if (!self::ready()) return;
         $revision = @file_get_contents(self::REVISION);
         if ($revision !== false && strlen($revision) !== 32) return;
-        $params = array_intersect_key($params, array_flip(['filter', 'q', 'platform', 'state', 'page', 'post', 'history']));
+        $params = array_intersect_key($params, array_flip(['filter', 'q', 'category', 'platform', 'state', 'page', 'post', 'history']));
         ksort($params);
         $topicRevision = preg_match('~^/feedback/topics/([0-9]+)$~D', $path, $matches)
             ? @file_get_contents(self::topicRevision((int) $matches[1])) : null;

@@ -79,10 +79,19 @@ const ticket = new URLSearchParams(address.hash.slice(1)).get('ticket');
 if (address.hash) history.replaceState(null, '', address.pathname + address.search);
 const pages = { '/': '全部反馈', '/featured': '精选问题', '/mine': '我的反馈', '/following': '我关注的' };
 const platforms = { windows: 'Windows', macos: 'macOS', linux: 'Linux', android: 'Android', ios: 'iOS', harmony: '鸿蒙', web: 'Web' };
+const targets = { ...platforms, general: '全平台通用' };
+const suggestions = { feature: '新增功能', improvement: '优化现有功能' };
+const categories = { issue: '问题反馈', suggestion: '全部建议', ...suggestions };
 const states = { submitted: '已提交', reviewing: '排查中', need_info: '待补充', in_progress: '处理中', fixed: '已解决', closed: '已关闭' };
+const suggestionStates = {
+    submitted: '已提交', reviewing: '评估中', need_info: '待补充', planned: '已采纳',
+    in_progress: '开发中', fixed: '已实现', declined: '暂不采纳', closed: '已关闭'
+};
+const allStates = { ...suggestionStates, reviewing: '排查或评估中', in_progress: '处理中', fixed: '已完成' };
 const roles = { controller: '主控端', host: '被控端', unknown: '远控记录' };
 const messages = {
-    platform: '请选择出现问题的平台。',
+    platform: '请选择适用平台。',
+    category: '请选择新增功能或优化现有功能。',
     github: '请输入完整的GitHub仓库链接，不要附带查询参数。',
     githubLimit: '最多附带5个GitHub链接，每行一个。',
     docsLimit: '每次最多引用12篇文档。',
@@ -281,7 +290,7 @@ function textField(name, label, placeholder, min, max, lines = 0, initial = '') 
     return editorField(label, input);
 }
 function fieldError(input) {
-    if (input.name === 'platform') return input.value ? '' : messages.platform;
+    if (input.name === 'platform' || input.name === 'category') return input.value ? '' : messages[input.name];
     const value = input.value;
     if (!value) return input.required ? '请填写此项。' : '';
     if (input.name === 'github') {
@@ -347,8 +356,13 @@ function publishValidator(form) {
         return true;
     };
 }
-function stateTag(value) {
-    const tag = el('span', 'state', states[value]);
+function categoryTag(category) {
+    const tag = el('span', 'category', categories[category] || categories.issue);
+    tag.dataset.category = category || 'issue';
+    return tag;
+}
+function stateTag(value, category) {
+    const tag = el('span', 'state', (Object.hasOwn(suggestions, category) ? suggestionStates : states)[value]);
     tag.dataset.state = value;
     return tag;
 }
@@ -410,11 +424,15 @@ function pagination(current, more) {
     return el('div', 'pages', current > 1 ? link(to(current - 1), '上一页', 'btn') : null,
         '第' + current + '页', more ? link(to(current + 1), '下一页', 'btn') : null);
 }
-function guide() {
+function guide(suggest = false) {
     const step = (title, info) => el('li', '', el('strong', '', title), el('p', '', info));
     const avatar = el('img', 'guide-icon');
     imageLoading(avatar);
     Object.assign(avatar, { src: '/guide.webp', width: 46, height: 46, alt: '' });
+    if (suggest) return el('aside', 'panel guide', el('div', 'line', avatar, el('h2', '', '怎样描述你的建议')),
+        el('ol', '', step('描述使用场景', '说说你在什么设备上，想完成什么操作。'),
+            step('说明希望的变化', '具体写出想新增的功能，或现有操作中可以简化的步骤。'),
+            step('补充示例', '可以附上示意图、文档或GitHub链接。功能建议无需上传日志。')));
     return el('aside', 'panel guide', el('div', 'line', avatar, el('h2', '', '如何提交有效反馈')),
         el('ol', '', step('写清使用环境', '注明主控端与被控端的系统、软件版本和连接方式。'),
             step('列出复现步骤', '按操作顺序描述现象，并说明你期望看到的结果。'),
@@ -431,29 +449,38 @@ async function list() {
     const search = el('input');
     Object.assign(search, { type: 'search', name: 'q', placeholder: '搜索标题、正文或编号', maxLength: 64, value: (params.get('q') || '').slice(0,64) });
     search.setAttribute('aria-label', search.placeholder);
-    const platform = picker('platform', platforms, params.get('platform'), '全部平台', '筛选平台');
-    const state = picker('state', states, params.get('state'), '全部进度', '筛选进度');
-    const controls = el('form', 'tools', search, platform.root, state.root, submit('搜索'));
+    const category = picker('category', categories, params.get('category'), '全部分类', '筛选分类');
+    const kind = category.field.value;
+    const platform = picker('platform', kind === 'issue' ? platforms : targets, params.get('platform'), '全部平台', '筛选平台');
+    const progress = kind === 'issue' ? states : kind ? suggestionStates : allStates;
+    const state = picker('state', progress, params.get('state'), '全部进度', '筛选进度');
+    const controls = el('form', 'tools', search, category.root, platform.root, state.root, submit('搜索'));
     controls.noValidate = true;
     controls.action = path;
     controls.method = 'get';
     controls.onsubmit = () => controls.querySelector('[type="submit"]').setAttribute('aria-busy', 'true');
     controls.onchange = event => {
+        if (event.target === category.field && category.field.value === 'issue') {
+            if (!Object.hasOwn(states, state.field.value)) state.field.value = '';
+            if (platform.field.value === 'general') platform.field.value = '';
+        }
         if (event.target !== search) controls.requestSubmit();
     };
     const filter = path === '/' ? 'all' : path.slice(1);
-    const qs = new URLSearchParams({ filter, page, q: search.value, state: state.field.value, platform: platform.field.value });
+    const qs = new URLSearchParams({ filter, page, q: search.value, category: kind, state: state.field.value, platform: platform.field.value });
     if (historyView) {
         const saved = el('input');
         Object.assign(saved, { type: 'hidden', name: 'history', value: '1' });
         controls.append(saved);
         qs.set('history', '1');
     }
-    const subtitle = featured ? '查看精选问题和处理进度。' :
-        path === '/mine' ? '查看处理进度，补充说明或本地日志。' :
-        path === '/following' ? '查看你关注的问题和最新回复。' : '搜索已有问题，或向我们反馈使用中遇到的困难。';
+    const subtitle = featured ? '查看精选反馈、功能建议和处理进度。' :
+        path === '/mine' ? '查看处理进度，补充问题详情或完善建议。' :
+        path === '/following' ? '查看你关注的反馈和最新回复。' : '搜索已有反馈，报告问题或提出功能建议。';
+    const suggestionUrl = Object.hasOwn(suggestions, kind) ? '/suggest?category=' + kind : '/suggest';
     const heading = el('section', 'skyline', el('h1', '', title), el('p', '', subtitle),
-        link('/new', '提交反馈', 'btn primary compose'));
+        el('div', 'compose-actions', link('/new', '提交反馈', 'btn primary compose'),
+            link(suggestionUrl, '功能建议', 'btn compose suggest')));
     const results = el('div', 'result-slot', $('results-loading')?.cloneNode(true));
     const column = el('div', 'stack', controls, results);
     if (featured) {
@@ -468,22 +495,23 @@ async function list() {
         };
         column.prepend(el('div', 'line feature-tabs', tab('当前精选', false), tab('历史精选', true)));
     }
-    reveal(main, heading, el('div', 'layout', column, guide()));
+    const suggesting = Boolean(kind && kind !== 'issue');
+    reveal(main, heading, el('div', 'layout', column, guide(suggesting)));
     loadBanner();
     const { items, more, avatars, contributors } = await request('topics?' + qs);
     const rows = items.map(row => {
         const a = link('/d/' + row.topic, '', 'row');
-        const tags = el('div', 'details', el('span', '', '#' + row.topic), el('span', '', platforms[row.platform]),
+        const tags = el('div', 'details', categoryTag(row.category), el('span', '', '#' + row.topic), el('span', '', targets[row.platform]),
             el('span', 'author-name', row.author, contributor(contributors, row.owner)),
             el('span', '', Math.max(0, row.count - 1) + '条回复'), time(featured ? row.featuredAt : row.updated));
         const badge = row.featured || historyView ? featuredTag(row.featured) : null;
         const tile = el('div', 'tile', el('h3', '', badge, row.title), tags);
-        a.append(tile, stateTag(row.state));
+        a.append(tile, stateTag(row.state, row.category));
         authorAvatar(avatars?.[row.owner], row.author, tile);
         return a;
     });
-    if (!rows.length) rows.push(el('div', 'empty', el('div', 'empty-icon'), el('h2', '', featured ? '暂无精选问题' : '暂时没有反馈'),
-        el('p', '', search.value || state.field.value || platform.field.value ? '试试其他关键词或筛选条件。' :
+    if (!rows.length) rows.push(el('div', 'empty', el('div', 'empty-icon'), el('h2', '', suggesting ? '暂无符合条件的建议' : featured ? '暂无精选问题' : '暂时没有反馈'),
+        el('p', '', search.value || kind || state.field.value || platform.field.value ? '试试其他关键词或筛选条件。' :
             featured ? '管理员精选的问题会展示在这里。' :
             path === '/following' ? '在反馈详情中选择关注，即可在这里追踪进度。' : '遇到了问题？可以在这里提交反馈。')));
     reveal(results, el('section', 'panel list', ...rows));
@@ -707,33 +735,48 @@ function attachments(preselect) {
         list, el('div', 'line', clear));
     return { fields, ui };
 }
-function editor() {
-    document.title = '提交反馈 - Osmium反馈社区';
+function editor(suggest = false) {
+    const title = suggest ? '提出功能建议' : '提交反馈';
+    document.title = title + ' - Osmium反馈社区';
     if (!session.user) return reveal(main, loginPanel());
-    const log = attachments(true);
-    const platform = picker('platform', platforms, session.draft?.platform, '选择平台', '出现问题的平台');
+    const log = suggest ? null : attachments(true);
+    const platformLabel = suggest ? '适用平台' : '出现问题的平台';
+    const platform = picker('platform', suggest ? targets : platforms, session.draft?.platform, '选择平台', platformLabel);
     platform.trigger.setAttribute('aria-required', 'true');
-    const form = el('form', 'panel editor',
+    const form = el('form', 'panel editor');
+    if (suggest) {
+        const category = picker('category', suggestions, address.searchParams.get('category'), '选择建议类型', '建议类型');
+        category.trigger.setAttribute('aria-required', 'true');
+        form.append(
+            textField('title', '建议标题', '简要描述希望新增或优化的功能', 4, 96),
+            el('div', 'split', editorField('建议类型', category.field, category), editorField(platformLabel, platform.field, platform)),
+            textField('scenario', '使用场景', '你在什么情况下需要它？目前遇到了哪些不便？', 6, 1500, 3),
+            textField('proposal', '建议内容', '希望新增什么功能，或怎样改进现有操作？', 6, 2500, 5),
+            textField('additional', '补充信息（可选）', '例如具体的操作示例或预期效果', 0, 2000, 3));
+    } else form.append(
         textField('title', '问题标题', '简要说明出现了什么问题', 4, 96),
-        el('div', 'split', editorField('出现问题的平台', platform.field, platform),
+        el('div', 'split', editorField(platformLabel, platform.field, platform),
             textField('version', 'Osmium版本', '例如1.4.1', 1, 32, 0, session.draft?.version || '')),
         textField('system', '系统环境', '例如Android 15控制Windows 11，使用中转连接', 2, 96),
         textField('steps', '复现步骤', '从哪一步开始，依次做了哪些操作？是否每次都出现？', 6, 2000, 4),
         textField('expected', '期望结果', '正常情况下应该发生什么？', 2, 1000, 2),
         textField('actual', '实际情况', '实际表现、错误提示与出现频率', 5, 2500, 4),
-        textField('additional', '补充信息（可选）', '例如问题出现的频率、尝试过的解决方法或其他线索', 0, 2000, 3),
-        log.ui,
-        el('div', 'actions rule', el('small', 'hint', '正文将公开。请先检查并移除个人信息。'), link('/', '取消', 'btn'), submit('发布反馈')));
-    enablePublish(form, 'create', () => ({ ...Object.fromEntries(new FormData(form)), ...log.fields() }));
-    reveal(main, link('/', '← 返回反馈列表', 'back'), el('div', 'heading skyline compact', el('h1', '', '提交反馈'), link('/mine', '补充已有反馈', 'btn')),
-        el('div', 'layout', form, guide()));
+        textField('additional', '补充信息（可选）', '例如问题出现的频率、尝试过的解决方法或其他线索', 0, 2000, 3));
+    if (log?.ui) form.append(log.ui);
+    form.append(el('div', 'actions rule', el('small', 'hint', '正文将公开。请先检查并移除个人信息。'),
+        link('/', '取消', 'btn'), submit(suggest ? '发布建议' : '发布反馈')));
+    enablePublish(form, 'create', () => ({ ...Object.fromEntries(new FormData(form)), ...log?.fields() }));
+    const related = suggest ? link('/?category=suggestion', '浏览已有建议', 'btn') : link('/mine', '补充已有反馈', 'btn');
+    reveal(main, link('/', '← 返回反馈列表', 'back'), el('div', 'heading skyline compact', el('h1', '', title), related),
+        el('div', 'layout', form, guide(suggest)));
     loadBanner();
 }
-function formattedBody(value, names) {
-    const parts = value.match(/^系统环境\n([^\n]*)\n\n复现步骤\n([\s\S]*)\n\n期望结果\n([\s\S]*)\n\n实际情况\n([\s\S]*?)(?:\n\n补充信息\n([\s\S]*))?$/);
+function formattedBody(value, names, suggest) {
+    const parts = suggest ? value.match(/^使用场景\n([\s\S]*?)\n\n建议内容\n([\s\S]*?)(?:\n\n补充信息\n([\s\S]*))?$/)
+        : value.match(/^系统环境\n([^\n]*)\n\n复现步骤\n([\s\S]*)\n\n期望结果\n([\s\S]*)\n\n实际情况\n([\s\S]*?)(?:\n\n补充信息\n([\s\S]*))?$/);
     if (!parts) return el('p', 'body', markedText(value, names));
-    const titles = ['系统环境', '复现步骤', '期望结果', '实际情况'];
-    if (parts[5]) titles.push('补充信息');
+    const titles = suggest ? ['使用场景', '建议内容'] : ['系统环境', '复现步骤', '期望结果', '实际情况'];
+    if (parts[titles.length + 1]) titles.push('补充信息');
     return el('div', '', ...titles.map((title, i) => el('section', 'topic-section',
         el('h3', '', title), el('p', 'body', markedText(parts[i + 1], names)))));
 }
@@ -833,6 +876,8 @@ async function thread(topicId) {
     if (/^[0-9]{1,12}$/.test(wanted || '')) query.set('post', wanted);
     const data = await request('topics/' + topicId + '?' + query);
     const t = data.topic;
+    const suggest = Object.hasOwn(suggestions, t.category);
+    const progress = suggest ? suggestionStates : states;
     document.title = t.title + ' - Osmium反馈社区';
     const author = el('strong', '', t.author);
     const meta = el('div', 'avatarline', author, contributor(data.contributors, t.owner),
@@ -840,8 +885,9 @@ async function thread(topicId) {
     const featured = featuredTag();
     featured.hidden = !t.featured;
     const details = el('section', 'panel stack',
-        el('div', 'tags', stateTag(t.state), featured, el('span', 'platform', platforms[t.platform] + ' ' + t.version), el('small', '', '#' + t.topic)),
-        el('h1', 'topic-title', t.title), meta, formattedBody(t.body, data.documents),
+        el('div', 'tags', categoryTag(t.category), stateTag(t.state, t.category), featured,
+            el('span', 'platform', [targets[t.platform], t.version].filter(Boolean).join(' ')), el('small', '', '#' + t.topic)),
+        el('h1', 'topic-title', t.title), meta, formattedBody(t.body, data.documents, suggest),
         githubCards(t.github, t.body), imageGallery(t.images, t.first_post_id));
     authorAvatar(data.avatars?.[t.owner], t.author, author);
     if (session.user) {
@@ -863,12 +909,12 @@ async function thread(topicId) {
     const aside = el('aside', 'aside stack', el('div', 'panel',
         el('div', 'heading', el('h2', '', '处理进度'), session.user ? follow : null),
         el('ol', 'timeline', ...data.changes.map(c => {
-            const step = el('li', '', el('strong', '', states[c.state]), time(c.created));
+            const step = el('li', '', el('strong', '', progress[c.state]), time(c.created));
             step.dataset.state = c.state;
             return step;
         }))));
     if (session.user?.admin) {
-        const state = picker('state', states, t.state, null, '选择处理进度');
+        const state = picker('state', progress, t.state, null, '选择处理进度');
         const toggle = button(t.featured ? '取消精选' : '设为精选', '', async () => {
             const updated = await request('feature', { topic: t.topic, featured: !t.featured });
             t.featured = updated.featured;
@@ -888,7 +934,7 @@ async function thread(topicId) {
     const comments = el('div', 'comments stack', threadReplies);
     if (session.user) {
         const owner = session.user.id === t.owner;
-        const log = owner ? attachments(false) : null;
+        const log = owner && !suggest ? attachments(false) : null;
         const editor = textField('content', owner ? '补充信息' : '添加留言',
             '请勿粘贴原始日志、凭据或个人信息。', 1, 2500, 4);
         const target = el('div', 'reply-target');
@@ -913,7 +959,7 @@ async function thread(topicId) {
         enablePublish(form, 'reply', () => {
             const attachments = log?.fields();
             return { topic: t.topic, parent: replyTo?.id, content: form.elements.content.value,
-                supplement: owner && (!replyTo || attachments.logs.length > 0), ...attachments };
+                supplement: owner && (!replyTo || Boolean(attachments?.logs.length)), ...attachments };
         }, t.topic);
         comments.append(form);
     } else comments.append(loginPanel());
@@ -974,7 +1020,7 @@ async function start() {
                 target = sessionStorage.getItem('feedbackReturn');
                 sessionStorage.removeItem('feedbackReturn');
             } catch {}
-            if (address.pathname === '/' && /^\/(?:mine|new|following|featured|mentions|moderation|docs\/|d\/\d+)(?:\?[^#]*)?$/.test(target || '')) {
+            if (address.pathname === '/' && /^\/(?:mine|new|suggest|following|featured|mentions|moderation|docs\/|d\/\d+)(?:\?[^#]*)?$/.test(target || '')) {
                 location.replace(target);
                 return;
             }
@@ -986,7 +1032,7 @@ async function start() {
     }
     session = await request('session');
     navigation();
-    if (address.pathname === '/new') return editor();
+    if (address.pathname === '/new' || address.pathname === '/suggest') return editor(address.pathname === '/suggest');
     if (address.pathname === '/mentions' || address.pathname === '/moderation') return communityList(address.pathname === '/moderation');
     if (address.pathname.startsWith('/d/')) return thread(Number(address.pathname.slice(3)));
     return list();

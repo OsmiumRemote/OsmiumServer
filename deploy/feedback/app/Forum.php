@@ -31,6 +31,8 @@ final class Forum
     private const COOKIE = '__Host-osmium_feedback';
     private const PLATFORMS = ['windows', 'macos', 'linux', 'android', 'ios', 'harmony', 'web'];
     private const STATES = ['submitted', 'reviewing', 'need_info', 'in_progress', 'fixed', 'closed'];
+    private const SUGGESTION_CATEGORIES = ['feature', 'improvement'];
+    private const SUGGESTION_STATES = ['planned', 'declined'];
     private ?User $actor = null;
     private ?object $session = null;
     private ?array $identity = null;

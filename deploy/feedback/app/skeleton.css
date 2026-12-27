@@ -78,10 +78,7 @@ button[aria-busy=true].ghost {--sk-light:var(--sk-base)}
     main > .sk-leaving {top:22px}
     .sk-login {width:48px;height:34px}
     .sk-title {height:25px}
-    .sk-filters .sk-input {grid-column:1/3}
-    .sk-filters .sk-short {grid-area:1/3}
-    .sk-filters .sk-pill {width:100%}
-    .sk-filters .sk-pill:nth-child(3) {grid-column:2/4}
+    .sk-banner .sk-pill {width:98px;height:39px}
     .skeleton.sk-avatar {width:29px;height:29px}
     .sk-tag {width:56px;height:24px}
     .skeleton.sk-compress {width:calc(50% - 5px)}
