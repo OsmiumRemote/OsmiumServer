@@ -25,6 +25,7 @@ main > .sk-leaving {top:28px}
 .preview-photo[aria-busy=true]:after {content:"";position:absolute;inset:0;pointer-events:none;opacity:.7;border-radius:15px}
 .skeleton,.sk-page,#results-loading {pointer-events:none;user-select:none}
 .skeleton[class*="sk-"] {display:block;max-width:100%;border-radius:9px}
+.skeleton.sk-wallpaper {position:fixed;inset:0;z-index:-1;border-radius:0;opacity:.55;animation-duration:2.5s}
 .sk-page .skyline {background:var(--glass)}
 .sk-banner {display:grid;align-content:center;justify-items:start;gap:16px}
 .sk-page .panel,.sk-lines {align-content:start}

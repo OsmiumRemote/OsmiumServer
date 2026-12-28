@@ -9,13 +9,6 @@ export function link(url, label, cls = '') {
     node.href = url;
     return node;
 }
-export function fadeSkeleton(node) {
-    if (!node) return;
-    const remove = () => node.remove();
-    if (!node.animate || matchMedia('(prefers-reduced-motion: reduce)').matches) return remove();
-    node.animate([{ opacity: getComputedStyle(node).opacity }, { opacity: 0 }],
-        { duration: 240, fill: 'forwards' }).finished.then(remove, remove);
-}
 export function reveal(host, ...children) {
     const leaving = [...host.children].filter(node => node.matches('.sk-page,.sk-login,#results-loading,.sk-log,.sk-lines') ||
         node.matches('.line') && node.querySelector('.skeleton'));

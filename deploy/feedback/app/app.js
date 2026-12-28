@@ -1,4 +1,4 @@
-import { el, link, authorAvatar, imageLoading, reveal, fadeSkeleton } from './elements.js';
+import { el, link, authorAvatar, imageLoading, reveal } from './elements.js';
 import { githubURL, githubCards, githubLines, imageEditor, imageGallery } from './media.js';
 import { fileEditor, downloads, guardFileLinks } from './files.js';
 import { contributor, featuredTag, profileMenu, mentionEditor } from './community.js';
@@ -22,6 +22,36 @@ syncHeaderHeight();
 if ('ResizeObserver' in window) new ResizeObserver(syncHeaderHeight).observe(header);
 else window.addEventListener('resize', syncHeaderHeight);
 
+const wallpaper = document.querySelector('.wallpaper');
+if (wallpaper) {
+    const ready = () => fadeSkeleton(document.querySelector('.sk-wallpaper'));
+    const load = () => new Promise(resolve => {
+        let retried = false;
+        wallpaper.onload = () => {
+            ready();
+            wallpaper.classList.add('loaded');
+            resolve();
+        };
+        wallpaper.onerror = () => {
+            if (retried) {
+                ready();
+                return resolve();
+            }
+            retried = true;
+            setTimeout(() => { wallpaper.src = wallpaper.dataset.src + '&retry=1'; }, 1200);
+        };
+        wallpaper.src = wallpaper.dataset.src;
+    });
+    if (navigator.locks) navigator.locks.request('osmium-feedback-background', load).catch(load);
+    else load();
+}
+function fadeSkeleton(node) {
+    if (!node) return;
+    const remove = () => node.remove();
+    if (!node.animate || matchMedia('(prefers-reduced-motion: reduce)').matches) return remove();
+    node.animate([{ opacity: getComputedStyle(node).opacity }, { opacity: 0 }],
+        { duration: 240, fill: 'forwards' }).finished.then(remove, remove);
+}
 let bannerRequest = 0;
 const bannerImages = new Map();
 function prepareBanner(theme) {
