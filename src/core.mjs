@@ -2497,7 +2497,7 @@ var OsmiumSignalingHub = class extends DurableObject {
       }
     }
   }
-  async _recordLoginHistory(keys, userId, deviceId, deviceName, osVersion, ip, eventType) {
+  async _recordLoginHistory(keys, userId, deviceId, deviceName, osVersion, ip, eventType, loginMethod = eventType) {
     const now = Date.now();
     const devNameEnc = await encryptField(keys.dataAesKey, String(deviceName || "Osmium PC").slice(0, 64), userId);
     const ipEnc = await encryptField(keys.dataAesKey, String(ip || "unknown").slice(0, 64), userId);
@@ -2505,7 +2505,7 @@ var OsmiumSignalingHub = class extends DurableObject {
     try {
       this.env.ACCOUNT_STORAGE.appendHistory([{ kind: "login", uid: userId, id, at: now, value: {
         id, device_id: String(deviceId || "000000"), device_name_enc: devNameEnc, ip_enc: ipEnc,
-        os_version: String(osVersion || "Windows").slice(0, 64), event_type: eventType, created_at: now
+        os_version: String(osVersion || "Windows").slice(0, 64), event_type: eventType, login_method: loginMethod, created_at: now
       } }]);
     } catch (error) {
       console.warn("[AccountStorage] Login history write failed", error.code || error.name);

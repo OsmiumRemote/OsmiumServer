@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { createConnection } from "node:net";
-import { createHash, createHmac, createPrivateKey, createPublicKey, randomBytes as secureRandom, randomInt, sign as signData, verify as verifySignature } from "node:crypto";
+import { createCipheriv, createHash, createHmac, createPrivateKey, createPublicKey, randomBytes as secureRandom, randomInt, sign as signData, verify as verifySignature } from "node:crypto";
 import { parseEnv } from "node:util";
 import { readServiceText, verificationState } from "../hot/shared.mjs";
 import { acceptedAgreements, consentActions, consentPaths, legalManifest, legalRevision } from "../legal.mjs";
@@ -3632,7 +3632,9 @@ ${isAndroidHint ? `<script nonce="${nonce}">
         request.headers.get("X-Osmium-Client-Scope") !== "web" : request.headers.has("Origin"))
       return errJson(403, ERR.FORBIDDEN);
     const { parsed } = await readJsonBody(request, 512);
-    validateAuthBody(parsed, ["platform", "digest"]);
+    validateAuthBody(parsed, ["platform", "digest", "owner"]);
+    if (typeof parsed.owner !== "string" || !feedbackUid.test(auth.userId) ||
+        parsed.owner !== createHash("sha256").update(auth.userId.toLowerCase()).digest("hex")) return errJson(403, ERR.FORBIDDEN);
     const version = request.headers.get("X-Client-Version") || "";
     if (!feedbackPlatforms.has(parsed.platform) || web !== (parsed.platform === "web") ||
         typeof parsed.digest !== "string" || !/^[a-f0-9]{64}$/.test(parsed.digest) ||
@@ -3650,8 +3652,22 @@ ${isAndroidHint ? `<script nonce="${nonce}">
     if (platform !== parsed.platform) return errJson(403, ERR.FORBIDDEN);
     const tag = (kind, value) => createHmac("sha256", settings.secret)
       .update("osmium-crash-" + kind + "-v1\n" + value).digest("hex").slice(0, 32);
-    const claim = ["cr1", Math.floor(now / 1000), secureRandom(16).toString("hex"),
+    const prefix = ["cr1", Math.floor(now / 1000), secureRandom(16).toString("hex"),
       tag("account", auth.userId), tag("device", auth.deviceId), platform, version].join(":");
+    const history = hub.env.ACCOUNT_STORAGE;
+    let login;
+    try {
+      const match = row => row.device_id === auth.deviceId;
+      login = history.readCache("login", auth.userId, { limit: 10 }).values.find(match);
+      if (!login) login = (await history.read("login", auth.userId, { limit: 40 })).values.find(match);
+    } catch {}
+    const method = login?.login_method || login?.event_type || "unknown";
+    const identity = JSON.stringify([auth.userId, method, login?.event_type === "login_2fa"]);
+    const key = createHmac("sha256", settings.secret).update("osmium-crash-identity-v1").digest();
+    const iv = secureRandom(12);
+    const cipher = createCipheriv("aes-256-gcm", key, iv);
+    cipher.setAAD(Buffer.from(prefix));
+    const claim = prefix + ":" + Buffer.concat([iv, cipher.update(identity), cipher.final(), cipher.getAuthTag()]).toString("base64url");
     const mac = await hmacSha256RawHex(settings.secret, "osmium-crash-v1\n" + claim + "\n" + parsed.digest);
     hub._requireCurrentAuthorization(request, auth);
     return okJson(ERR.OK, { ticket: claim + ":" + mac, expires_in: 75 }, 200, { "Cache-Control": "private, no-store" });
@@ -5289,7 +5305,7 @@ ${isAndroidHint ? `<script nonce="${nonce}">
       } catch (error) {
         console.warn("[LoginAlert] Notification failed", error.code || error.name);
       }
-      await this._recordLoginHistory(keys, userRow.id, normDevId, effectiveDeviceName, effectiveOsVersion, ip, eventType);
+      await this._recordLoginHistory(keys, userRow.id, normDevId, effectiveDeviceName, effectiveOsVersion, ip, eventType, loginMethod);
       if (!this._validateLtokenSession(ltokenInfo.ltoken).ok) {
         return { ok: false, status: 403, code: ERR.FORBIDDEN };
       }
