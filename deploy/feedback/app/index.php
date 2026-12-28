@@ -22,6 +22,14 @@ function respond(array $value, int $status = 200, ?FeedbackCache $cache = null):
     sendJson($json, $status);
 }
 
+function withWallpaper(string $html): string
+{
+    $assets = '<link rel="stylesheet" href="/wallpaper.css"><script type="module" src="/wallpaper.js"></script>';
+    $layer = '<div class="sk-wallpaper" aria-hidden="true"></div>'.
+        '<img class="wallpaper" data-src="/background?v='.bin2hex(random_bytes(8)).'" alt="" aria-hidden="true" decoding="async" fetchpriority="low">';
+    return str_replace(['</head>', '<body>'], [$assets.'</head>', '<body>'.$layer], $html);
+}
+
 header('Cache-Control: private, no-store, max-age=0');
 header('Referrer-Policy: no-referrer');
 header('X-Content-Type-Options: nosniff');
@@ -52,6 +60,7 @@ if (in_array($method, ['HEAD','GET'], true)) {
         '/pagination.js'=>'application/javascript','/translate.js'=>'application/javascript','/github-md.js'=>'application/javascript',
         '/selection.js'=>'application/javascript', '/files.js'=>'application/javascript', '/files.css'=>'text/css',
         '/credits.css'=>'text/css', '/credits.js'=>'application/javascript', '/aliyun.png'=>'image/png',
+        '/wallpaper.css'=>'text/css', '/wallpaper.js'=>'application/javascript',
         '/tracking.js' => 'application/javascript', '/tracking.css' => 'text/css',
         '/replies.js' => 'application/javascript', '/replies.css' => 'text/css',
         '/skeleton.css' => 'text/css', '/community.js' => 'application/javascript', '/references.js' => 'application/javascript',
@@ -89,8 +98,7 @@ if (in_array($method, ['HEAD','GET'], true)) {
     if (preg_match('~^/(?:new|suggest|featured|mine|following|mentions|moderation|d/[1-9][0-9]{0,11})?$~D', $path)) {
         header('Content-Type: text/html; charset=utf-8');
         require_once __DIR__.'/skeleton.php';
-        echo str_replace(['WALLPAPER_ID', 'PAGE_SKELETON'], [bin2hex(random_bytes(8)), feedbackSkeleton($path)],
-            file_get_contents(__DIR__.'/index.html'));
+        echo withWallpaper(str_replace('PAGE_SKELETON', feedbackSkeleton($path), file_get_contents(__DIR__.'/index.html')));
         exit;
     }
 }

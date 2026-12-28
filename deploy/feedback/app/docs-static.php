@@ -8,8 +8,9 @@ if ($path === '/docs/') {
     $nonce = base64_encode(random_bytes(24));
     header("Content-Security-Policy: default-src 'none'; frame-ancestors 'none'; script-src 'self' 'nonce-".$nonce."'; worker-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self' data:; connect-src 'self'; img-src 'self' https: data:; frame-src 'self'; base-uri 'none'; form-action 'self'; object-src 'none'");
     header('Content-Type: text/html; charset=utf-8');
-    echo str_replace(['<script>','</head>'],['<script nonce="'.$nonce.'">',
+    $html = str_replace(['<script>','</head>'],['<script nonce="'.$nonce.'">',
         '<link rel="stylesheet" href="/scrollbars.css"><link rel="stylesheet" href="/credits.css"><script type="module" src="/credits.js"></script></head>'],$html);
+    echo withWallpaper($html);
     exit;
 }
 if ($path === '/docs/logo.png') {
