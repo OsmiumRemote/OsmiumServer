@@ -6753,8 +6753,8 @@ var OsmiumSignalingHub = class extends DurableObject {
               return;
             }
             if (typeof msg.appId !== "string" || !/^ql_[A-Za-z0-9_-]{1,60}$/.test(msg.appId) ||
-                !["play","workshop"].includes(msg.steamAction) || !["online","offline"].includes(msg.steamMode) ||
-                (msg.steamAction === "workshop" && msg.steamMode !== "online")) {
+                !["play","workshop","chooser"].includes(msg.steamAction) || !["online","offline"].includes(msg.steamMode) ||
+                (msg.steamAction !== "play" && msg.steamMode !== "online")) {
               sendStartFail(ERR.INVALID_INPUT, "STEAM_MODE_REQUIRED");
               return;
             }
