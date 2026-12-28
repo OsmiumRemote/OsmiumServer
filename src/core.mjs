@@ -7191,7 +7191,8 @@ var worker_default = {
       forwardedHeaders.set("X-Osmium-Geo-City", cf.city.slice(0, 64));
     }
     const forwarded = new Request(request, { headers: forwardedHeaders });
-    if (url.pathname === "/api/account/feedback-ticket" && (request.headers.has("Origin") || request.method === "OPTIONS")) {
+    if ((url.pathname === "/api/account/feedback-ticket" || url.pathname === "/api/account/crash-ticket") &&
+        (request.headers.has("Origin") || request.method === "OPTIONS")) {
       const origin = request.headers.get("Origin");
       if (origin !== "https://web.osmium.org.cn" || !readAllowedWebOrigins(env).has(origin)) return errJson(403, ERR.FORBIDDEN);
       const cors = {

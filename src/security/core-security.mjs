@@ -3622,6 +3622,41 @@ ${isAndroidHint ? `<script nonce="${nonce}">
     return okJson(ERR.OK, { ticket: credential, expires_in: 90 }, 200, { "Cache-Control": "private, no-store" });
   }
 
+  async function issueCrashTicket(hub, { request, cfg, clientIp, now }) {
+    const auth = hub._authorizeSecurityOp(request, cfg, {
+      rateKey: "crash-ip:" + clientIp, rateMax: 90, rateWindowMs: 60000,
+      countDailyOp: false, requireUnlocked: true, allowWebScope: true
+    });
+    const web = auth.scope === "web";
+    if (web ? request.headers.get("Origin") !== "https://web.osmium.org.cn" ||
+        request.headers.get("X-Osmium-Client-Scope") !== "web" : request.headers.has("Origin"))
+      return errJson(403, ERR.FORBIDDEN);
+    const { parsed } = await readJsonBody(request, 512);
+    validateAuthBody(parsed, ["platform", "digest"]);
+    const version = request.headers.get("X-Client-Version") || "";
+    if (!feedbackPlatforms.has(parsed.platform) || web !== (parsed.platform === "web") ||
+        typeof parsed.digest !== "string" || !/^[a-f0-9]{64}$/.test(parsed.digest) ||
+        !/^\d{1,4}(?:\.\d{1,5}){1,3}$/.test(version)) return errJson(400, ERR.INVALID_INPUT);
+    limitCredentialAction(hub, "crash-account:" + auth.userId, 12, 60000, now);
+    limitCredentialAction(hub, "crash-device:" + auth.deviceId, 5, 60000, now);
+    const settings = feedbackSettings(hub.env);
+    if (!settings) return errJson(503, ERR.INTERNAL_ERROR);
+    const device = await hub.env.DB.prepare(
+      "SELECT d.os_version FROM user_devices d JOIN users u ON u.id=d.user_id WHERE d.user_id=? AND d.device_id=? AND d.token_scope=? AND d.stoken_expires_at>? AND u.locked=0"
+    ).bind(auth.userId, auth.deviceId, auth.scope, Math.floor(now / 1000)).first();
+    if (!device) return errJson(403, ERR.FORBIDDEN);
+    const os = String(device.os_version).replace(/^Microsoft /i, "").split(/\s+/, 1)[0].toLowerCase();
+    const platform = web ? "web" : ["ohos", "harmonyos"].includes(os) ? "harmony" : os;
+    if (platform !== parsed.platform) return errJson(403, ERR.FORBIDDEN);
+    const tag = (kind, value) => createHmac("sha256", settings.secret)
+      .update("osmium-crash-" + kind + "-v1\n" + value).digest("hex").slice(0, 32);
+    const claim = ["cr1", Math.floor(now / 1000), secureRandom(16).toString("hex"),
+      tag("account", auth.userId), tag("device", auth.deviceId), platform, version].join(":");
+    const mac = await hmacSha256RawHex(settings.secret, "osmium-crash-v1\n" + claim + "\n" + parsed.digest);
+    hub._requireCurrentAuthorization(request, auth);
+    return okJson(ERR.OK, { ticket: claim + ":" + mac, expires_in: 75 }, 200, { "Cache-Control": "private, no-store" });
+  }
+
   async function authorizeFeedback(env, keys, grant, now, includeAvatar) {
     if (typeof grant !== "string" || grant.length > 1500) return null;
     let claim;
@@ -6665,6 +6700,9 @@ ${isAndroidHint ? `<script nonce="${nonce}">
       }
       if (pathname === "/api/account/feedback-ticket" && method === "POST") {
         return issueFeedbackTicket(this, context);
+      }
+      if (pathname === "/api/account/crash-ticket" && method === "POST") {
+        return issueCrashTicket(this, context);
       }
       if (pathname.startsWith("/captcha/")) {
         const rest = pathname.slice("/captcha/".length);
