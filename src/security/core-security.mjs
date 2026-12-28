@@ -785,6 +785,31 @@ export function createCoreSecurity(dependencies) {
     return result;
   }
 
+  async function renamePasskey(hub, tracker, request, auth, keys, parsed) {
+    const name = typeof parsed.name === "string" ? parsed.name.trim() : "";
+    if (!name || name.length > 40 || /[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069\ud800-\udfff]/u.test(name))
+      throw new AppError(400, ERR.INVALID_INPUT);
+    const owner = auth.userId;
+    const row = await hub._execD1(tracker, async () => tracker.recordResult(
+      await hub.env.DB.prepare("SELECT name_enc FROM user_login_keys WHERE id=? AND user_id=? AND key_prefix=?")
+        .bind(parsed.id, owner, passkeyPrefix).first()
+    ));
+    if (!row) throw new AppError(404, ERR.LOGIN_KEY_INVALID);
+    const context = owner + ":" + parsed.id;
+    const record = JSON.parse(await decryptField(keys.dataAesKey, row.name_enc, context));
+    if (record.name !== name) {
+      record.name = name;
+      const encrypted = await encryptField(keys.dataAesKey, JSON.stringify(record), context);
+      hub._requireCurrentAuthorization(request, auth);
+      const updated = await hub._execD1(tracker, async () => tracker.recordResult(
+        await hub.env.DB.prepare("UPDATE user_login_keys SET name_enc=? WHERE id=? AND user_id=? AND key_prefix=? AND name_enc=?")
+          .bind(encrypted, parsed.id, owner, passkeyPrefix, row.name_enc).run()
+      ));
+      if (!updated?.meta?.changes) throw new AppError(409, ERR.LOGIN_KEY_INVALID);
+    }
+    return okJson(ERR.OK, { id: parsed.id, name });
+  }
+
   async function handlePasskeyAccount(hub, ctx, action, tracker) {
     const { request, cfg, keys, now } = ctx;
     const auth = hub._authorizeSecurityOp(request, cfg, { allowWebScope: true, requireUnlocked: true });
@@ -792,8 +817,11 @@ export function createCoreSecurity(dependencies) {
     const { parsed } = await readJsonBody(request, 16384);
     const fields = { options: ["name", "kind", "password", "code"],
       register: ["challenge_id", "credential_id", "public_key", "signature", "client_data", "authenticator_data"],
-      list: [], remove: ["id"] };
+      list: [], rename: ["id", "name"], remove: ["id"] };
     validateAuthBody(parsed, fields[action]);
+    if ((action === "rename" || action === "remove") && (typeof parsed.id !== "string" ||
+        !/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(parsed.id)))
+      throw new AppError(400, ERR.INVALID_INPUT);
     limitCredentialAction(hub, "passkey-account:" + action + ":" + id, action === "list" ? 60 : 12, 60000, now);
     return hub._withAuthorizedWrite(request, auth, async () => {
       const user = await securityUser(hub, tracker, id);
@@ -801,8 +829,8 @@ export function createCoreSecurity(dependencies) {
         const items = await passkeyRows(hub, tracker, keys, id);
         return okJson(ERR.OK, { keys: items, two_fa_enabled: !!user.totp_enabled });
       }
+      if (action === "rename") return renamePasskey(hub, tracker, request, auth, keys, parsed);
       if (action === "remove") {
-        if (typeof parsed.id !== "string" || !/^[a-f0-9-]{36}$/.test(parsed.id)) throw new AppError(400, ERR.INVALID_INPUT);
         await hub._execD1(tracker, async () => tracker.recordResult(
           await hub.env.DB.prepare("DELETE FROM user_login_keys WHERE user_id=? AND id=? AND key_prefix=?")
             .bind(id, parsed.id, passkeyPrefix).run()
@@ -914,7 +942,7 @@ export function createCoreSecurity(dependencies) {
   const factorRoutes = [
     [/^\/api\/account\/2fa\/phone\/(status|enable|disable|pending|respond)$/, handlePhoneAccount],
     [/^\/api\/auth\/login\/2fa\/phone\/(options|request|status|cancel)$/, handlePhoneLogin],
-    [/^\/api\/account\/passkeys\/(list|options|register|remove)$/, handlePasskeyAccount],
+    [/^\/api\/account\/passkeys\/(list|options|register|rename|remove)$/, handlePasskeyAccount],
     [/^\/api\/auth\/login\/passkey\/(options|verify)$/, handlePasskeyLogin]
   ];
 
