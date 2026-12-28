@@ -16,6 +16,10 @@
         recovery_login:'保密邮箱验证码',unknown:'未知'
     };
     const status = {open:'待处理',resolved:'已解决',ignored:'已忽略',regression:'再次发生'};
+    const loginLabel = (method, second) => (methods[method] || methods.unknown) +
+        (second && method!=='login_2fa' ? ' + 两步验证' : '');
+    const evidence = item => item.users > 1 && item.devices > 1
+        ? '多账户多设备' : (item.devices > 1 ? '同一账户多设备' : '仅一台设备');
     const stages = {startup:'应用启动',winui:'WinUI',dotnet:'.NET',service:'后台服务',task:'异步任务',native:'原生代码',
         flutter:'Flutter',platform:'Dart运行时',jvm:'Android JVM',browser:'浏览器',promise:'Promise'};
     const state = {state:'open',days:7,platform:'',level:'',release:'',q:'',sort:'last',page:1};
@@ -41,6 +45,12 @@
         return b;
     };
     const date = t => full.format(t*1000);
+    const sizes = bytes => {
+        if (bytes < 1024) return fmt.format(bytes)+' B';
+        if (bytes < 1048576) return (bytes/1024).toFixed(1)+' KiB';
+        return (bytes/1048576).toFixed(1)+' MiB';
+    };
+    const locationNames = {local:'本地',pending:'本地，待转存',archived:'存储服务器'};
     const relative = t => {
         const seconds = Math.max(0,Math.floor(Date.now()/1000)-t);
         if (seconds < 60) return '刚刚';
@@ -55,7 +65,7 @@
         listRequest?.abort();
         detailRequest?.abort();
         if (dialog.open) dialog.close();
-        for (const id of ['sample','actions','rows','totals','chart','axis','pages','updated']) get(id).replaceChildren();
+        for (const id of ['sample','actions','rows','totals','chart','axis','pages','updated','storage']) get(id).replaceChildren();
         get('search').value = '';
         state.q = '';
         lastQuery = null;
@@ -79,6 +89,7 @@
                 throw new Error('denied');
             }
             if (response.status === 409) throw new Error('conflict');
+            if (response.status === 503 && (await response.json()).error==='archive_unavailable') throw new Error('archive');
             if (!response.ok || !response.headers.get('Content-Type')?.includes('application/json')) throw new Error('unavailable');
             return await response.json();
         } finally {
@@ -193,7 +204,8 @@
         label.title = item.type;
         title.append(item.fatal ? span('崩溃','chip fatal') : span('异常','chip'),label);
         const sub = span('','sub');
-        sub.append(span(item.release),span(stages[item.stage] || item.stage),span('#'+item.fingerprint.slice(0,8)));
+        sub.append(span(item.release),span(stages[item.stage] || item.stage),span('#'+item.fingerprint.slice(0,8)),
+            span(evidence(item),item.users > 1 && item.devices > 1 ? 'chip resolved' : ''));
         if (item.regressions && item.state==='open') sub.append(span('再次发生','chip regression'));
         if (!state.state) sub.append(span(status[item.state],'chip '+item.state));
         const box = span('');
@@ -232,6 +244,13 @@
             lastQuery={platform:query.platform,release:query.release,level:query.level,q:query.q,days:query.days,until:data.until};
             state.page=data.page;
             chart(data);
+            const storage=data.storage;
+            get('storage').hidden=false;
+            get('storage').replaceChildren(el('b','','全部报告'),
+                span('本地 '+fmt.format(storage.total-storage.archived)+'条 / '+sizes(storage.localBytes)),
+                span('存储服务器 '+fmt.format(storage.archived)+'条 / '+sizes(storage.remoteBytes)),
+                span('待转存 '+fmt.format(storage.pending)+'条',storage.retrying ? 'danger' : ''),
+                span('满'+storage.days+'天或达到'+storage.threshold/1024+' KiB自动转存','policy'));
             const versions = [...new Set([...data.releases,state.release].filter(Boolean))];
             if (versions.join()!==releaseOptions) {
                 releaseOptions=versions.join();
@@ -297,10 +316,13 @@
         for (const frame of event.frames) trace.append(el('li','',frame));
         section(panel,'调用栈',event.frames.length ? trace : el('p','muted','该事件没有可用的调用栈'));
         if (event.causes.length) section(panel,'内部异常',el('pre','',event.causes.join('\n')));
-        const login=(methods[event.login] || methods.unknown)+(event.secondFactor && event.login!=='login_2fa' ? ' + 两步验证' : '');
+        const login=loginLabel(event.login,event.secondFactor);
         section(panel,'上报会话',attributes([
-            ['账户UID',event.uid,true],['登录方式',login],['上报时间',date(event.received)],
-            ['提交客户端版本',event.sender],['事件标识',event.id]
+            ['账户UID',event.uid,true],
+            ['发生时的登录方式',loginLabel(event.atLogin?.method,event.atLogin?.secondFactor)],
+            ['上报时的登录方式',login],['上报时间',date(event.received)],['发生时间',date(event.at)],
+            ['提交客户端版本',event.sender],['报告正文',locationNames[event.storage]+' / '+sizes(event.size)],
+            ['事件标识',event.id,true]
         ]));
         section(panel,'运行环境',attributes([
             ['阶段',stages[event.stage] || event.stage],['错误代码',event.code || '无'],
@@ -316,7 +338,8 @@
         section(panel,'当前筛选范围',attributes([
             ['首次发生',date(summary.firstSeen)],['最近发生',date(summary.lastSeen)],
             ['事件',fmt.format(summary.events)+'次，其中崩溃'+fmt.format(summary.fatal)+'次'],
-            ['影响范围',fmt.format(summary.users)+'个账户 / '+fmt.format(summary.devices)+'台设备']
+            ['影响范围',fmt.format(summary.users)+'个账户 / '+fmt.format(summary.devices)+'台设备'],
+            ['来源分布',evidence(summary),true]
         ]));
         section(panel,'主要版本',versions);
         if (data.changes.length) {
@@ -328,7 +351,7 @@
             }
             section(panel,'状态历史',audit);
         }
-        panel.append(el('p','note','主站核验上报账户和设备。异常内容由客户端提供，消息中的敏感字段已尽量遮蔽。'));
+        panel.append(el('p','note','登录方式来自主站最近的同设备记录。异常内容由客户端提供，多来源可辅助判断影响范围。'));
         const actions=get('actions');
         actions.replaceChildren();
         for (const [key,label] of [['ignored','忽略'],['open','重新打开'],['resolved','标记为已解决']]) {
@@ -353,7 +376,8 @@
             const data=await request('detail',{...lastQuery,fingerprint,offset},controller.signal);
             if (!controller.signal.aborted && dialog.open) renderSample(data);
         } catch (error) {
-            if (!controller.signal.aborted && !stopped) sample.replaceChildren(el('p','muted','无法读取事件，请返回列表刷新后再试。'));
+            if (!controller.signal.aborted && !stopped) sample.replaceChildren(el('p','muted',
+                error.message==='archive' ? '报告暂时无法读取或未通过完整性校验，请稍后重试。' : '无法读取事件，请返回列表刷新后再试。'));
         } finally {
             if (detailRequest===controller) sample.setAttribute('aria-busy','false');
         }

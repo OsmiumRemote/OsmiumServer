@@ -47,7 +47,7 @@ final class Bridge
 
     public function crashClaim(string $ticket, string $body): array
     {
-        if (!preg_match('/^cr1:([0-9]{10}):([a-f0-9]{32}):([a-f0-9]{32}):([a-f0-9]{32}):(windows|macos|linux|ios|android|harmony|web):(\d{1,4}(?:\.\d{1,5}){1,3}):([a-zA-Z0-9_-]{72,188}):([a-f0-9]{64})$/D', $ticket, $parts))
+        if (strlen($ticket) > 512 || !preg_match('/^cr1:([0-9]{10}):([a-f0-9]{32}):([a-f0-9]{32}):([a-f0-9]{32}):(windows|macos|linux|ios|android|harmony|web):(\d{1,4}(?:\.\d{1,5}){1,3}):([a-zA-Z0-9_-]{72,300}):([a-f0-9]{64})$/D', $ticket, $parts))
             throw new FeedbackError(401, 'ticket');
         $stamp = (int)$parts[1];
         $signed = "osmium-crash-v1\n".substr($ticket, 0, -65)."\n".hash('sha256', $body);
@@ -58,14 +58,22 @@ final class Bridge
         $key = hash_hmac('sha256', 'osmium-crash-identity-v1', $this->secret, true);
         $identity = openssl_decrypt(substr($bytes, 12, -16), 'aes-256-gcm', $key, OPENSSL_RAW_DATA,
             substr($bytes, 0, 12), substr($bytes, -16), substr($ticket, 0, -66-strlen($parts[7])));
-        $user = is_string($identity) ? json_decode($identity, true, 3) : null;
-        if (!is_array($user) || count($user) !== 3 || !is_string($user[0] ?? null) ||
+        $user = is_string($identity) ? json_decode($identity, true, 5) : null;
+        if (!is_array($user) || !array_is_list($user) || !in_array(count($user), [3,5], true) || !is_string($user[0] ?? null) ||
             !preg_match('/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/iD', $user[0]) ||
             !is_string($user[1] ?? null) || !preg_match('/^[a-z0-9_]{1,40}$/D', $user[1]) ||
             !is_bool($user[2] ?? null) || !hash_equals($parts[3], $this->crashAccountTag($user[0])))
             throw new FeedbackError(401, 'ticket');
+        $timeline = $user[3] ?? [];
+        if (!is_array($timeline) || count($timeline)>3 || !is_int($user[4] ?? 0)) throw new FeedbackError(401,'ticket');
+        foreach ($timeline as $login) {
+            if (!is_array($login) || !is_int($login[0] ?? null) || !is_string($login[1] ?? null) ||
+                !preg_match('/^[a-z0-9_]{1,18}$/D', $login[1]) || !in_array($login[2] ?? null, [0,1], true))
+                throw new FeedbackError(401,'ticket');
+        }
         return ['nonce'=>$parts[2], 'account'=>$parts[3], 'device'=>$parts[4], 'platform'=>$parts[5],
-            'version'=>$parts[6], 'uid'=>$user[0], 'login'=>$user[1], 'secondFactor'=>$user[2]];
+            'version'=>$parts[6], 'uid'=>$user[0], 'login'=>$user[1], 'secondFactor'=>$user[2],
+            'timeline'=>$timeline, 'registered'=>$user[4] ?? 0];
     }
 
     public function crashAccountTag(string $uid): string
@@ -137,6 +145,7 @@ final class Bridge
         [$route, $maxBody] = match ($action) {
             'image-review' => ['/image', 6668000],
             'log-put', 'file-put' => ['/log', 4001024],
+            'crash-put' => ['/log', 98304],
             default => ['', 16384]
         };
         if (strlen($body) > $maxBody) throw new FeedbackError(413, 'limit');
@@ -153,8 +162,8 @@ final class Bridge
                 'avatars' => 2,
                 'github' => 4,
                 'image-review' => 160,
-                'log-put', 'file-put' => 28,
-                'image-read', 'log-read', 'file-read' => 22,
+                'log-put', 'file-put', 'crash-put' => 28,
+                'image-read', 'log-read', 'file-read', 'crash-read' => 22,
                 default => 13
             },
             CURLOPT_FOLLOWLOCATION => false,
@@ -176,7 +185,7 @@ final class Bridge
         }
         $limit = match ($action) {
             'avatars' => 26 * 92160,
-            'github' => 98304,
+            'github', 'crash-read' => 98304,
             'image-read' => 6668000,
             'log-read', 'file-read' => 4001024,
             'account', 'redeem' => 2097152,

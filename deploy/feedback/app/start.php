@@ -3,6 +3,8 @@ declare(strict_types=1);
 
 umask(0077);
 chdir('/data');
+if (($argv[1] ?? '') === 'forum' && !is_dir('diagnostics') && !mkdir('diagnostics',0700) && !is_dir('diagnostics'))
+    throw new RuntimeException('Cannot prepare diagnostics');
 if (($argv[1] ?? '') === 'worker') {
     require __DIR__.'/worker.php';
     exit;

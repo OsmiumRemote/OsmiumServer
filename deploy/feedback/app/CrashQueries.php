@@ -99,7 +99,8 @@ trait CrashQueries
                 [...$values,($page-1)*20])->fetchAll();
             $releases = $this->query('SELECT release FROM events WHERE at>=? GROUP BY release ORDER BY max(at) DESC LIMIT 60',[$start])
                 ->fetchAll(PDO::FETCH_COLUMN);
-            return compact('summary','items','series','interval','start','until','pages','page','releases');
+            $storage = $this->storageOverview();
+            return compact('summary','items','series','interval','start','until','pages','page','releases','storage');
         } finally {
             $this->db->commit();
         }
@@ -120,15 +121,18 @@ trait CrashQueries
             $event = $this->query('SELECT e.id,e.at,e.received,e.type,e.level,e.platform,e.release,e.stage,
                 e.sealed,i.state,i.rev,i.regressions,i.changed'.$where.' ORDER BY e.at DESC,e.id DESC LIMIT 1 OFFSET ?',
                 [...$values,$offset])->fetch();
-            $detail = $this->bridge->open('crash:'.$event['id'],$event['sealed']);
+            $location = $this->archiveLocation($event['id']);
+            $sealed = $event['sealed'];
             unset($event['sealed']);
-            $event += $detail;
             $versions = $this->query('SELECT e.release,count(*) AS events,count(DISTINCT e.account) AS users'.
                 $where.' GROUP BY e.release ORDER BY events DESC,max(e.at) DESC LIMIT 8',$values)->fetchAll();
             $changes = $this->query('SELECT at,state FROM changes WHERE fingerprint=? ORDER BY id DESC LIMIT 8',[$fingerprint])->fetchAll();
         } finally {
             $this->db->commit();
         }
+        $event += $this->readDetails($event['id'],$sealed,$location);
+        $event['storage'] = $location['stored'] ? 'archived' : ($location['due']<=time() ? 'pending' : 'local');
+        $event['size'] = $location['bytes'];
         $this->auditRead($actor,$event['id']);
         return compact('event','summary','offset','versions','changes','fingerprint');
     }

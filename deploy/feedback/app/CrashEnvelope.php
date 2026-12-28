@@ -66,6 +66,7 @@ final class CrashEnvelope
             !is_string($row['message'] ?? null) || strlen($row['message']) > 4096 ||
             !is_string($row['id'] ?? null) || !preg_match('/^[a-f0-9]{32}$/D', $row['id']) ||
             !is_int($row['at'] ?? null) || $row['at'] < time()-8*86400 || $row['at'] > time()+300 ||
+            $row['at']+300 < $claim['registered'] ||
             !is_string($row['release'] ?? null) || !preg_match('/^\d{1,4}(?:\.\d{1,5}){1,3}$/D', $row['release']) ||
             !in_array($row['level'] ?? null, ['fatal','error'], true) ||
             !in_array($row['stage'] ?? null, self::STAGES[$platform], true) ||
@@ -89,12 +90,19 @@ final class CrashEnvelope
         $identity = [$platform, $row['type'], strtolower($row['code']), $row['causes'][0] ?? '',
             ...array_slice(array_values($app ?: $names), 0, 3)];
         if (!$names) $identity[] = $row['stage'];
+        $atLogin = null;
+        foreach ($claim['timeline'] as [$time,$method,$second]) {
+            if ($time <= $row['at']) {
+                $atLogin = ['method'=>$method,'secondFactor'=>$second === 1];
+                break;
+            }
+        }
         return [
             'key'=>hash('sha256', $claim['account'].':'.$claim['device'].':'.$row['id']),
             'fingerprint'=>substr(hash('sha256', implode("\n", $identity)), 0, 32),
             'at'=>min(time(), $row['at']), 'release'=>$row['release'], 'type'=>$row['type'],
             'stage'=>$row['stage'], 'level'=>$row['level'],
-            'detail'=>['message'=>self::message($row['message']), 'uid'=>$claim['uid'], 'login'=>$claim['login'],
+            'detail'=>['message'=>self::message($row['message']), 'uid'=>$claim['uid'], 'login'=>$claim['login'], 'atLogin'=>$atLogin,
                 'secondFactor'=>$claim['secondFactor'], 'frames'=>$row['frames'], 'causes'=>$row['causes'], 'memory'=>$row['memory'],
                 'os'=>$row['os'], 'arch'=>$row['arch'], 'code'=>$row['code'], 'sender'=>$claim['version']]
         ];

@@ -3321,12 +3321,15 @@ ${isAndroidHint ? `<script nonce="${nonce}">
   async function feedbackStoragePart(env, settings, data) {
     const { id, part, action } = data;
     const file = action.startsWith("file-");
+    const crash = action.startsWith("crash-");
     const operation = action.split("-")[1];
     if (typeof id !== "string" || !/^[0-9a-f]{32}$/.test(id) ||
-        !Number.isSafeInteger(part) || part < 0 || part >= (file ? 10 : 4)) return errJson(400, ERR.INVALID_INPUT);
+        !Number.isSafeInteger(part) || part < 0 || part >= (crash ? 1 : file ? 10 : 4)) return errJson(400, ERR.INVALID_INPUT);
     const pool = env.ACCOUNT_STORAGE?.pool;
     if (!pool?.call) return errJson(503, ERR.INTERNAL_ERROR);
-    const scope = file ? "feedback-file:v1:" : "feedback-log:v1:";
+    const scope = crash ? "feedback-crash:v1:" : file ? "feedback-file:v1:" : "feedback-log:v1:";
+    const limit = crash ? 65536 : 3_000_040;
+    const encodedLimit = Math.ceil(limit / 3) * 4;
     const objectId = createHmac("sha256", settings.secret).update(scope + id + ":" + part).digest("hex").slice(0, 32);
     try {
       if (operation === "remove") {
@@ -3335,14 +3338,14 @@ ${isAndroidHint ? `<script nonce="${nonce}">
       }
       if (operation === "read") {
         const { blob } = await pool.call("feedback-read", { id: objectId }, 18000);
-        if (typeof blob !== "string" || blob.length > 4_000_056) return errJson(503, ERR.INTERNAL_ERROR);
+        if (typeof blob !== "string" || blob.length > encodedLimit) return errJson(503, ERR.INTERNAL_ERROR);
         return okJson(ERR.OK, { blob }, 200, { "Cache-Control": "private, no-store" });
       }
-      if (operation !== "put" || typeof data.blob !== "string" || data.blob.length > 4_000_056) {
+      if (operation !== "put" || typeof data.blob !== "string" || data.blob.length > encodedLimit) {
         return errJson(400, ERR.INVALID_INPUT);
       }
       const bytes = Buffer.from(data.blob, "base64");
-      if (bytes.length <= 40 || bytes.length > 3_000_040 || bytes.toString("base64") !== data.blob) {
+      if (bytes.length <= 40 || bytes.length > limit || bytes.toString("base64") !== data.blob) {
         return errJson(400, ERR.INVALID_INPUT);
       }
       const result = await pool.call("feedback-put", { id: objectId, blob: data.blob }, 24000);
@@ -3644,7 +3647,7 @@ ${isAndroidHint ? `<script nonce="${nonce}">
     const settings = feedbackSettings(hub.env);
     if (!settings) return errJson(503, ERR.INTERNAL_ERROR);
     const device = await hub.env.DB.prepare(
-      "SELECT d.os_version FROM user_devices d JOIN users u ON u.id=d.user_id WHERE d.user_id=? AND d.device_id=? AND d.token_scope=? AND d.stoken_expires_at>? AND u.locked=0"
+      "SELECT d.os_version,u.created_at FROM user_devices d JOIN users u ON u.id=d.user_id WHERE d.user_id=? AND d.device_id=? AND d.token_scope=? AND d.stoken_expires_at>? AND u.locked=0"
     ).bind(auth.userId, auth.deviceId, auth.scope, Math.floor(now / 1000)).first();
     if (!device) return errJson(403, ERR.FORBIDDEN);
     const os = String(device.os_version).replace(/^Microsoft /i, "").split(/\s+/, 1)[0].toLowerCase();
@@ -3655,14 +3658,20 @@ ${isAndroidHint ? `<script nonce="${nonce}">
     const prefix = ["cr1", Math.floor(now / 1000), secureRandom(16).toString("hex"),
       tag("account", auth.userId), tag("device", auth.deviceId), platform, version].join(":");
     const history = hub.env.ACCOUNT_STORAGE;
-    let login;
+    let logins = [];
     try {
       const match = row => row.device_id === auth.deviceId;
-      login = history.readCache("login", auth.userId, { limit: 10 }).values.find(match);
-      if (!login) login = (await history.read("login", auth.userId, { limit: 40 })).values.find(match);
+      logins = history.readCache("login", auth.userId, { limit: 10 }).values.filter(match);
+      if (!logins.length) logins = (await history.read("login", auth.userId, { limit: 40 })).values.filter(match);
     } catch {}
-    const method = login?.login_method || login?.event_type || "unknown";
-    const identity = JSON.stringify([auth.userId, method, login?.event_type === "login_2fa"]);
+    const timeline = logins.filter(row => Number.isSafeInteger(row.created_at) && row.created_at > 0)
+      .sort((a, b) => b.created_at - a.created_at).slice(0, 3).map(row => {
+        const method = row.login_method || row.event_type || "unknown";
+        return [Math.floor(row.created_at / 1000), /^[a-z0-9_]{1,18}$/.test(method) ? method : "unknown",
+          row.event_type === "login_2fa" ? 1 : 0];
+      });
+    const registered = Math.floor(device.created_at / 1000);
+    const identity = JSON.stringify([auth.userId, timeline[0]?.[1] ?? "unknown", timeline[0]?.[2] === 1, timeline, registered]);
     const key = createHmac("sha256", settings.secret).update("osmium-crash-identity-v1").digest();
     const iv = secureRandom(12);
     const cipher = createCipheriv("aes-256-gcm", key, iv);
@@ -3784,13 +3793,18 @@ ${isAndroidHint ? `<script nonce="${nonce}">
     const logUpload = path === "/api/internal/feedback/log";
     const { parsed: data, bytes } = await readJsonBody(request, imageUpload ? 6_668_000 : logUpload ? 4_001_024 : 16384);
     if (!isPlainObject(data) || imageUpload !== (data.action === "image-review") ||
-        logUpload !== (data.action === "log-put" || data.action === "file-put")) return denied();
+        logUpload !== (data.action === "log-put" || data.action === "file-put" || data.action === "crash-put")) return denied();
     const signed = "osmium-feedback-v1\n" + stamp + "\n" + nonce + "\n" + createHash("sha256").update(bytes).digest("hex");
     const mac = await hmacSha256RawHex(settings.secret, signed);
     if (!timingSafeEqualStr(mac, signature)) return denied();
     pruneFeedback(feedbackNonces, now);
     if (feedbackNonces.has(nonce) || feedbackNonces.size > 20000) return denied();
     feedbackNonces.set(nonce, { expires: now + 65000 });
+    if (["crash-put", "crash-read", "crash-remove"].includes(data.action)) {
+      if (data.part !== 0 || !hub._checkIpRate("feedback-crash:" + data.action, 300, 60000, now).ok)
+        return errJson(429, ERR.RATE_LIMITED);
+      return feedbackStoragePart(env, settings, data);
+    }
     if (["log-put", "log-read", "log-remove", "file-remove"].includes(data.action)) return feedbackStoragePart(env, settings, data);
     if (data.action === "sync") {
       if (!Number.isSafeInteger(data.after) || data.after < 0) return denied();

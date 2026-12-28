@@ -106,6 +106,25 @@ services:
       timeout: 6s
       retries: 4
       start_period: 45s
+  diagnostics:
+    <<: *base
+    entrypoint: ["php","/opt/feedback/crash-worker.php"]
+    volumes:
+      - ./data/diagnostics:/data/diagnostics
+      - ./bridge:/bridge:ro
+      - ./key:/run/feedback-key:ro
+    depends_on:
+      forum:
+        condition: service_healthy
+    mem_limit: 96m
+    cpus: 0.20
+    pids_limit: 6
+    healthcheck:
+      test: ["CMD","php","-r","exit(is_file('/tmp/diagnostic-pulse') && filemtime('/tmp/diagnostic-pulse') > time()-150 ? 0 : 1);"]
+      interval: 20s
+      timeout: 4s
+      retries: 3
+      start_period: 15s
   worker:
     <<: *base
     command: [worker]
