@@ -667,8 +667,62 @@ var QUICK_LAUNCH_MAX_ICON_CHARS = 96e3;
 var QUICK_LAUNCH_EXE_PATH_RE = /^[A-Za-z]:\\[^\u0000-\u001F\u007F<>:"|?*]{1,500}\.exe$/i;
 const QUICK_LAUNCH_APP_PATH_RE = /^\/(?:System\/|Users\/[^/]+\/)?Applications\/(?:[^/]+\/)*[^/]+\.app$/i;
 
+function validSteamId(id) {
+  return typeof id === "string" && /^[1-9]\d{0,9}$/.test(id) && Number(id) <= 4294967295 && id !== "228980";
+}
+
+function steamShortcut(path) {
+  return typeof path === "string" && path.startsWith("steam:") && validSteamId(path.slice(6));
+}
+
+function supportsSteamLibrary(info) {
+  return info?.tokenScope === "client" && info.capabilities?.steamLibrary === true &&
+    isWindowsOsVersion(info.osVersion) && !info.accountLocked && info.allowQuickLaunch;
+}
+
+function cleanSteamText(value, max) {
+  return typeof value === "string" ? value.replace(/[\u0000-\u001F\u007F-\u009F\u202A-\u202E\u2066-\u2069]/gu, " ")
+    .trim().slice(0, max).toWellFormed() : "";
+}
+
+function steamPage(data, request) {
+  if (!isPlainObject(data) || !Array.isArray(data.games) || data.games.length > 40 ||
+      !Number.isInteger(data.total) || data.total < 0 || data.total > 20000 ||
+      data.games.length > data.total || data.page !== request.page) return null;
+  const detail = request.action === "detail";
+  if (detail && (data.games.length !== 1 || data.games[0]?.id !== request.appId)) return null;
+  const games = [];
+  const ids = new Set();
+  for (const game of data.games) {
+    if (!isPlainObject(game) || !validSteamId(game.id) || ids.has(game.id)) return null;
+    ids.add(game.id);
+    const name = cleanSteamText(game.name, 80);
+    if (!name || !Number.isSafeInteger(game.size) || game.size < 0 ||
+        typeof game.build !== "string" || !/^\d{0,16}$/.test(game.build)) return null;
+    const row = { id: game.id, name, size: game.size, build: game.build };
+    if (detail) {
+      for (const [key, max] of [["description", 800], ["publisher", 180], ["version", 64]]) {
+        row[key] = cleanSteamText(game[key], max);
+      }
+      row.workshop = typeof game.workshop === "boolean" ? game.workshop : null;
+      for (const key of ["icon", "hero"]) {
+        const image = game[key];
+        if (!image) continue;
+        if (typeof image !== "string" || image.length > (key === "icon" ? 16000 : 80000) ||
+            !image.startsWith("data:image/jpeg;base64,")) return null;
+        const result = validateAndCheckAvatarDataUri(image);
+        if (!result.ok || !result.value) return null;
+        row[key] = result.value;
+      }
+    }
+    games.push(row);
+  }
+  return { games, page: request.page, total: data.total, partial: data.partial === true };
+}
+
 function validQuickLaunchPath(path, osVersion) {
   if (!path || path.length > 520 || path.includes("..")) return false;
+  if (steamShortcut(path)) return isWindowsOsVersion(osVersion);
   if (!/^macOS\b/i.test(osVersion)) return QUICK_LAUNCH_EXE_PATH_RE.test(path);
   // The host resolves the bundle and verifies it against its own application directories.
   return !/[\u0000-\u001F\u007F\\]/.test(path) && !path.includes("/./") && QUICK_LAUNCH_APP_PATH_RE.test(path);
@@ -2799,6 +2853,88 @@ var OsmiumSignalingHub = class extends DurableObject {
     }
   }
 
+  async _steamQuickLaunch({ request, clientIp, now, cfg, keys }) {
+    const auth = this._authorizeSecurityOp(request, cfg, {
+      requireUnlocked: true, rateKey: "steam:ip:" + clientIp, rateMax: 300, rateWindowMs: 60000,
+      countDailyOp: false
+    });
+    if (!this._checkIpRate("steam:account:" + auth.userId, 90, 60000, now).ok) return errJson(429, ERR.RATE_LIMITED);
+    const { parsed } = await readJsonBody(request, 1536);
+    if (!isPlainObject(parsed)) return errJson(400, ERR.INVALID_INPUT);
+    const action = parsed.action;
+    if (action === "settings" || action === "save") {
+      validateAuthBody(parsed, action === "settings" ? ["action"] : ["action", "app_id", "mode", "name"]);
+      const key = "steam-launch:v1:" + auth.userId;
+      const load = async () => {
+        const encrypted = this._getKv(key);
+        return encrypted ? JSON.parse(await decryptField(keys.dataAesKey, encrypted, key)) : { global: "ask", entries: [] };
+      };
+      if (action === "settings") {
+        const settings = await load();
+        this._requireCurrentAuthorization(request, auth);
+        return okJson(ERR.OK, settings, 200, { "Cache-Control": "private, no-store" });
+      }
+      const id = parsed.app_id ?? "";
+      if ((id !== "" && !validSteamId(id)) ||
+          !["ask", "online", "offline", ...(id ? ["inherit"] : [])].includes(parsed.mode)) return errJson(400, ERR.INVALID_INPUT);
+      return this._withAuthorizedWrite(request, auth, async () => {
+        const settings = await load();
+        if (id) {
+          const old = settings.entries.find(entry => entry.id === id);
+          settings.entries = settings.entries.filter(entry => entry.id !== id);
+          if (parsed.mode !== "inherit") {
+            if (settings.entries.length >= 100) return errJson(409, ERR.QUICK_LAUNCH_LIMIT_EXCEEDED);
+            settings.entries.unshift({ id, name: cleanSteamText(parsed.name, 80) || old?.name || id, mode: parsed.mode });
+          }
+        } else {
+          settings.global = parsed.mode;
+        }
+        const encrypted = await encryptField(keys.dataAesKey, JSON.stringify(settings), key);
+        this._requireCurrentAuthorization(request, auth);
+        this._setKv(key, encrypted);
+        return okJson(ERR.OK, settings, 200, { "Cache-Control": "private, no-store" });
+      });
+    }
+    if (action !== "list" && action !== "detail") return errJson(400, ERR.INVALID_INPUT);
+    validateAuthBody(parsed, action === "list" ? ["action","device_id","page","query","refresh"] : ["action","device_id","app_id","language"]);
+    const targetId = requireValidDeviceId(parsed.device_id);
+    const page = parsed.page ?? 1;
+    if ((action === "detail" && (!validSteamId(parsed.app_id) || !["zh","en"].includes(parsed.language))) ||
+        !Number.isSafeInteger(page) || page < 1 || page > 500 ||
+        (parsed.query !== undefined && (typeof parsed.query !== "string" || parsed.query.length > 80)) ||
+        (parsed.refresh !== undefined && typeof parsed.refresh !== "boolean")) return errJson(400, ERR.INVALID_INPUT);
+    this._pruneTimedOutDevices(now);
+    const target = this.devices.get(targetId);
+    if (!target || target.info.userId !== auth.userId ||
+        !this._hasActiveLtokenSession(auth.userId, targetId, now, "client")) return errJson(404, ERR.DEVICE_OFFLINE);
+    if (!target.info.allowQuickLaunch) return errJson(403, ERR.QUICK_LAUNCH_DISABLED);
+    if (!supportsSteamLibrary(target.info)) return errJson(400, ERR.QUICK_LAUNCH_UNSUPPORTED);
+    this.pendingSteamRequests ??= new Map();
+    const pending = this.pendingSteamRequests;
+    if (pending.size >= 256 || [...pending.values()].filter(p => p.socket === target.ws).length >= 4)
+      return errJson(409, ERR.CONCURRENT_OPERATION);
+    const requestId = crypto.randomUUID();
+    const expiresAt = now + 14500;
+    const { promise, resolve } = Promise.withResolvers();
+    const timer = setTimeout(resolve, Math.max(1, expiresAt - Date.now()), null);
+    const query = { action, page, query: cleanSteamText(parsed.query, 80), appId: parsed.app_id ?? "",
+      refresh: parsed.refresh === true, language: parsed.language ?? "zh" };
+    pending.set(requestId, { query, userId: auth.userId, socket: target.ws, expiresAt, resolve });
+    try {
+      if (!sendJson(target.ws, { type: "quick_launch_steam_req", targetDeviceId: targetId, userId: auth.userId,
+          requestId, expiresAt, ...query })) return errJson(404, ERR.DEVICE_OFFLINE);
+      const result = await promise;
+      this._requireCurrentAuthorization(request, auth);
+      if (!result || this.devices.get(targetId)?.ws !== target.ws || !supportsSteamLibrary(target.info) ||
+          target.info.userId !== auth.userId || !this._hasActiveLtokenSession(auth.userId, targetId, Date.now(), "client"))
+        return errJson(503, ERR.DEVICE_OFFLINE);
+      return okJson(ERR.OK, result, 200, { "Cache-Control": "private, no-store" });
+    } finally {
+      clearTimeout(timer);
+      pending.delete(requestId);
+    }
+  }
+
   async _requestRemoteUpdate(request, cfg, clientIp) {
     const { parsed } = await readJsonBody(request, 512);
     validateAuthBody(parsed, ["device_id"]);
@@ -2862,6 +2998,7 @@ var OsmiumSignalingHub = class extends DurableObject {
     const { pathname, method, clientIp, cfg, keys, now } = context;
     if (pathname.startsWith("/api/account/")) {
       const store = this.env.ACCOUNT_STORAGE;
+      if (pathname === "/api/account/quick-launch/steam" && method === "POST") return this._steamQuickLaunch(context);
       const readOperation = method === "GET" ? accountStorageReads.get(pathname) : null;
       let readAuth;
       if (readOperation) {
@@ -3650,6 +3787,17 @@ var OsmiumSignalingHub = class extends DurableObject {
             }
             if (!targetDev.allow_quick_launch) {
               return errJson(403, ERR.QUICK_LAUNCH_DISABLED);
+            }
+            if (steamShortcut(exePath)) {
+              const target = this.devices.get(targetDevId);
+              if (targetDevId !== auth.deviceId && (!supportsSteamLibrary(target?.info) || target.info.userId !== auth.userId))
+                return errJson(400, ERR.QUICK_LAUNCH_UNSUPPORTED);
+              const current = await store.read("quick", auth.userId, { limit: QUICK_LAUNCH_MAX_APPS, before: null });
+              for (const saved of current.values) {
+                if (saved.device_id === targetDevId && await decryptField(keys.dataAesKey, saved.exe_path_enc, auth.userId) === exePath)
+                  return errJson(409, ERR.CONCURRENT_OPERATION);
+              }
+              this._requireCurrentAuthorization(request, auth);
             }
             if (store.total("quick", auth.userId) >= QUICK_LAUNCH_MAX_APPS) {
               return errJson(409, ERR.QUICK_LAUNCH_LIMIT_EXCEEDED);
@@ -6325,6 +6473,16 @@ var OsmiumSignalingHub = class extends DurableObject {
           reply(matches() && await this._forceDisconnectHostSession(active) ? "ok" : "changed");
           break;
         }
+        case "quick_launch_steam_res": {
+          const pending = this.pendingSteamRequests?.get(msg.requestId);
+          if (!pending || pending.socket !== ws || pending.userId !== meta.userId || pending.expiresAt <= now ||
+              !supportsSteamLibrary(meta) || !this._hasActiveLtokenSession(meta.userId, deviceId, now, "client") ||
+              this._getUserLockState(meta.userId).locked) return;
+          const reason = msg.result?.reason;
+          const failed = ["STEAM_MISSING","STEAM_GAME_MISSING","STEAM_UNAVAILABLE","STEAM_DISABLED"].includes(reason);
+          pending.resolve(failed ? { reason } : steamPage(msg.result, pending.query));
+          break;
+        }
         case "remote_update_res": {
           const pending = this.pendingRemoteUpdates.get(deviceId);
           if (!pending || pending.socket !== ws || pending.requestId !== msg.requestId ||
@@ -6588,6 +6746,31 @@ var OsmiumSignalingHub = class extends DurableObject {
             sendStartFail(ERR.INVALID_INPUT);
             return;
           }
+          const steam = steamShortcut(exePath);
+          if (steam) {
+            if (!supportsSteamLibrary(target.info) || !this._hasActiveLtokenSession(meta.userId, targetId, now, "client")) {
+              sendStartFail(ERR.QUICK_LAUNCH_UNSUPPORTED, "STEAM_UNSUPPORTED");
+              return;
+            }
+            if (typeof msg.appId !== "string" || !/^ql_[A-Za-z0-9_-]{1,60}$/.test(msg.appId) ||
+                !["play","workshop"].includes(msg.steamAction) || !["online","offline"].includes(msg.steamMode) ||
+                (msg.steamAction === "workshop" && msg.steamMode !== "online")) {
+              sendStartFail(ERR.INVALID_INPUT, "STEAM_MODE_REQUIRED");
+              return;
+            }
+            const owner = meta.userId;
+            const keys = await getKeyRing(getConfig(this.env).appSecret);
+            const row = await this.env.ACCOUNT_STORAGE.getItem("quick", owner, msg.appId);
+            if (!row || row.device_id !== targetId || await decryptField(keys.dataAesKey, row.exe_path_enc, owner) !== exePath ||
+                this.devices.get(deviceId)?.ws !== ws || this.devices.get(targetId) !== target ||
+                target.info.userId !== owner || meta.userId !== owner || this._getUserLockState(owner).locked ||
+                !target.info.allowRemote || !supportsSteamLibrary(target.info) || this._hasReverseSession(deviceId, targetId) ||
+                this._findActiveHostSession(targetId) || !this._hasActiveLtokenSession(owner, deviceId, Date.now(), "client") ||
+                !this._hasActiveLtokenSession(owner, targetId, Date.now(), "client")) {
+              sendStartFail(ERR.FORBIDDEN);
+              return;
+            }
+          }
           if (!requestId) {
             sendStartFail(ERR.INVALID_INPUT);
             return;
@@ -6620,6 +6803,7 @@ var OsmiumSignalingHub = class extends DurableObject {
             requesterUserId: meta.userId,
             appId: typeof msg.appId === "string" ? msg.appId.slice(0, 64) : "",
             exePath,
+            ...(steam ? { steamMode: msg.steamMode, steamAction: msg.steamAction } : {}),
             appName: typeof msg.appName === "string" ? msg.appName.replace(/[\u0000-\u001F\u007F]/g, "").slice(0, 80) : ""
           });
           if (!delivered) {
@@ -7035,6 +7219,9 @@ var OsmiumSignalingHub = class extends DurableObject {
     if (!deviceId) return;
     const pendingUpdate = this.pendingRemoteUpdates.get(deviceId);
     if (pendingUpdate?.socket === ws) pendingUpdate.resolve("unconfirmed");
+    for (const pending of this.pendingSteamRequests?.values() ?? []) {
+      if (pending.socket === ws) pending.resolve(null);
+    }
     const online = this.devices.get(deviceId);
     const offline = this.offlineDevices.get(deviceId);
     const existing = online?.ws === ws ? online : offline?.ws === ws ? offline : null;

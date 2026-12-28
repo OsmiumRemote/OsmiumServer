@@ -10518,6 +10518,7 @@ ${isAndroidHint ? `<script nonce="${nonce}">
     },
 
     _purgeDeletedAccountInDo(userId, emailHmac) {
+      this.ctx.storage.sql.exec("DELETE FROM system_kv WHERE k=?", "steam-launch:v1:" + userId);
       this._revokeAllUserLtokens(userId);
       this._deleteAllSeenUserDevices(userId);
       this.userWriteLockMap.delete(userId);
