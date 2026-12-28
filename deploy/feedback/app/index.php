@@ -94,7 +94,13 @@ if (in_array($method, ['HEAD','GET'], true)) {
         exit;
     }
 }
-if (!str_starts_with($path, '/feedback/')) respond(['error' => 'missing'], 404);
+$crashPanel = in_array($path, ['/crashes','/crashes/','/crashes/app.js','/crashes/app.css'], true);
+if ($path === '/feedback/crashes/ingest') {
+    require_once __DIR__.'/Bridge.php';
+    require_once __DIR__.'/CrashReports.php';
+    CrashReports::receive($method);
+}
+if (!$crashPanel && !str_starts_with($path, '/feedback/')) respond(['error' => 'missing'], 404);
 if ($method==='GET' && $path==='/feedback/github/revision') respond(['revision'=>FeedbackCache::githubRevision()]);
 if (!in_array($method, ['GET','POST'], true)) respond(['error' => 'method'], 405);
 if ($path === '/feedback/github/webhook') {
@@ -174,13 +180,41 @@ try {
         if (($cached = $cache->read()) !== null) sendJson($cached);
     }
     require __DIR__.'/bootstrap.php';
-    $forum = new Forum($db, $container->make(Client::class), new Bridge());
+    $bridge = new Bridge();
+    $forum = new Forum($db, $container->make(Client::class), $bridge);
     if ($path === '/feedback/health' && $method === 'GET') {
         $enabled = $db->table('settings')->where('key','allow_sign_up')->value('value');
         respond(['ok' => $enabled === '0'], $enabled === '0' ? 200 : 503);
     }
     $forum->authenticate($method === 'GET' && $path === '/feedback/session',
         $native || ($method === 'POST' && $path === '/feedback/session'));
+    if ($crashPanel || str_starts_with($path, '/feedback/crashes/')) {
+        $admin = $forum->crashAdministrator();
+        header('Cache-Control: private, no-store, max-age=0, must-revalidate');
+        header('Vary: Cookie');
+        header('X-Robots-Tag: noindex, nofollow, noarchive');
+        if ($crashPanel) {
+            if ($method !== 'GET') throw new FeedbackError(405, 'method');
+            header("Content-Security-Policy: default-src 'none'; frame-ancestors 'none'; style-src 'self'; script-src 'self'; font-src 'self'; connect-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'; object-src 'none'");
+            if ($path === '/crashes/app.js' || $path === '/crashes/app.css') {
+                $js = $path === '/crashes/app.js';
+                header('Content-Type: '.($js ? 'application/javascript' : 'text/css').'; charset=utf-8');
+                readfile(__DIR__.($js ? '/crashes.js' : '/crashes.css'));
+            } else {
+                header('Content-Type: text/html; charset=utf-8');
+                echo str_replace('CRASH_CSRF', htmlspecialchars($admin['csrf'], ENT_QUOTES, 'UTF-8'), file_get_contents(__DIR__.'/crashes.html'));
+            }
+            exit;
+        }
+        require_once __DIR__.'/CrashReports.php';
+        if ($method !== 'POST') throw new FeedbackError(405, 'method');
+        $forum->validateWrite($_SERVER['HTTP_X_CSRF_TOKEN'] ?? '');
+        $reports = new CrashReports($bridge);
+        if ($path === '/feedback/crashes/issues') respond($reports->listing());
+        if ($path === '/feedback/crashes/detail') respond($reports->detail($admin['id']));
+        if ($path === '/feedback/crashes/status') respond($reports->changeStatus($admin['id']));
+        throw new FeedbackError(404, 'missing');
+    }
     if ($native) {
         $forum->redeem(['ticket' => $_SERVER['HTTP_X_FEEDBACK_TICKET'] ?? ''], true);
         respond(['ok' => true]);

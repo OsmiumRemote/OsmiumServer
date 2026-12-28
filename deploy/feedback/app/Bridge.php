@@ -45,6 +45,34 @@ final class Bridge
         return hash_hmac('sha256', 'csrf:'.$sid, $this->storageKey);
     }
 
+    public function crashClaim(string $ticket, string $body): array
+    {
+        if (!preg_match('/^cr1:([0-9]{10}):([a-f0-9]{32}):([a-f0-9]{32}):([a-f0-9]{32}):(windows|macos|linux|ios|android|harmony|web):(\d{1,4}(?:\.\d{1,5}){1,3}):([a-zA-Z0-9_-]{72,188}):([a-f0-9]{64})$/D', $ticket, $parts))
+            throw new FeedbackError(401, 'ticket');
+        $stamp = (int)$parts[1];
+        $signed = "osmium-crash-v1\n".substr($ticket, 0, -65)."\n".hash('sha256', $body);
+        if ($stamp > time()+5 || $stamp < time()-75 || !hash_equals(hash_hmac('sha256', $signed, $this->secret), $parts[8]))
+            throw new FeedbackError(401, 'ticket');
+        $bytes = base64_decode(strtr($parts[7], '-_', '+/'), true);
+        if ($bytes === false) throw new FeedbackError(401, 'ticket');
+        $key = hash_hmac('sha256', 'osmium-crash-identity-v1', $this->secret, true);
+        $identity = openssl_decrypt(substr($bytes, 12, -16), 'aes-256-gcm', $key, OPENSSL_RAW_DATA,
+            substr($bytes, 0, 12), substr($bytes, -16), substr($ticket, 0, -66-strlen($parts[7])));
+        $user = is_string($identity) ? json_decode($identity, true, 3) : null;
+        if (!is_array($user) || count($user) !== 3 || !is_string($user[0] ?? null) ||
+            !preg_match('/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/iD', $user[0]) ||
+            !is_string($user[1] ?? null) || !preg_match('/^[a-z0-9_]{1,40}$/D', $user[1]) ||
+            !is_bool($user[2] ?? null) || !hash_equals($parts[3], $this->crashAccountTag($user[0])))
+            throw new FeedbackError(401, 'ticket');
+        return ['nonce'=>$parts[2], 'account'=>$parts[3], 'device'=>$parts[4], 'platform'=>$parts[5],
+            'version'=>$parts[6], 'uid'=>$user[0], 'login'=>$user[1], 'secondFactor'=>$user[2]];
+    }
+
+    public function crashAccountTag(string $uid): string
+    {
+        return substr(hash_hmac('sha256', "osmium-crash-account-v1\n".$uid, $this->secret), 0, 32);
+    }
+
     public function sealImage(string $id, string $bytes): string
     {
         $iv = random_bytes(SODIUM_CRYPTO_AEAD_XCHACHA20POLY1305_IETF_NPUBBYTES);

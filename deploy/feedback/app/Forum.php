@@ -217,6 +217,13 @@ final class Forum
         if ($this->suspended($this->actor->id)) throw new FeedbackError(403, 'suspended');
     }
 
+    public function crashAdministrator(): array
+    {
+        if (!$this->actor || !$this->session || !$this->admin || !$this->actor->isAdmin())
+            throw new FeedbackError(403, 'denied');
+        return ['id'=>(int)$this->actor->id, 'csrf'=>$this->bridge->csrf($this->session->sid)];
+    }
+
     private function rate(string $action, int $limit, int $window): void
     {
         $bucket = $this->actor->id.':'.$action.':'.intdiv(time(), $window);

@@ -17,7 +17,8 @@ export function profileMenu(user, logout) {
     toggle.setAttribute('aria-label', '账户菜单');
     authorAvatar(user.avatar, user.name, name, 'account-avatar');
     const menu = el('details', 'profile', toggle, el('div', 'profile-list',
-        link('/mentions', '@我的'), user.admin ? link('/moderation', '小黑屋') : null, logout));
+        link('/mentions', '@我的'), user.admin ? link('/crashes', '错误监控') : null,
+        user.admin ? link('/moderation', '小黑屋') : null, logout));
     document.addEventListener('click', event => {
         if (!menu.contains(event.target)) menu.open = false;
     });

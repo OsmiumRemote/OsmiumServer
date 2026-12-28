@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="csrf-token" content="CRASH_CSRF">
+  <meta name="robots" content="noindex,nofollow,noarchive">
+  <title>错误监控 - Osmium</title>
+  <script src="/theme.js"></script>
+  <link rel="stylesheet" href="/blueaka.css">
+  <link rel="stylesheet" href="/scrollbars.css">
+  <link rel="stylesheet" href="/credits.css">
+  <link rel="stylesheet" href="/crashes/app.css">
+  <script defer src="/crashes/app.js"></script>
+  <script defer src="/credits.js"></script>
+</head>
+<body>
+  <aside>
+    <a class="brand" href="/"><img src="/logo.png" alt="" width="34" height="34">Osmium</a>
+    <div class="workspace">反馈社区 <span>管理员</span></div>
+    <nav aria-label="错误状态" id="states">
+      <button type="button" data-state="open" aria-current="page"><svg viewBox="0 0 24 24"><path d="M4 4h16l2 10v5a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1v-5zM2 14h6a4 4 0 0 0 8 0h6"/></svg>待处理</button>
+      <button type="button" data-state="resolved"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="m8 12 3 3 5-6"/></svg>已解决</button>
+      <button type="button" data-state="ignored"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M8 12h8"/></svg>已忽略</button>
+      <button type="button" data-state=""><svg viewBox="0 0 24 24"><path d="M3 5h18M3 12h18M3 19h18"/></svg>全部错误</button>
+    </nav>
+    <div class="aside-bottom">
+      <p>仅管理员可查看报告</p>
+      <a href="/"><svg viewBox="0 0 24 24"><path d="M20 12H4l7-7M4 12l7 7"/></svg>返回社区</a>
+    </div>
+  </aside>
+  <main>
+    <header>
+      <div><div class="overline">Osmium / 可靠性</div><h1>错误监控</h1></div>
+      <div class="tools">
+        <span id="updated" aria-live="polite"></span>
+        <button id="refresh" class="icon" title="刷新" aria-label="刷新"><svg viewBox="0 0 24 24"><path d="M20 10a8 8 0 1 0 0 5M20 4v6h-6"/></svg></button>
+        <button id="theme" class="icon" title="切换主题" aria-label="切换主题">
+          <svg class="moon" viewBox="0 0 24 24"><path d="M20.6 14.3a9 9 0 0 1-11-11 9 9 0 1 0 11 11Z"/></svg>
+          <svg class="sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5M19 5l-1.5 1.5M5 19l1.5-1.5M19 19l-1.5-1.5"/></svg>
+        </button>
+      </div>
+    </header>
+    <div class="toolbar">
+      <label class="search"><svg viewBox="0 0 24 24"><circle cx="10" cy="10" r="6.5"/><path d="m15 15 6 6"/></svg>
+        <input type="search" id="search" maxlength="110" autocomplete="off" spellcheck="false" placeholder="异常类型、指纹、阶段或账户UID" aria-label="搜索错误">
+      </label>
+      <div class="filters" id="filters"></div>
+    </div>
+    <div role="alert" id="alert" hidden></div>
+    <section class="card overview" aria-label="错误概览" id="overview" aria-busy="true">
+      <div class="totals" id="totals"></div>
+      <div class="chart-header"><h2>发生趋势</h2><div class="legend"><span>异常</span><span>崩溃</span></div></div>
+      <div id="chart" aria-label="按发生时间统计"></div>
+      <div class="axis" id="axis"></div>
+    </section>
+    <section class="card groups" aria-label="错误分组">
+      <div class="list-title"><h2 id="list-title">待处理</h2><div id="sort"></div></div>
+      <div class="columns row" aria-hidden="true"><span>错误与版本</span><span>平台</span><span>事件</span><span>账户</span><span>设备</span><span>最近发生</span></div>
+      <div id="rows" aria-busy="true"></div>
+      <div class="pager"><span id="pages"></span><div class="tools"><button id="prev" disabled>上一页</button><button id="next" disabled>下一页</button></div></div>
+    </section>
+    <div class="note">报告按异常类型和调用栈分组。数据来自已登录设备，保留最近30天，最多50,000条。</div>
+    <footer><a class="filing" href="https://beian.miit.gov.cn/" target="_blank" rel="noopener noreferrer">吉ICP备2026012278号-2</a></footer>
+  </main>
+  <dialog aria-labelledby="heading" id="detail">
+    <div class="detail-header">
+      <h2 id="heading">事件详情</h2>
+      <button id="close" class="icon" aria-label="关闭详情" title="关闭"><svg viewBox="0 0 24 24"><path d="m6 6 12 12M6 18 18 6"/></svg></button>
+    </div>
+    <div id="sample" class="sample"></div>
+    <div class="detail-actions"><span role="status" id="result"></span><div id="actions" class="tools"></div></div>
+  </dialog>
+</body>
+</html>
