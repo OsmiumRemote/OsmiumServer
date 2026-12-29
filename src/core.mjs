@@ -1472,6 +1472,22 @@ function supportsRemoteUpdate(info) {
   return info?.tokenScope === "client" && info.capabilities?.remoteUpdate === true && isWindowsOsVersion(info.osVersion);
 }
 
+function legacyRemoteUpdateCheck(env, currentVersion) {
+  const updates = env.RELEASE_UPDATES;
+  const fallback = updateManifests(env.OSMIUM_UPDATE_MANIFEST_JSON, updates)?.windows;
+  const versions = ["x64", "arm64"].map(arch => {
+    const release = routeRelease(updates?.routes, "windows", arch, currentVersion) ?? fallback;
+    return publishedVersion("windows", release)?.version;
+  });
+  const result = { current_version: currentVersion, server_estimate: true };
+  if (versions[0] !== versions[1]) return { ...result, status: "unknown_arch" };
+  const latest = versions[0];
+  if (!latest || compareSemver(parseSemver(currentVersion), parseSemver(latest)) >= 0) {
+    return { ...result, status: "current" };
+  }
+  return { ...result, status: "available", latest_version: latest };
+}
+
 function sanitizeExtendedDisplaySpec(raw) {
   if (!raw || typeof raw !== "object") return null;
   const clampInt = (v, min, max, def) => {
@@ -2935,31 +2951,44 @@ var OsmiumSignalingHub = class extends DurableObject {
     }
   }
 
-  async _requestRemoteUpdate(request, cfg, clientIp) {
-    const { parsed } = await readJsonBody(request, 512);
-    validateAuthBody(parsed, ["device_id"]);
+  async _requestRemoteUpdate(request, cfg, clientIp, checkOnly) {
     const auth = this._authorizeAccountOperation(request, cfg, "acct_dev_update", clientIp);
+    const { parsed } = await readJsonBody(request, 512);
+    validateAuthBody(parsed, checkOnly ? ["device_id"] : ["device_id", "expected_version"]);
     const targetId = requireValidDeviceId(parsed.device_id);
+    const expectedVersion = parsed.expected_version;
+    if (expectedVersion !== undefined && !publishedVersion("windows", { version: expectedVersion })) {
+      return errJson(400, ERR.INVALID_INPUT);
+    }
     if (!auth.deviceId || auth.deviceId === "000000") return errJson(403, ERR.FORBIDDEN);
-    if (auth.deviceId === targetId) return errJson(400, ERR.SELF_CONNECT);
+    if (normalizeId(auth.deviceId) === targetId) return errJson(400, ERR.SELF_CONNECT);
+    this._requireCurrentAuthorization(request, auth);
 
+    const reply = data => okJson(ERR.OK, data, 200, { "Cache-Control": "private, no-store" });
     const now = Date.now();
     const rate = this._checkIpRate(`acct_dev_update_user:${auth.userId}`, 12, 60_000, now);
     if (!rate.ok) return errJson(429, ERR.RATE_LIMITED, { "Retry-After": String(rate.retryAfterSec) });
     this._pruneTimedOutDevices(now);
     const target = this.devices.get(targetId);
-    if (!target || target.info.userId !== auth.userId || !supportsRemoteUpdate(target.info) ||
+    if (!target || target.info.userId !== auth.userId || target.info.accountLocked || !supportsRemoteUpdate(target.info) ||
         !this._hasActiveLtokenSession(auth.userId, targetId, now, "client")) {
-      return okJson(ERR.OK, { status: "unavailable" });
+      return reply({ status: "unavailable" });
     }
     if (this.pendingRemoteUpdates.has(targetId) || this.pendingRemoteUpdates.size >= 256) {
-      return okJson(ERR.OK, { status: "busy" });
+      return reply({ status: "busy" });
     }
-    this._purgeExpiredPendingSessions(now);
-    for (const sessions of [this.activeSessions, this.pendingSessions]) {
-      for (const session of sessions.values()) {
-        if (session.hostId === targetId || session.clientId === targetId) {
-          return okJson(ERR.OK, { status: "busy" });
+    const currentVersion = publishedVersion("windows", { version: target.info.clientVersion })?.version;
+    if (checkOnly) {
+      if (!currentVersion) return reply({ status: "unavailable" });
+      if (target.info.capabilities.remoteUpdateCheck !== true) {
+        return reply(legacyRemoteUpdateCheck(this.env, currentVersion));
+      }
+    } else {
+      if (expectedVersion && target.info.capabilities.remoteUpdateCheck !== true) return reply({ status: "changed" });
+      this._purgeExpiredPendingSessions(now);
+      for (const sessions of [this.activeSessions, this.pendingSessions]) {
+        for (const session of sessions.values()) {
+          if (session.hostId === targetId || session.clientId === targetId) return reply({ status: "busy" });
         }
       }
     }
@@ -2968,19 +2997,21 @@ var OsmiumSignalingHub = class extends DurableObject {
     const expiresAt = now + 15_000;
     const { promise, resolve } = Promise.withResolvers();
     const timeout = setTimeout(resolve, expiresAt - now, "unconfirmed");
-    this.pendingRemoteUpdates.set(targetId, { requestId, expiresAt, userId: auth.userId, socket: target.ws, resolve });
+    this.pendingRemoteUpdates.set(targetId, { requestId, expiresAt, userId: auth.userId, socket: target.ws, checkOnly, resolve });
     try {
       const delivered = sendJson(target.ws, {
-        type: "remote_update_req",
+        type: checkOnly ? "remote_update_check_req" : "remote_update_req",
         requestId,
         expiresAt,
         userId: auth.userId,
-        targetDeviceId: targetId
+        targetDeviceId: targetId,
+        expectedVersion
       });
-      if (!delivered) {
-        return okJson(ERR.OK, { status: "unavailable" });
-      }
-      return okJson(ERR.OK, { status: await promise });
+      if (!delivered) return reply({ status: "unavailable" });
+      const result = await promise;
+      this._requireCurrentAuthorization(request, auth);
+      if (typeof result === "string") return reply({ status: result });
+      return reply({ ...result, current_version: currentVersion });
     } finally {
       clearTimeout(timeout);
       this.pendingRemoteUpdates.delete(targetId);
@@ -3418,8 +3449,8 @@ var OsmiumSignalingHub = class extends DurableObject {
           }
         });
       }
-      if (pathname === "/api/account/devices/update" && method === "POST") {
-        return this._requestRemoteUpdate(request, cfg, clientIp);
+      if (method === "POST" && (pathname === "/api/account/devices/update" || pathname === "/api/account/devices/update/check")) {
+        return this._requestRemoteUpdate(request, cfg, clientIp, pathname.endsWith("/check"));
       }
       if (pathname === "/api/account/devices/power" && method === "POST") {
         const auth = this._authorizeAccountOperation(request, cfg, "acct_dev_pwr", clientIp);
@@ -6483,13 +6514,23 @@ var OsmiumSignalingHub = class extends DurableObject {
           pending.resolve(failed ? { reason } : steamPage(msg.result, pending.query));
           break;
         }
+        case "remote_update_check_res":
         case "remote_update_res": {
           const pending = this.pendingRemoteUpdates.get(deviceId);
+          const checkOnly = msg.type === "remote_update_check_res";
           if (!pending || pending.socket !== ws || pending.requestId !== msg.requestId ||
+              Boolean(pending.checkOnly) !== checkOnly || this.devices.get(deviceId)?.ws !== ws ||
               pending.expiresAt <= now || pending.userId !== meta.userId || !supportsRemoteUpdate(meta) ||
               !this._hasActiveLtokenSession(pending.userId, deviceId, now, "client") ||
-              this._getUserLockState(pending.userId).locked) return;
-          if (["started", "current", "busy", "unavailable", "failed"].includes(msg.status)) pending.resolve(msg.status);
+              meta.accountLocked || this._getUserLockState(pending.userId).locked) return;
+          if (["busy", "unavailable", "failed"].includes(msg.status)) pending.resolve(msg.status);
+          else if (!checkOnly) {
+            if (["started", "current", "changed", "manual"].includes(msg.status)) pending.resolve(msg.status);
+          } else if (msg.status === "current") pending.resolve({ status: "current" });
+          else if (msg.status === "available" || msg.status === "manual") {
+            const version = publishedVersion("windows", { version: msg.latestVersion })?.version;
+            if (version) pending.resolve({ status: msg.status, latest_version: version });
+          }
           break;
         }
         case "quick_launch_browse_req":

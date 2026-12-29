@@ -83,7 +83,8 @@ export function createBusiness(shared, pin) {
     if (path === "/api/account/quick-launch/apps") return 163840;
     if (path === "/api/account/shell-credentials") return 22500;
     if (path === "/api/account/layout-exchange/import" || path === "/api/account/layout-exchange/delete" ||
-        path === "/api/account/layout-exchange/engagement" || path === "/api/account/devices/update") return 512;
+        path === "/api/account/layout-exchange/engagement" || path === "/api/account/devices/update" ||
+        path === "/api/account/devices/update/check") return 512;
     return 16384;
   }
 
