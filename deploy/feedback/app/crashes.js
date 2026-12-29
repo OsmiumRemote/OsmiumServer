@@ -65,7 +65,7 @@
         listRequest?.abort();
         detailRequest?.abort();
         if (dialog.open) dialog.close();
-        for (const id of ['sample','actions','rows','totals','chart','axis','pages','updated','storage']) get(id).replaceChildren();
+        for (const id of ['sample','actions','rows','totals','chart','axis','scale','pages','updated','storage']) get(id).replaceChildren();
         get('search').value = '';
         state.q = '';
         lastQuery = null;
@@ -163,12 +163,15 @@
         }));
         const svg = tag => document.createElementNS('http://www.w3.org/2000/svg',tag);
         const n = Math.ceil((data.until-data.start+1)/data.interval);
-        const maximum = Math.max(1,...data.series.map(item => item.events));
+        const peak = Math.max(0,...data.series.map(item => item.events));
+        const ceiling = Math.max(2,Math.ceil(peak/2)*2);
         const indexed = new Map(data.series.map(item=>[item.bucket,item]));
         const bars = [];
-        if (data.summary.events) {
+        if (peak) {
             for (let i=0;i<n;i++) {
-                const {events,fatal} = indexed.get(i) || {events:0,fatal:0};
+                const sample = indexed.get(i);
+                const events = Math.max(0,sample?.events || 0);
+                const fatal = Math.min(events,Math.max(0,sample?.fatal || 0));
                 const start = data.start+i*data.interval;
                 const label = axis.format(start*1000)+' - '+axis.format(Math.min(start+data.interval-1,data.until)*1000)+
                     '　异常 '+fmt.format(events-fatal)+'　崩溃 '+fmt.format(fatal);
@@ -180,12 +183,12 @@
                 const hint = svg('title');
                 hint.textContent=label;
                 bar.append(hint);
-                const total = Math.max(events ? 3 : 0,events*104/maximum);
+                const total = events ? Math.max(3,events*110/ceiling) : 0;
                 const critical = events ? total*fatal/events : 0;
                 for (const [y,h] of [[110-total+critical,total-critical],[110-total,critical]]) {
                     const rect = svg('rect');
                     rect.setAttribute('width','32');
-                    rect.setAttribute('rx','2');
+                    rect.setAttribute('rx','3');
                     rect.setAttribute('y',String(y));
                     rect.setAttribute('height',String(Math.max(0,h)));
                     bar.append(rect);
@@ -193,8 +196,10 @@
                 bars.push(bar);
             }
         } else bars.push(el('div','empty','这段时间没有符合条件的事件'));
+        get('scale').replaceChildren(...(peak ? [ceiling,ceiling/2,0].map(n=>span(fmt.format(n))) : []));
         get('chart').replaceChildren(...bars);
-        get('axis').replaceChildren(span(axis.format(data.start*1000)),span(axis.format(data.until*1000)));
+        const middle = Math.floor((data.start+data.until)/2);
+        get('axis').replaceChildren(...[data.start,middle,data.until].map(at=>span(axis.format(at*1000))));
     }
 
     function row(item) {
@@ -297,6 +302,26 @@
         return data;
     }
 
+    function exceptionDetails(panel,event) {
+        const text = typeof event.message === 'string' ? event.message.trim() : '';
+        const native = event.platform === 'windows' && event.type === 'Windows.NativeFault';
+        const stowed = native && event.code?.toUpperCase() === '0XC000027B';
+        if (text && text !== '[redacted]') {
+            section(panel,native ? 'Windows故障记录' : '异常原文',el('pre','exception-message',event.message));
+            return;
+        }
+        const summary = el('div','fault-summary');
+        const hint = text ? '原文包含敏感信息，已隐藏。' : '客户端未附带异常原文，以下为该事件已记录的信息。';
+        summary.append(el('p','muted',hint));
+        const details = [];
+        if (event.code) details.push(['错误代码',event.code]);
+        if (stowed) details.push(['异常类型','WinRT暂存异常']);
+        if (event.frames?.length) details.push([native ? '故障模块与偏移' : '首个栈帧',event.frames[0],true]);
+        if (!details.length) details.push(['异常类型',event.type,true]);
+        summary.append(attributes(details));
+        section(panel,'故障摘要',summary);
+    }
+
     function renderSample(data) {
         const {event,offset,summary,fingerprint} = data;
         const panel=get('sample');
@@ -310,8 +335,7 @@
         head.append(span(status[event.state],'chip '+event.state),nav);
         panel.replaceChildren(head,el('h2','',event.type),el('p','muted',
             platform[event.platform]+' '+event.release+'　'+date(event.at)+'　'+(event.level==='fatal'?'崩溃':'异常')));
-        const message=el('pre','',event.message || '异常没有附带消息');
-        section(panel,'异常原文',message);
+        exceptionDetails(panel,event);
         const trace=el('ol','stack');
         for (const frame of event.frames) trace.append(el('li','',frame));
         section(panel,'调用栈',event.frames.length ? trace : el('p','muted','该事件没有可用的调用栈'));

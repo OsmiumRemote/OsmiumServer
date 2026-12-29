@@ -15,23 +15,23 @@
   <script defer src="/credits.js"></script>
 </head>
 <body>
-  <aside>
-    <a class="brand" href="/"><img src="/logo.png" alt="" width="34" height="34">Osmium</a>
-    <div class="workspace">反馈社区 <span>管理员</span></div>
+  <aside aria-label="监控导航">
+    <a class="brand" href="/"><img src="/logo.png" alt="" width="32" height="32">Osmium</a>
+    <div class="workspace">处理状态<span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m12 2 8 3v6c0 5-3.5 8.6-8 11-4.5-2.4-8-6-8-11V5zM9 12l2 2 4-5"/></svg>管理员</span></div>
     <nav aria-label="错误状态" id="states">
-      <button type="button" data-state="open" aria-current="page"><svg viewBox="0 0 24 24"><path d="M4 4h16l2 10v5a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1v-5zM2 14h6a4 4 0 0 0 8 0h6"/></svg>待处理</button>
-      <button type="button" data-state="resolved"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="m8 12 3 3 5-6"/></svg>已解决</button>
-      <button type="button" data-state="ignored"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M8 12h8"/></svg>已忽略</button>
-      <button type="button" data-state=""><svg viewBox="0 0 24 24"><path d="M3 5h18M3 12h18M3 19h18"/></svg>全部错误</button>
+      <button type="button" data-state="open" aria-current="page"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 13 6 5h12l3 8v5a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2zM3 13h5l2 3h4l2-3h5"/></svg>待处理</button>
+      <button type="button" data-state="resolved"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="m8 12 2.7 2.7 5.5-5.6"/></svg>已解决</button>
+      <button type="button" data-state="ignored"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 3l18 18M10.6 5.1A11.1 11.1 0 0 1 22 12a16 16 0 0 1-2.5 3.6M6.6 6.6A15.6 15.6 0 0 0 2 12c2.3 4.5 5.7 7 10 7a11 11 0 0 0 5.4-1.6M9.8 9.8a3.1 3.1 0 0 0 4.4 4.4"/></svg>已忽略</button>
+      <button type="button" data-state=""><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3 10 5-10 5L2 8zM2 12l10 5 10-5M2 16l10 5 10-5"/></svg>全部错误</button>
     </nav>
     <div class="aside-bottom">
-      <p>仅管理员可查看报告</p>
-      <a href="/"><svg viewBox="0 0 24 24"><path d="M20 12H4l7-7M4 12l7 7"/></svg>返回社区</a>
+      <a href="/docs/"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 6a11 11 0 0 0-10-1v15a11 11 0 0 1 10 1 11 11 0 0 1 10-1V5a11 11 0 0 0-10 1Zm0 0v15"/></svg>文档中心</a>
+      <a href="/"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 14a3 3 0 0 1-3 3h-8l-6 4V6a3 3 0 0 1 3-3h11a3 3 0 0 1 3 3ZM8 8h9m-9 4h5"/></svg>反馈社区</a>
     </div>
   </aside>
   <main>
     <header>
-      <div><div class="overline">Osmium / 可靠性</div><h1>错误监控</h1></div>
+      <h1>错误监控</h1>
       <div class="tools">
         <span id="updated" aria-live="polite"></span>
         <button id="refresh" class="icon" title="刷新" aria-label="刷新"><svg viewBox="0 0 24 24"><path d="M20 10a8 8 0 1 0 0 5M20 4v6h-6"/></svg></button>
@@ -51,8 +51,11 @@
     <section class="card overview" aria-label="错误概览" id="overview" aria-busy="true">
       <div class="totals" id="totals"></div>
       <div class="chart-header"><h2>发生趋势</h2><div class="legend"><span>异常</span><span>崩溃</span></div></div>
-      <div id="chart" aria-label="按发生时间统计"></div>
-      <div class="axis" id="axis"></div>
+      <div class="plot">
+        <div id="scale" aria-hidden="true"></div>
+        <div id="chart" aria-label="按发生时间统计"></div>
+        <div class="axis" id="axis"></div>
+      </div>
     </section>
     <section class="card groups" aria-label="错误分组">
       <div class="list-title"><h2 id="list-title">待处理</h2><div id="sort"></div></div>
