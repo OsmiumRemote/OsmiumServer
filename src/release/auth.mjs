@@ -11,6 +11,17 @@ const equal = (left, right) => typeof left === "string" && typeof right === "str
   left.length === right.length && timingSafeEqual(Buffer.from(left), Buffer.from(right));
 const token = () => randomBytes(32).toString("base64url");
 
+function sessionMatches(account, session, now) {
+  if (!account || account.disabled || account.id !== session.user || account.revision !== session.revision ||
+      session.expires <= now || now - session.lastSeen >= idleLifetime) return false;
+  if (session.stage === "password") return !account.active;
+  if (!account.active) return false;
+  if (session.stage === "enroll") return !account.totp;
+  if (session.stage === "totp") return Boolean(account.totp);
+  return session.stage === "ready" &&
+    (account.role === "collaborator" || (account.role === "admin" && Boolean(account.totp)));
+}
+
 export function openReleaseAuth(store, env, helpers, {
   cookieName = "__Secure-OsmiumRelease", cookiePath = "/release/", auditPrefix = "", state = {}
 } = {}) {
@@ -24,7 +35,8 @@ export function openReleaseAuth(store, env, helpers, {
     for (const [key, item] of rates) if (item.until <= now) rates.delete(key);
     for (const [key, item] of challenges) if (item.expires <= now) challenges.delete(key);
     for (const [key, item] of sessions) {
-      if (item.expires <= now || now - item.lastSeen > idleLifetime) sessions.delete(key);
+      if (item.expires <= now || now - item.lastSeen >= idleLifetime) sessions.delete(key);
+      else if (item.enrollSecret && !(item.enrollUntil > now)) delete item.enrollSecret;
     }
   }
 
@@ -56,12 +68,10 @@ export function openReleaseAuth(store, env, helpers, {
     const session = sessions.get(key);
     if (!session) return null;
     const account = store.user(session.user);
-    if (!account || account.disabled || account.revision !== session.revision ||
-        session.expires <= Date.now() || Date.now() - session.lastSeen > idleLifetime) {
+    if (!sessionMatches(account, session, Date.now())) {
       sessions.delete(key);
       return null;
     }
-    session.lastSeen = Date.now();
     return { key, session, account };
   }
 
@@ -77,6 +87,7 @@ export function openReleaseAuth(store, env, helpers, {
     const session = { user: account.id, revision: account.revision, stage, method,
       expires: now + duration, lastSeen: now, presence: stage === "ready" ? now : 0,
       originIp: ctx.ip, userAgent: ctx.userAgent, failures: 0 };
+    requireRelease(sessionMatches(account, session, now), 401);
     sessions.set(key, session);
     cookie(ctx.res, value, duration);
     ctx.auth = { key, session, account };
@@ -91,7 +102,7 @@ export function openReleaseAuth(store, env, helpers, {
       stage: auth.session.stage,
       captchaId: env.GEETEST_CAPTCHA_ID || "",
       initialPassword: auth.session.stage === "password" && Boolean(auth.account.password),
-      account: store.publicUser(auth.account)
+      account: auth.session.stage === "ready" ? store.publicUser(auth.account) : undefined
     };
   }
 
@@ -99,11 +110,11 @@ export function openReleaseAuth(store, env, helpers, {
     requireRelease(ctx.auth && stages.includes(ctx.auth.session.stage), 401);
     const { session, account } = ctx.auth;
     const now = Date.now();
-    requireRelease(sessions.get(ctx.auth.key) === session && session.expires > now &&
-      now - session.lastSeen <= idleLifetime, 401);
+    requireRelease(sessions.get(ctx.auth.key) === session && sessionMatches(account, session, now), 401);
     if (session.stage !== "ready") {
       requireRelease(ctx.ip === session.originIp && ctx.userAgent === session.userAgent, 401);
     }
+    if (!ctx.passive) session.lastSeen = now;
     return account;
   }
 
@@ -125,17 +136,21 @@ export function openReleaseAuth(store, env, helpers, {
       ON CONFLICT(token) DO NOTHING`).run(id, now + 11 * 60 * 1000).changes, 403, 3004);
   }
 
-  async function matchesPassword(account, password) {
-    requireRelease(typeof password === "string" && password.length >= 12 && password.length <= 128, 401);
+  async function passwordJob(work) {
     requireRelease(state.passwordChecks < 4, 429);
-    const saved = account?.password ? store.open(account.id + ":password", account.password) : "";
     state.passwordChecks++;
     try {
-      const derived = await store.passwordHash(password, saved.split(":")[0] || dummySalt);
-      return equal(derived, saved);
+      return await work();
     } finally {
       state.passwordChecks--;
     }
+  }
+
+  async function matchesPassword(account, password) {
+    requireRelease(typeof password === "string" && password.length >= 12 && password.length <= 128, 401);
+    const saved = account?.password ? store.open(account.id + ":password", account.password) : "";
+    const derived = await passwordJob(() => store.passwordHash(password, saved.split(":")[0] || dummySalt));
+    return equal(derived, saved);
   }
 
   function approvedLogin(ctx, account, method) {
@@ -198,9 +213,10 @@ export function openReleaseAuth(store, env, helpers, {
     const account = store.byEmail(email);
     if (account) ctx.actor = account.id;
     if (method === "email") {
-      const challenge = typeof input.challenge === "string" && challenges.get(input.challenge);
+      const challenge = typeof input.challenge === "string" && input.challenge.length === 43 && challenges.get(input.challenge);
       requireRelease(challenge && challenge.expires > Date.now() && challenge.email === email &&
-        challenge.ip === ctx.ip && challenge.ua === ctx.userAgent && /^\d{6}$/.test(input.code ?? ""), 401);
+        challenge.ip === ctx.ip && challenge.ua === ctx.userAgent && typeof input.code === "string" &&
+        /^\d{6}$/.test(input.code), 401);
       challenge.attempts++;
       const valid = equal(challenge.hash, store.hash("otp:" + input.challenge, input.code));
       if (valid || challenge.attempts >= 5) challenges.delete(input.challenge);
@@ -219,7 +235,7 @@ export function openReleaseAuth(store, env, helpers, {
       limit("activation-password", account.id, 8, authLifetime);
       requireRelease(await matchesPassword(account, input.initialPassword), 401);
     }
-    const password = await store.passwordHash(releasePassword(input.password, email));
+    const password = await passwordJob(() => store.passwordHash(releasePassword(input.password, email)));
     requireStage(ctx, "password");
     requireRelease(store.db.prepare(`UPDATE release_users SET active=1,password=?,revision=revision+1
       WHERE id=? AND active=0 AND disabled=0 AND revision=?`)
@@ -231,7 +247,11 @@ export function openReleaseAuth(store, env, helpers, {
     const account = requireStage(ctx, "enroll", "ready");
     requireRelease(!account.totp, 409);
     const session = ctx.auth.session;
-    session.enrollSecret ??= helpers.base32Encode(randomBytes(20));
+    const now = Date.now();
+    if (!session.enrollSecret || !(session.enrollUntil > now)) {
+      session.enrollSecret = helpers.base32Encode(randomBytes(20));
+      session.enrollUntil = Math.min(session.expires, now + authLifetime);
+    }
     return { secret: session.enrollSecret, uri: helpers.buildOtpAuthUri(store.publicUser(account).email, session.enrollSecret) };
   }
 
@@ -240,9 +260,11 @@ export function openReleaseAuth(store, env, helpers, {
     if (change === "disable") requireRelease(account.role === "collaborator", 403);
     const { session, key } = ctx.auth;
     const enrolling = change === "enroll";
+    if (enrolling) requireRelease(session.enrollUntil > Date.now(), 409);
     const secret = enrolling ? session.enrollSecret : account.totp && store.open(account.id + ":totp", account.totp);
     requireRelease(secret && (enrolling ? !account.totp : Boolean(account.totp)), 409);
     limit("totp-account", account.id, 12, authLifetime);
+    requireRelease(typeof input.code === "string" && input.code.length <= 16, 401, 3006);
     requireRelease(session.failures < 5, 401);
     session.failures++;
     const verified = await helpers.verifyTotpCode(secret, input.code, Date.now(), account.totp_step);
@@ -264,10 +286,9 @@ export function openReleaseAuth(store, env, helpers, {
   function onlineAdmin() {
     const threshold = Date.now() - lifetime;
     return [...sessions.values()].some(session => {
-      if (session.stage !== "ready" || session.presence <= threshold || session.expires <= Date.now() ||
-          Date.now() - session.lastSeen > idleLifetime) return false;
+      if (session.stage !== "ready" || session.presence <= threshold) return false;
       const account = store.user(session.user);
-      return account?.role === "admin" && !account.disabled && account.revision === session.revision;
+      return account?.role === "admin" && sessionMatches(account, session, Date.now());
     });
   }
 
@@ -277,6 +298,6 @@ export function openReleaseAuth(store, env, helpers, {
     return {};
   }
 
-  return { current, view, requireStage, human, limit, issueCode, emailDelivery, login, setPassword, startTwoFactor,
+  return { current, view, requireStage, human, limit, passwordJob, issueCode, emailDelivery, login, setPassword, startTwoFactor,
     verifyTwoFactor, onlineAdmin, logout, prune };
 }

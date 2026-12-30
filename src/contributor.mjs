@@ -70,6 +70,7 @@ export function openContributorPortal(relay, env, extractIp, { verifyCaptcha = v
     res.setHeader("Referrer-Policy", "no-referrer");
     res.setHeader("Cross-Origin-Opener-Policy", "same-origin");
     res.setHeader("Cross-Origin-Resource-Policy", "same-origin");
+    res.setHeader("Permissions-Policy", "camera=(), microphone=(), geolocation=(), payment=(), usb=()");
     if (tls) res.setHeader("Strict-Transport-Security", "max-age=31536000; includeSubDomains");
     const geetest = "https://*.geetest.com https://*.geevisit.com https://*.gsensebot.com";
     res.setHeader("Content-Security-Policy", `default-src 'self'; script-src 'self' https://challenges.cloudflare.com ${geetest}; frame-src https://challenges.cloudflare.com ${geetest}; connect-src 'self' https://challenges.cloudflare.com ${geetest}; style-src 'self' 'unsafe-inline' ${geetest}; img-src 'self' data: blob: ${geetest}; font-src 'self' data: ${geetest}; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'`);

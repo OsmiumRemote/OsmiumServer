@@ -121,7 +121,6 @@ export function openLayoutReview(db, env, exchange, {
 
   async function handle(req, res) {
     secureHeaders(res);
-    res.setHeader("Strict-Transport-Security", "max-age=31536000");
     const forwarded = req.headers["x-real-ip"];
     const ip = peerIp ? peerIp(req) :
       typeof forwarded === "string" && isIP(forwarded) ? forwarded : req.socket.remoteAddress;

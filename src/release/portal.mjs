@@ -1,6 +1,5 @@
 import { readAsset } from "../hot/shared.mjs";
 import { randomUUID } from "node:crypto";
-import { readFileSync } from "node:fs";
 import { pipeline } from "node:stream/promises";
 import { base32Encode, buildOtpAuthUri, sendReleaseEmail, verifyGeetestV4, verifyTotpCode } from "../core.mjs";
 import { openReleaseAuth } from "./auth.mjs";
@@ -15,7 +14,6 @@ import { parseMessageId } from "../message-center.mjs";
 import { openWindowsUpdates } from "./windows-updates.mjs";
 
 const base = "/release";
-const authApi = base + "/api/auth/";
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const minute = 60_000;
 const jsonMax = 256 * 1024;
@@ -43,7 +41,10 @@ export function secureHeaders(res, uploadOrigin) {
   res.setHeader("X-Content-Type-Options", "nosniff");
   res.setHeader("X-Frame-Options", "DENY");
   res.setHeader("Referrer-Policy", "no-referrer");
+  res.setHeader("Cross-Origin-Opener-Policy", "same-origin");
   res.setHeader("Cross-Origin-Resource-Policy", "same-origin");
+  res.setHeader("Permissions-Policy", "camera=(), microphone=(), geolocation=(), payment=(), usb=()");
+  res.setHeader("Strict-Transport-Security", "max-age=31536000");
   res.setHeader("Content-Security-Policy", uploadOrigin
     ? policy.replace("connect-src 'self'", "connect-src 'self' " + uploadOrigin)
     : policy);
@@ -138,24 +139,6 @@ export function openReleasePortal(db, env, { origin, secure, peerIp, host,
     const account = ready(ctx);
     requireRelease(account.role === "admin" && account.totp, 403);
     return account;
-  }
-
-  function publicationCaptchaPaused(ctx) {
-    const file = env.OSMIUM_RELEASE_CAPTCHA_PAUSE_FILE;
-    const account = ctx.auth?.account;
-    if (!file || ctx.auth?.session.stage !== "ready" || account?.role !== "admin" || !account.totp) return false;
-    try {
-      const { adminId, expiresAt } = JSON.parse(readFileSync(file, "utf8"));
-      const remaining = expiresAt - Date.now();
-      return adminId === account.id && Number.isSafeInteger(expiresAt) && remaining > 0 && remaining <= 30 * minute;
-    } catch {
-      return false;
-    }
-  }
-
-  async function verifyPublication(ctx, proof, kind) {
-    if (!publicationCaptchaPaused(ctx)) return await auth.human(proof, ctx);
-    store.audit("publication.captcha.paused", ctx.auth.account.id, 200, { kind });
   }
 
   function notify(row) {
@@ -286,7 +269,7 @@ export function openReleasePortal(db, env, { origin, secure, peerIp, host,
   add("POST", "auth/totp/disable", null, (ctx, input) => auth.verifyTwoFactor(ctx, input, "disable"));
   add("POST", "auth/logout", null, auth.logout);
   add("POST", "presence", ready, ctx => { ctx.auth.session.presence = Date.now(); return {}; }, { audit: false });
-  add("GET", "publishing/captcha", ready, ctx => ({ required: !publicationCaptchaPaused(ctx) }), { audit: false });
+  add("GET", "publishing/captcha", ready, () => ({ required: true }), { audit: false });
 
   add("GET", "workspace", ready, async ctx => {
     await objects.sync?.();
@@ -338,8 +321,7 @@ export function openReleasePortal(db, env, { origin, secure, peerIp, host,
     const kind = input.kind;
     requireRelease(releaseKinds.includes(kind));
     const data = validateReleaseChange(kind, input);
-    if (kind === "version" || kind === "message") await verifyPublication(ctx, input.captcha, kind);
-    else await auth.human(input.captcha, ctx);
+    await auth.human(input.captcha, ctx);
     const account = ready(ctx);
     auth.limit("request-account", account.id, 20, 60 * minute);
     return createRequest(ctx, account, randomUUID(), kind, data,
@@ -371,7 +353,7 @@ export function openReleasePortal(db, env, { origin, secure, peerIp, host,
   add("POST", "accounts", admin, async (ctx, input) => {
     const email = releaseEmail(input.email);
     requireRelease(input.password === undefined || typeof input.password === "string");
-    const prepared = await store.prepareAccount(email, "collaborator", input.password);
+    const prepared = await auth.passwordJob(() => store.prepareAccount(email, "collaborator", input.password));
     const account = admin(ctx);
     return store.transaction(() => {
       const row = store.insertAccount(prepared);
@@ -453,7 +435,7 @@ export function openReleasePortal(db, env, { origin, secure, peerIp, host,
   add("POST", "upload/start", ready, async (ctx, input) => {
     checkFileSize(input.size);
     if (objects.remote) requireRelease(typeof input.sha256 === "string" && digestPattern.test(input.sha256), 400, 2120);
-    await verifyPublication(ctx, input.captcha, "upload");
+    await auth.human(input.captcha, ctx);
     await objects.sync?.();
     const account = ready(ctx);
     auth.limit("upload-account", account.id, 20, 60 * minute);
@@ -575,13 +557,15 @@ export function openReleasePortal(db, env, { origin, secure, peerIp, host,
       route = endpoints.get(req.method + " " + path);
       requireRelease(route, 404);
       if (req.method === "POST") requireRelease(req.headers.origin === origin, 403);
-      if (!path.startsWith(authApi)) requireRelease(!req.headers["sec-fetch-site"] || ["same-origin", "none"].includes(req.headers["sec-fetch-site"]), 403);
+      requireRelease(!req.headers["sec-fetch-site"] || ["same-origin", "none"].includes(req.headers["sec-fetch-site"]), 403);
       auth.limit("http", ctx.ip, 2400, minute);
+      ctx.passive = route.event === "presence";
       ctx.auth = auth.current(req);
       ctx.actor = ctx.auth?.account.id;
-      const account = route.authority?.(ctx);
-      const input = route.body ? await readJson(req) : undefined;
       if (route.body && route.authority) route.authority(ctx);
+      const input = route.body ? await readJson(req) : undefined;
+      if (route.body && !route.authority) ctx.auth = auth.current(req);
+      const account = route.authority?.(ctx);
       const result = await route.run(ctx, input, account);
       if (route.audit) store.audit(route.event, ctx.actor, route.status, ctx.details);
       if (!res.headersSent) json(res, route.status, { ok: true, data: result });

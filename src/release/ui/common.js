@@ -120,7 +120,4 @@ export async function verifyHuman(captchaId) {
   }
 }
 
-export async function verifyPublication(captchaId) {
-  const state = await api("publishing/captcha");
-  if (state?.required !== false) return await verifyHuman(captchaId);
-}
+export { verifyHuman as verifyPublication };
