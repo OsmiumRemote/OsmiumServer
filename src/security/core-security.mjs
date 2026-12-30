@@ -1224,6 +1224,7 @@ ${isWebMode ? '<input type="hidden" name="mode" value="web">' : ""}
 
   function renderWebCaptchaDonePage({
     ok,
+    delivery,
     challengeId = ""
   }) {
     const nonce = toBase64Url(randomBytes(16));
@@ -1233,6 +1234,7 @@ ${isWebMode ? '<input type="hidden" name="mode" value="web">' : ""}
     const payloadJson = safeJsonForScript({
       type: "osmium-captcha-done",
       challengeId: String(challengeId || ""),
+      delivery,
       ok: Boolean(ok)
     });
     const html = `<!doctype html>
@@ -2693,6 +2695,7 @@ ${isAndroidHint ? `<script nonce="${nonce}">
     to,
     subject,
     body,
+    deliveryId,
     logoCid,
     html = ""
   }, verifyOnly = false) {
@@ -2722,6 +2725,9 @@ ${isAndroidHint ? `<script nonce="${nonce}">
       if (!codes.includes(res.code)) {
         permanentRejection = res.code >= 500;
         replyCode = res.code;
+        if (permanentRejection && res.code < 600 && ["recipient", "data", "delivery"].includes(stage)) {
+          throw new AppError(422, ERR.SMTP_RECIPIENT_REJECTED);
+        }
         throw new AppError(502, ERR.SMTP_SEND_FAILED);
       }
       return res;
@@ -2780,7 +2786,8 @@ ${isAndroidHint ? `<script nonce="${nonce}">
           const encodedFrom = `=?UTF-8?B?${toBase64Utf8(smtpConfig.fromName)}?=`;
           const encodedSubj = `=?UTF-8?B?${toBase64Utf8(subject)}?=`;
           const dateHeader = (  new Date()).toUTCString().replace("GMT", "+0000");
-          const msgId = `<${crypto.randomUUID()}@${ehloDomain}>`;
+          const localId = /^[0-9a-f]{48}$/.test(deliveryId) ? "osmium-d1." + deliveryId : crypto.randomUUID();
+          const msgId = `<${localId}@${ehloDomain}>`;
           const bodyB64 = wrapBase64(toBase64Utf8(body));
           const payloadLines = [
             `From: ${encodedFrom} <${senderEmail}>`,
@@ -3157,7 +3164,7 @@ ${isAndroidHint ? `<script nonce="${nonce}">
     return id;
   }
 
-  async function sendCommunityVerification(env, to, code, purpose = "register") {
+  async function sendCommunityVerification(env, to, code, purpose = "register", receipt) {
     const { smtp } = getConfig(env);
     const messages = {
       register: {
@@ -3174,7 +3181,7 @@ ${isAndroidHint ? `<script nonce="${nonce}">
       }
     };
     const message = messages[purpose] ?? messages.register;
-    await sendViaConfiguredSmtp(env, smtp, { to, ...message });
+    await sendViaConfiguredSmtp(env, smtp, { to, ...message }, receipt);
   }
 
   async function sendCommunityNotice(env, to, headline, description, actionLabel) {
@@ -3201,7 +3208,7 @@ ${isAndroidHint ? `<script nonce="${nonce}">
       `请将你维护的Osmium社区中继节点升级到${version}。请登录贡献平台，在我的节点下载部署包。更新时请保留原有节点配置、数据和证书，完成后重启中继服务。`, "前往贡献平台");
   }
 
-  async function sendReleaseEmail(env, to, { code = "", url = "" }) {
+  async function sendReleaseEmail(env, to, { code = "", url = "", receipt }) {
     const { smtp } = getConfig(env);
     const message = buildOtpEmailMessage({
       appName: "Osmium版本发布",
@@ -3210,7 +3217,7 @@ ${isAndroidHint ? `<script nonce="${nonce}">
       otp: code,
       actionUrl: url
     });
-    await sendViaConfiguredSmtp(env, smtp, { to, ...message });
+    await sendViaConfiguredSmtp(env, smtp, { to, ...message }, receipt);
   }
 
   async function sendLayoutShareEmail(env, uid, encodedAddress) {
@@ -3224,12 +3231,22 @@ ${isAndroidHint ? `<script nonce="${nonce}">
     });
   }
 
-  async function sendViaConfiguredSmtp(env, smtp, message) {
-    if (!env.SMTP_UPSTREAM_ROUTER) return sendEmailSmtp(smtp, message);
-    if (!await env.SMTP_UPSTREAM_ROUTER(smtp.fromName, message, sendEmailSmtp)) {
-      const failure = new AppError(503, ERR.SMTP_SEND_FAILED);
-      failure.smtpRetryable = true;
-      throw failure;
+  async function sendViaConfiguredSmtp(env, smtp, message, receipt) {
+    if (!receipt && env.MAIL_RECEIPTS) {
+      const keys = await getKeyRing(getConfig(env).appSecret);
+      receipt = env.MAIL_RECEIPTS.issue(600, false, await hmacHex(keys.emailHmacKey, validateEmail(message.to)));
+    }
+    if (receipt) message.deliveryId = receipt.id;
+    try {
+      if (!env.SMTP_UPSTREAM_ROUTER) return await sendEmailSmtp(smtp, message);
+      if (!await env.SMTP_UPSTREAM_ROUTER(smtp.fromName, message, sendEmailSmtp)) {
+        const failure = new AppError(503, ERR.SMTP_SEND_FAILED);
+        failure.smtpRetryable = true;
+        throw failure;
+      }
+    } catch (error) {
+      if (receipt) env.MAIL_RECEIPTS.finish(receipt.id, error.code === ERR.SMTP_RECIPIENT_REJECTED ? "rejected" : "closed");
+      throw error;
     }
   }
 
@@ -5460,10 +5477,12 @@ ${isAndroidHint ? `<script nonce="${nonce}">
         otp,
         ttlMinutes
       });
+      const seconds = Math.floor(cfg.ttl.otpMs / 1000);
+      const receipt = this.env.MAIL_RECEIPTS?.issue(seconds, purpose === "reset" || purpose === "recovery_login");
       await sendViaConfiguredSmtp(this.env, cfg.smtp, {
         to: toEmail,
         ...mail
-      });
+      }, receipt);
       return {
         status: 200,
         body: {
@@ -5471,7 +5490,8 @@ ${isAndroidHint ? `<script nonce="${nonce}">
           code: ERR.OK,
           data: {
             purpose,
-            expires_in: Math.floor(cfg.ttl.otpMs / 1e3)
+            expires_in: seconds,
+            delivery: receipt?.client
           }
         }
       };
@@ -5615,6 +5635,8 @@ ${isAndroidHint ? `<script nonce="${nonce}">
       }
       if (action === "reset_send_code") {
         if (payload.syntheticNotFound) {
+          const receipt = this.env.MAIL_RECEIPTS?.issue(Math.floor(cfg.ttl.otpMs / 1000), true);
+          if (receipt) this.env.MAIL_RECEIPTS.finish(receipt.id, "closed");
           return {
             status: 200,
             body: {
@@ -5622,6 +5644,7 @@ ${isAndroidHint ? `<script nonce="${nonce}">
               code: ERR.OK,
               data: {
                 purpose: "reset",
+                delivery: receipt?.client,
                 expires_in: Math.floor(cfg.ttl.otpMs / 1e3)
               }
             }
@@ -5711,6 +5734,8 @@ ${isAndroidHint ? `<script nonce="${nonce}">
       }
       if (action === "recovery_login_send_code") {
         if (payload.syntheticNotFound) {
+          const receipt = this.env.MAIL_RECEIPTS?.issue(Math.floor(cfg.ttl.otpMs / 1000), true);
+          if (receipt) this.env.MAIL_RECEIPTS.finish(receipt.id, "closed");
           return {
             status: 200,
             body: {
@@ -5718,6 +5743,7 @@ ${isAndroidHint ? `<script nonce="${nonce}">
               code: ERR.OK,
               data: {
                 purpose: "recovery_login",
+                delivery: receipt?.client,
                 expires_in: Math.floor(cfg.ttl.otpMs / 1e3)
               }
             }
@@ -6795,6 +6821,14 @@ ${isAndroidHint ? `<script nonce="${nonce}">
 
     async _handleRestrictedHttpApi(context) {
       const { request, url, pathname, method, clientIp, cfg, keys, now, legacyClient } = context;
+      if (pathname === "/api/auth/email/delivery") {
+        if (method !== "POST") return errJson(405, ERR.INVALID_INPUT);
+        this._preFlightCheck(cfg, `mail_receipt:${clientIp}`, 120, 60000, now);
+        const { parsed } = await readJsonBody(request, 256);
+        validateAuthBody(parsed, ["token"]);
+        const state = this.env.MAIL_RECEIPTS?.status(parsed.token) ?? "expired";
+        return okJson(ERR.OK, { state }, 200, { "Cache-Control": "private, no-store" });
+      }
       if (pathname.includes("/2fa/phone/") || pathname.includes("/passkey")) {
         const factor = await handleFactorRoute(this, context);
         if (factor) return factor;
@@ -6869,6 +6903,7 @@ ${isAndroidHint ? `<script nonce="${nonce}">
           if (isWebSubmit) {
             return renderWebCaptchaDonePage({
               ok: outcome.status >= 200 && outcome.status < 300,
+              delivery: outcome.body?.data?.delivery,
               challengeId
             });
           }

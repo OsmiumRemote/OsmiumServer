@@ -1,4 +1,4 @@
-import { api, button, byId, element, errorCode, field, notice, verifyHuman } from "./common.js";
+import { api, button, byId, element, errorCode, field, notice, verifyHuman, watchDelivery } from "./common.js";
 
 const panel = byId("auth-panel");
 const status = byId("status");
@@ -73,6 +73,10 @@ function render() {
           const result = await api("auth/email", { email, captcha: await verifyHuman(state.captchaId) });
           challenge = { id: result.challenge, email: email.trim().toLowerCase() };
           notice(status, "请求已提交，请查收验证码。");
+          void watchDelivery(result.delivery, data => api("auth/email/delivery", data),
+            () => emailInput.isConnected && challenge?.id === result.challenge &&
+              emailInput.value.trim().toLowerCase() === challenge.email,
+            text => notice(status, text, true));
           panel.querySelector('input[name="code"]').focus();
         });
       }, { id: "send-code" }), codeField("邮箱验证码", "email-code-hint"),

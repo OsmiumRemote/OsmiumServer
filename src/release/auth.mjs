@@ -159,21 +159,31 @@ export function openReleaseAuth(store, env, helpers, {
     if (challenges.size >= 1000) prune();
     requireRelease(challenges.size < 1000, 429);
     const id = token();
+    const receipt = env.MAIL_RECEIPTS?.issue(600, true);
+    const response = { challenge: id, delivery: receipt?.client };
     const account = store.byEmail(email);
-    if (!account || account.disabled) return { challenge: id };
+    if (!account || account.disabled) {
+      if (receipt) env.MAIL_RECEIPTS.finish(receipt.id, "closed");
+      return response;
+    }
     ctx.actor = account.id;
     const code = String(randomInt(0, 1000000)).padStart(6, "0");
     const challenge = { email, user: account.id, revision: account.revision, ip: ctx.ip, ua: ctx.userAgent,
       hash: store.hash("otp:" + id, code), expires: Date.now() + authLifetime, attempts: 0 };
     challenges.set(id, challenge);
     try {
-      await helpers.sendReleaseEmail(env, email, { code });
+      await helpers.sendReleaseEmail(env, email, { code, receipt });
       store.audit(auditPrefix + "auth.email.sent", account.id, 200, ctx.details);
     } catch {
       challenges.delete(id);
       store.audit(auditPrefix + "auth.email.send-failed", account.id, 503, ctx.details);
     }
-    return { challenge: id };
+    return response;
+  }
+
+  function emailDelivery(ctx, input) {
+    limit("delivery-ip", ctx.ip, 120, 60000);
+    return { state: env.MAIL_RECEIPTS?.status(input?.token) ?? "expired" };
   }
 
   async function login(ctx, input) {
@@ -267,6 +277,6 @@ export function openReleaseAuth(store, env, helpers, {
     return {};
   }
 
-  return { current, view, requireStage, human, limit, issueCode, login, setPassword, startTwoFactor,
+  return { current, view, requireStage, human, limit, issueCode, emailDelivery, login, setPassword, startTwoFactor,
     verifyTwoFactor, onlineAdmin, logout, prune };
 }

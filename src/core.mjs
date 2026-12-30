@@ -483,7 +483,8 @@ var ERR = Object.freeze({
   SMTP_NOT_CONFIGURED: 5004,
   SMTP_SEND_FAILED: 5005,
   SMTP_TIMEOUT: 5006,
-  OAUTH_NOT_CONFIGURED: 5007
+  OAUTH_NOT_CONFIGURED: 5007,
+  SMTP_RECIPIENT_REJECTED: 5008
 });
 var encoder = new TextEncoder();
 var decoder = new TextDecoder();
@@ -2766,7 +2767,8 @@ var OsmiumSignalingHub = class extends DurableObject {
     const language = url.searchParams.get("loginAlerts");
     if (language !== null && language !== "zh" && language !== "en") return errJson(400, ERR.INVALID_INPUT);
     const options = { language, securityOnly: url.searchParams.get("notices") === "security",
-      feedbackMentions: url.searchParams.get("feedbackMentions") === "1" };
+      feedbackMentions: url.searchParams.get("feedbackMentions") === "1",
+      mailDelivery: url.searchParams.get("mailDelivery") === "1" };
     if (pathname === accountMessagePath) {
       const cursor = url.searchParams.get("cursor");
       if (cursor !== null && cursor.length > 33) return errJson(400, ERR.INVALID_INPUT);
@@ -2776,7 +2778,8 @@ var OsmiumSignalingHub = class extends DurableObject {
     const seq = parseMessageId(pathname.slice(accountMessagePath.length + 1));
     const share = seq && exchange.notification(auth.userId, seq, now, options);
     if (!share) return errJson(404, ERR.NOT_FOUND);
-    if (share.kind === "login_ip" || share.kind === "feedback_mention") return okJson(ERR.OK, share, 200, headers);
+    if (share.kind === "login_ip" || share.kind === "feedback_mention" || share.kind === "mail_rejected")
+      return okJson(ERR.OK, share, 200, headers);
     if (share.kind === "avatar_rejected" || share.kind === "layout_icon_rejected") {
       return okJson(ERR.OK, { id: -seq, publishedAt: share.publishedAt, kind: share.kind, blocks: [] }, 200, headers);
     }
@@ -7419,7 +7422,8 @@ var worker_default = {
       forwardedHeaders.set("X-Osmium-Geo-City", cf.city.slice(0, 64));
     }
     const forwarded = new Request(request, { headers: forwardedHeaders });
-    if ((url.pathname === "/api/account/feedback-ticket" || url.pathname === "/api/account/crash-ticket") &&
+    if ((url.pathname === "/api/account/feedback-ticket" || url.pathname === "/api/account/crash-ticket" ||
+        url.pathname === "/api/auth/email/delivery") &&
         (request.headers.has("Origin") || request.method === "OPTIONS")) {
       const origin = request.headers.get("Origin");
       if (origin !== "https://web.osmium.org.cn" || !readAllowedWebOrigins(env).has(origin)) return errJson(403, ERR.FORBIDDEN);

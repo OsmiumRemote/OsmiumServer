@@ -1,0 +1,35 @@
+[Unit]
+Description=Osmium Postfix delivery receipts
+After=network-online.target systemd-journald.service
+Wants=network-online.target
+
+[Service]
+Type=exec
+DynamicUser=yes
+SupplementaryGroups=systemd-journal
+LoadCredential=receipt.pem:/etc/osmium-mail/receipt.pem
+ExecStart=/usr/bin/python3 -I -B /usr/local/libexec/osmium/mail-delivery.py
+Restart=always
+RestartSec=5
+TimeoutStopSec=8
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectClock=yes
+ProtectKernelLogs=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictSUIDSGID=yes
+CapabilityBoundingSet=
+LockPersonality=yes
+MemoryMax=96M
+TasksMax=16
+LimitCORE=0
+
+[Install]
+WantedBy=multi-user.target

@@ -23,6 +23,7 @@ export const portalStyles = {
 const loginAssets = assets([
   ["/", html, "./contributor/index.html"],
   ["/login.js", js, "./contributor/login.js"],
+  ["/mail-receipts.js", js, "./release/ui/common.js"],
   ["/deploy", html, "./contributor/deploy.html"],
   ["/deploy.css", css, "./contributor/deploy.css"],
   ["/deploy.js", js, "./contributor/deploy.js"]

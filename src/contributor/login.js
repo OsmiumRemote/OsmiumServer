@@ -13,6 +13,7 @@ let captchaId;
 let verifyEmail = true;
 let captchaScript;
 let verifying = false;
+let deliveryAttempt = 0;
 
 function showMessage(text, error = false) {
   const status = byId("auth-message");
@@ -103,6 +104,7 @@ function changeMode(next) {
     form.elements.code.value = "";
   }
   mode = next;
+  deliveryAttempt++;
   const { title, intro } = modes[mode];
   const needsCode = mode === "reset" || (mode === "register" && verifyEmail);
   byId("auth-title").textContent = title;
@@ -127,10 +129,15 @@ sendCode.onclick = async () => {
   if (sendCode.disabled || !form.elements.email.reportValidity()) return;
   const email = form.elements.email.value;
   const reset = mode === "reset";
+  const attempt = ++deliveryAttempt;
   setBusy(true);
   try {
-    await request(reset ? "password-reset/send-code" : "send-code", { email, captcha: await verifyHuman() });
+    const response = await request(reset ? "password-reset/send-code" : "send-code", { email, captcha: await verifyHuman() });
     showMessage(reset ? "若该邮箱已注册，你将收到验证码。" : "请检查邮箱中的验证码。");
+    if (response.delivery) void import("/mail-receipts.js").then(({ watchDelivery }) =>
+      watchDelivery(response.delivery, data => request("email/delivery", data),
+        () => attempt === deliveryAttempt && form.elements.email.value === email, text => showMessage(text, true))
+    ).catch(() => {});
   } catch (error) {
     showError(error);
   } finally {

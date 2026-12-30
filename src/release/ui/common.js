@@ -41,6 +41,24 @@ export async function api(path, data) {
   return result.data;
 }
 
+export async function watchDelivery(delivery, query, current, rejected) {
+  if (!/^[0-9a-f]{64}$/.test(delivery?.token)) return;
+  const deadline = Date.now() + Math.min(600, delivery.expires_in) * 1000;
+  for (let delay = 1000; current() && Date.now() < deadline; delay = Math.min(30000, delay * 2)) {
+    await new Promise(resolve => setTimeout(resolve, delay));
+    if (!current() || Date.now() >= deadline) return;
+    let result;
+    try { result = await query({ token: delivery.token }); }
+    catch { continue; }
+    if (!current() || Date.now() >= deadline) return;
+    if (result?.state === "rejected") {
+      rejected("邮件被收件服务器拒收，请核对邮箱地址或更换验证方式。");
+      return;
+    }
+    if (result?.state !== "pending") return;
+  }
+}
+
 let captchaScript;
 let verifying = false;
 

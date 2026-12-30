@@ -1,3 +1,5 @@
+import { createHash, createPublicKey, randomBytes, verify } from "node:crypto";
+import { readFileSync } from "node:fs";
 import worker, { OsmiumSignalingHub, sendCommunityOfflineNotice, sendLayoutShareEmail } from "./core.mjs";
 import { CommunityRelay, isPublicIPv4 } from "./community-relay.mjs";
 import { RelayGeoIndex } from "./relay-geo.mjs";
@@ -16,6 +18,86 @@ import { TOUCH_LAYOUTS_MAX_BYTES } from "./touch-layouts.mjs";
 export const contract = 1;
 export { OsmiumSignalingHub as Hub };
 
+const deliveryReportPath = "/api/email/delivery-report";
+const deliveryId = token => createHash("sha256").update(token).digest("hex").slice(0, 48);
+
+function mailReceipts(db, env) {
+  if (!env.DOTENV_CONFIG_PATH) return null;
+  let key;
+  try {
+    key = createPublicKey(readFileSync(env.DOTENV_CONFIG_PATH + ".mail.pub"));
+    if (key.asymmetricKeyType !== "ed25519") throw new Error("Invalid mail verification key");
+  } catch (error) {
+    if (error.code !== "ENOENT") console.warn("[Mail] Delivery verification key unavailable");
+    return null;
+  }
+  const find = db.prepare("SELECT v FROM system_kv WHERE k = ?");
+  const insert = db.prepare("INSERT INTO system_kv(k,v) VALUES(?,?)");
+  const update = db.prepare("UPDATE system_kv SET v = ? WHERE k = ? AND v = ?");
+  const expire = db.prepare("DELETE FROM system_kv WHERE k GLOB 'mail-receipt:*' AND json_extract(v,'$.expires') <= ?");
+  let nextSweep = 0;
+
+  function issue(ttl = 600, privateFlow = false, mailbox = null) {
+    const now = Date.now();
+    const seconds = Math.max(1, Math.min(600, Math.trunc(ttl)));
+    if (now >= nextSweep) {
+      expire.run(now);
+      nextSweep = now + 60000;
+    }
+    const token = randomBytes(32).toString("hex");
+    const id = deliveryId(token);
+    const recipient = mailbox && db.prepare("SELECT id FROM users WHERE email_hmac=? AND has_email=1 AND locked=0")
+      .get(mailbox)?.id;
+    insert.run("mail-receipt:" + id, JSON.stringify({
+      expires: now + seconds * 1000, hideUntil: privateFlow ? now + 30000 : 0, state: "pending",
+      notice: recipient ? { recipient, mailbox } : undefined
+    }));
+    return { id, client: { token, expires_in: seconds } };
+  }
+
+  function finish(id, state) {
+    const name = "mail-receipt:" + id;
+    const stored = find.get(name)?.v;
+    if (!stored) return;
+    const item = JSON.parse(stored);
+    if (item.expires <= Date.now() || item.state !== "pending") return;
+    if (item.notice && state === "rejected") {
+      const { recipient, mailbox } = item.notice;
+      if (env.LAYOUT_EXCHANGE?.recordMailRejection(recipient, mailbox, Date.now())) {
+        env.SIGNALING_HUB.get("global").broadcastMessageCenterChanged(recipient);
+      }
+    }
+    update.run(JSON.stringify({ ...item, state, notice: undefined }), name, stored);
+  }
+
+  function status(token) {
+    if (typeof token !== "string" || !/^[0-9a-f]{64}$/.test(token)) return "expired";
+    const stored = find.get("mail-receipt:" + deliveryId(token))?.v;
+    if (!stored) return "expired";
+    const item = JSON.parse(stored);
+    const now = Date.now();
+    if (item.expires <= now) return "expired";
+    if (item.state === "closed" && now < item.hideUntil) return "pending";
+    return item.state;
+  }
+
+  async function report(request) {
+    const reply = status => new Response(null, { status, headers: { "Cache-Control": "no-store" } });
+    if (request.method !== "POST" || request.headers.has("origin") ||
+        request.headers.get("content-type") !== "application/octet-stream") return reply(403);
+    const signature = request.headers.get("x-osmium-mail-signature") || "";
+    if (!/^[A-Za-z0-9_-]{86}$/.test(signature)) return reply(403);
+    const bytes = Buffer.from(await request.arrayBuffer());
+    const match = /^osmium-mail-v1:([0-9]{10}):([a-f0-9]{48}):(sent|rejected)$/.exec(bytes.toString("utf8"));
+    if (!match || Math.abs(Date.now() - Number(match[1]) * 1000) > 120000 ||
+        !verify(null, bytes, key, Buffer.from(signature, "base64url"))) return reply(403);
+    finish(match[2], match[3] === "sent" ? "closed" : "rejected");
+    return reply(204);
+  }
+
+  return { issue, status, report, finish };
+}
+
 function viewOf(state, env) {
   const methods = OsmiumSignalingHub.prototype;
   return new Proxy(state, {
@@ -30,6 +112,7 @@ function viewOf(state, env) {
 export function createBusiness(shared, pin) {
   const { db, settings, signaling, relay, portals, access } = shared;
   const env = Object.create(settings);
+  env.MAIL_RECEIPTS = mailReceipts(db, env);
   const hub = viewOf(signaling, env);
   env.PIN_SESSION = pin;
   env.SIGNALING_HUB = { idFromName: name => String(name || "global"), get: () => hub };
@@ -73,6 +156,8 @@ export function createBusiness(shared, pin) {
   }
 
   function bodyLimit(path) {
+    if (path === deliveryReportPath) return 128;
+    if (path === "/api/auth/email/delivery") return 256;
     if (path === "/api/internal/feedback/log") return 4_001_024;
     if (path === "/api/internal/feedback/image") return 6_668_000;
     if (path === messageReadPath) return messageReadBodyLimit;
@@ -90,7 +175,9 @@ export function createBusiness(shared, pin) {
 
   return {
     hub, release, review, contributor, exchange, activate, bodyLimit, isReleasePath,
-    fetch: (request, context) => worker.fetch(request, env, context),
+    fetch: (request, context) => env.MAIL_RECEIPTS && new URL(request.url).pathname === deliveryReportPath
+      ? env.MAIL_RECEIPTS.report(request)
+      : worker.fetch(request, env, context),
     refresh: () => { hub.configureRouting(env); release?.refresh(); }
   };
 }

@@ -75,6 +75,7 @@ export function openLayoutReview(db, env, exchange, {
 
   add("GET", "auth/state", null, ctx => auth.view(ctx.auth));
   add("POST", "auth/email", null, auth.issueCode);
+  add("POST", "auth/email/delivery", null, auth.emailDelivery, false);
   add("POST", "auth/login", null, auth.login);
   add("POST", "auth/password", null, auth.setPassword);
   add("POST", "auth/totp/start", null, auth.startTwoFactor);

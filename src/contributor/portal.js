@@ -410,11 +410,16 @@ function bindNodeForms() {
     message(form, "");
     try {
       const proof = await resolveNodeCaptcha("create-captcha");
-      await api("nodes/send-code", { captcha: proof });
+      const response = await api("nodes/send-code", { captcha: proof });
       codeCooldownUntil = Date.now() + 60_000;
       syncCodeCooldown();
       codeCooldownTimer ??= setInterval(syncCodeCooldown, 1000);
-      message(form, "验证码已发送至您的账户邮箱，10 分钟内有效。");
+      message(form, "验证码发送请求已提交，10分钟内有效。");
+      const attempt = codeCooldownUntil;
+      if (response.delivery) void import("/mail-receipts.js").then(({ watchDelivery }) =>
+        watchDelivery(response.delivery, data => api("email/delivery", data),
+          () => codeCooldownUntil === attempt && get("create").open && !form.hidden, text => message(form, text))
+      ).catch(() => {});
     } catch (err) {
       message(form, displayError(err));
       syncCodeCooldown();

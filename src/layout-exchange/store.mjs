@@ -243,10 +243,12 @@ export function openLayoutExchange(db, accountStorage, secret, mail, runtime = {
   const noticeList = db.prepare(`SELECT n.seq,n.kind,n.ref,n.created,n.is_read,s.id,s.payload,s.accepted FROM account_notices n
     LEFT JOIN layout_exchange_shares s ON n.kind='layout_share' AND s.id=n.ref AND s.recipient=n.recipient
     WHERE n.recipient=? AND n.seq<? AND n.expires>? AND (n.kind<>'login_ip' OR ?)
-      AND (n.kind='login_ip' OR ?) AND (n.kind<>'feedback_mention' OR ?) ORDER BY n.seq DESC LIMIT ?`);
+      AND (n.kind='login_ip' OR ?) AND (n.kind<>'feedback_mention' OR ?) AND (n.kind<>'mail_rejected' OR ?)
+      ORDER BY n.seq DESC LIMIT ?`);
   const lastNotice = db.prepare("SELECT seq FROM account_notices WHERE recipient=? AND expires>? ORDER BY seq DESC LIMIT 1");
   const lastUnread = db.prepare(`SELECT seq FROM account_notices WHERE recipient=? AND seq>? AND expires>? AND is_read=0
-    AND (kind<>'login_ip' OR ?) AND (kind='login_ip' OR ?) AND (kind<>'feedback_mention' OR ?) ORDER BY seq DESC LIMIT 1`);
+    AND (kind<>'login_ip' OR ?) AND (kind='login_ip' OR ?) AND (kind<>'feedback_mention' OR ?)
+    AND (kind<>'mail_rejected' OR ?) ORDER BY seq DESC LIMIT 1`);
   const addMention = db.prepare(`INSERT OR IGNORE INTO account_notices(recipient,kind,ref,created,expires)
     SELECT ?,'feedback_mention',?,?,? WHERE NOT EXISTS (
       SELECT 1 FROM account_notices WHERE kind='feedback_mention' AND (ref=? OR ref GLOB ?)
@@ -360,7 +362,7 @@ export function openLayoutExchange(db, accountStorage, secret, mail, runtime = {
   function latestUnreadNotice(uid, through, now, options) {
     const includeLogin = !options || Boolean(options.language);
     return lastUnread.get(uid, through, now, Number(includeLogin), Number(!options?.securityOnly),
-      Number(!options || options.feedbackMentions === true))?.seq ?? 0;
+      Number(!options || options.feedbackMentions === true), Number(!options || options.mailDelivery === true))?.seq ?? 0;
   }
 
   function markNoticeRead(uid, seq, now) {
@@ -391,9 +393,25 @@ export function openLayoutExchange(db, accountStorage, secret, mail, runtime = {
     ] };
   }
 
-  function notifications(uid, before, now, limit, { language, securityOnly, feedbackMentions } = {}) {
-    return noticeList.all(uid, before, now, Number(Boolean(language)), Number(!securityOnly), Number(feedbackMentions === true), limit).map(row => {
+  function recordMailRejection(uid, mailbox, now) {
+    const ref = createHmac("sha256", secret).update("mail-rejected:" + uid + ":" + Math.floor(now / 3600000)).digest("hex");
+    return Boolean(db.prepare(`INSERT OR IGNORE INTO account_notices(recipient,kind,ref,created,expires)
+      SELECT id,'mail_rejected',?,?,? FROM users WHERE id=? AND email_hmac=? AND has_email=1 AND locked=0`)
+      .run(ref, now, now + 30 * dayMs, uid, mailbox).changes);
+  }
+
+  function mailRejection(row, language) {
+    const title = language === "en" ? "Email delivery rejected" : "通知邮件被拒收";
+    const preview = language === "en" ? "Your mail server rejected an Osmium notification. Check your email settings or contact your provider. (5008)" :
+      "收件服务器拒收了一封Osmium通知邮件。请检查邮箱设置或联系邮箱服务商。错误码5008。";
+    return { id: -row.seq, kind: "mail_rejected", title, preview, publishedAt: row.created };
+  }
+
+  function notifications(uid, before, now, limit, { language, securityOnly, feedbackMentions, mailDelivery } = {}) {
+    return noticeList.all(uid, before, now, Number(Boolean(language)), Number(!securityOnly), Number(feedbackMentions === true),
+      Number(mailDelivery === true), limit).map(row => {
       const read = Boolean(row.is_read);
+      if (row.kind === "mail_rejected") return { ...mailRejection(row, language), read };
       if (row.kind === "login_ip") return { ...loginAlerts.message(uid, row, language), read };
       if (row.kind === "feedback_mention") return { ...mentionMessage(row, language), read };
       if (row.kind === "avatar_rejected" || row.kind === "layout_icon_rejected") return { id: -row.seq, kind: row.kind, publishedAt: row.created, read };
@@ -402,10 +420,14 @@ export function openLayoutExchange(db, accountStorage, secret, mail, runtime = {
     });
   }
 
-  function notification(uid, seq, now, { language, securityOnly, feedbackMentions } = {}) {
+  function notification(uid, seq, now, { language, securityOnly, feedbackMentions, mailDelivery } = {}) {
     const row = noticeDetail.get(uid, seq, now);
     if (row?.kind === "login_ip") return loginAlerts.message(uid, row, language, true);
     if (securityOnly) return null;
+    if (row?.kind === "mail_rejected" && mailDelivery) {
+      const message = mailRejection(row, language);
+      return { ...message, blocks: [{ kind: "paragraph", runs: [{ text: message.preview }] }] };
+    }
     if (row?.kind === "feedback_mention") return feedbackMentions ? mentionMessage(row, language, true) : null;
     if (row?.kind === "avatar_rejected" || row?.kind === "layout_icon_rejected") return { kind: row.kind, publishedAt: row.created };
     if (!row?.payload) return null;
@@ -808,7 +830,7 @@ export function openLayoutExchange(db, accountStorage, secret, mail, runtime = {
   }
 
   return { loginAlerts, rejectedText, rejectedButtons, completeIcon, checkSubmission, allowSubmission, submit, notifications, notification, deleteNotification, page, marketPage, games, detail, publisher, setEngagement,
-    latestNotice, latestUnreadNotice, markNoticeRead, recordMention,
+    latestNotice, latestUnreadNotice, markNoticeRead, recordMention, recordMailRejection,
     deleteListing, importLayout, markUsed, review, start, maintain,
     async close() {
       clearInterval(timer);

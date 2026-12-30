@@ -276,6 +276,7 @@ export function openReleasePortal(db, env, { origin, secure, peerIp, host,
 
   add("GET", "auth/state", null, ctx => auth.view(ctx.auth), { audit: false });
   add("POST", "auth/email", null, auth.issueCode, { status: 202 });
+  add("POST", "auth/email/delivery", null, auth.emailDelivery, { audit: false });
   add("POST", "auth/login", null, auth.login);
   add("POST", "auth/password", null, auth.setPassword);
   add("POST", "auth/totp/start", null, auth.startTwoFactor);
