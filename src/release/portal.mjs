@@ -1,7 +1,7 @@
 import { readAsset } from "../hot/shared.mjs";
 import { randomUUID } from "node:crypto";
 import { pipeline } from "node:stream/promises";
-import { base32Encode, buildOtpAuthUri, sendReleaseEmail, verifyGeetestV4, verifyTotpCode } from "../core.mjs";
+import { base32Encode, buildOtpAuthUri, readPortalJson, sendReleaseEmail, validPortalHeaders, verifyGeetestV4, verifyTotpCode } from "../core.mjs";
 import { openReleaseAuth } from "./auth.mjs";
 import { requestFailure } from "../relay-observation.mjs";
 import { openReleaseStore, readReleaseKey, releaseEmail, ReleaseError, requireRelease } from "./data.mjs";
@@ -61,24 +61,11 @@ function redirect(res, location) {
 }
 
 export async function readJson(req, maxBytes = jsonMax) {
-  requireRelease(/^application\/json(?:\s*;\s*charset=utf-8)?$/i.test(req.headers["content-type"] ?? "") &&
-    !req.headers["content-encoding"], 415);
-  const rawSize = req.headers["content-length"];
-  requireRelease(typeof rawSize === "string" && /^[1-9]\d{0,5}$/.test(rawSize), 411);
-  const size = Number(rawSize);
-  requireRelease(size <= maxBytes, 413);
-  const bytes = Buffer.alloc(size);
-  let length = 0;
-  for await (const chunk of req) {
-    requireRelease(length + chunk.length <= size, 400);
-    chunk.copy(bytes, length);
-    length += chunk.length;
+  try {
+    return await readPortalJson(req, maxBytes);
+  } catch (error) {
+    throw new ReleaseError([411, 413, 415].includes(error?.status) ? error.status : 400);
   }
-  let input;
-  try { input = JSON.parse(bytes.toString("utf8")); } catch { throw new ReleaseError(400); }
-  finally { bytes.fill(0); }
-  requireRelease(length === size && input && typeof input === "object" && !Array.isArray(input));
-  return input;
 }
 
 function requestId(value) {
@@ -537,7 +524,8 @@ export function openReleasePortal(db, env, { origin, secure, peerIp, host,
     let route;
     secureHeaders(res, objects.origin);
     try {
-      requireRelease(!runtime.closing && secure(req) && String(host(req) || "").toLowerCase() === publicOrigin.host, 403);
+      requireRelease(!runtime.closing && validPortalHeaders(req) && secure(req) &&
+        String(host(req) || "").toLowerCase() === publicOrigin.host, 403);
       requireRelease(typeof req.url === "string" && req.url.length <= 4096, 400);
       ctx.url = new URL(req.url, origin);
       const path = req.url.split("?", 1)[0];

@@ -626,7 +626,6 @@ var version_compatibility_default = {
     reason: `Osmium ${MIN_SUPPORTED_CLIENT_VERSION} or later is required`
   }]
 };
-var decoder3 = new TextDecoder();
 var DEFAULT_CONNECT_COOLDOWN_MS = 2e3;
 var DEFAULT_STUN_HOST = "stun.miwifi.com";
 var DEFAULT_STUN_PORT = 3478;
@@ -1287,11 +1286,35 @@ function validateAndCheckAvatarDataUri(dataUri) {
 }
 __name(validateAndCheckAvatarDataUri, "validateAndCheckAvatarDataUri");
 __name2(validateAndCheckAvatarDataUri, "validateAndCheckAvatarDataUri");
-async function readBodyBytesWithLimit(request, maxBytes) {
+const strictBodyDecoder = new TextDecoder("utf-8", { fatal: true });
+
+function acceptsBodyType(type, encoding, expected = "application/json") {
+  if (encoding != null && (typeof encoding !== "string" || encoding.trim().toLowerCase() !== "identity")) return false;
+  if (typeof type !== "string" || type.length > 128) return false;
+  const parts = type.toLowerCase().split(";");
+  return parts[0].trim() === expected && (parts.length === 1 || (parts.length === 2 &&
+    /^charset[ \t]*=[ \t]*(?:utf-?8|"utf-?8")$/.test(parts[1].trim())));
+}
+
+function validRequestTree(node, depth = 0) {
+  if (typeof node === "number") return Number.isFinite(node);
+  if (node === null || typeof node !== "object") return true;
+  if (depth >= 32) return false;
+  if (Array.isArray(node)) {
+    for (const item of node) if (!validRequestTree(item, depth + 1)) return false;
+  } else {
+    for (const key of Object.keys(node)) {
+      if (FORBIDDEN_KEYS.has(key) || !validRequestTree(node[key], depth + 1)) return false;
+    }
+  }
+  return true;
+}
+
+async function readBodyBytesWithLimit(request, maxBytes, optional = false) {
   const clHeader = request.headers.get("Content-Length");
+  const declared = clHeader === null ? null : Number(clHeader);
   if (clHeader !== null) {
-    const declared = Number(clHeader);
-    if (!Number.isFinite(declared) || declared < 0) {
+    if (!/^\d+$/.test(clHeader) || !Number.isSafeInteger(declared)) {
       throw new AppError(400, ERR.INVALID_INPUT);
     }
     if (declared > maxBytes) {
@@ -1299,6 +1322,7 @@ async function readBodyBytesWithLimit(request, maxBytes) {
     }
   }
   if (!request.body) {
+    if (optional && !declared) return null;
     throw new AppError(400, ERR.INVALID_INPUT);
   }
   const reader = request.body.getReader();
@@ -1323,9 +1347,9 @@ async function readBodyBytesWithLimit(request, maxBytes) {
   } finally {
     reader.releaseLock();
   }
-  if (total === 0) {
-    throw new AppError(400, ERR.INVALID_INPUT);
-  }
+  if (declared !== null && total !== declared) throw new AppError(400, ERR.INVALID_INPUT);
+  if (total === 0 && optional) return null;
+  if (total === 0) throw new AppError(400, ERR.INVALID_INPUT);
   const bytes = new Uint8Array(total);
   let offset = 0;
   for (const chunk of chunks) {
@@ -1337,26 +1361,51 @@ async function readBodyBytesWithLimit(request, maxBytes) {
 __name(readBodyBytesWithLimit, "readBodyBytesWithLimit");
 __name2(readBodyBytesWithLimit, "readBodyBytesWithLimit");
 function decodeJsonBytes(bytes) {
-  let text;
+  let input;
   try {
-    text = new TextDecoder("utf-8", {
-      fatal: true,
-      ignoreBOM: false
-    }).decode(bytes);
+    input = JSON.parse(strictBodyDecoder.decode(bytes));
   } catch {
     throw new AppError(400, ERR.INVALID_INPUT);
   }
-  try {
-    return JSON.parse(text);
-  } catch {
-    throw new AppError(400, ERR.INVALID_INPUT);
-  }
+  if (!isPlainObject(input) || !validRequestTree(input)) throw new AppError(400, ERR.INVALID_INPUT);
+  return input;
 }
 __name(decodeJsonBytes, "decodeJsonBytes");
 __name2(decodeJsonBytes, "decodeJsonBytes");
+
+export function validPortalHeaders(req) {
+  const headers = req.headersDistinct;
+  return !headers || ["host", "origin", "sec-fetch-site", "content-type", "content-encoding", "content-length"]
+    .every(name => !headers[name] || headers[name].length === 1);
+}
+
+export async function readPortalJson(req, maxBytes, requireLength = true) {
+  if (!acceptsBodyType(req.headers["content-type"], req.headers["content-encoding"])) {
+    throw new AppError(415, ERR.UNSUPPORTED_MEDIA_TYPE);
+  }
+  const raw = req.headers["content-length"];
+  if ((requireLength || raw !== undefined) && (typeof raw !== "string" || !/^[1-9]\d{0,5}$/.test(raw))) {
+    throw new AppError(411, ERR.INVALID_INPUT);
+  }
+  const declared = raw === undefined ? null : Number(raw);
+  if (declared !== null && declared > maxBytes) throw new AppError(413, ERR.PAYLOAD_TOO_LARGE);
+  const buffer = Buffer.alloc(declared ?? maxBytes);
+  let length = 0;
+  try {
+    for await (const chunk of req) {
+      if (length + chunk.length > buffer.length) throw new AppError(400, ERR.INVALID_INPUT);
+      buffer.set(chunk, length);
+      length += chunk.length;
+    }
+    if (!length || (declared !== null && length !== declared)) throw new AppError(400, ERR.INVALID_INPUT);
+    return decodeJsonBytes(buffer.subarray(0, length));
+  } finally {
+    buffer.fill(0);
+  }
+}
+
 async function readJsonBody(request, maxBytes) {
-  const ct = (request.headers.get("Content-Type") || "").toLowerCase();
-  if (!ct.includes("application/json")) {
+  if (!acceptsBodyType(request.headers.get("Content-Type"), request.headers.get("Content-Encoding"))) {
     throw new AppError(415, ERR.UNSUPPORTED_MEDIA_TYPE);
   }
   const bytes = await readBodyBytesWithLimit(request, maxBytes);
@@ -1368,39 +1417,29 @@ async function readJsonBody(request, maxBytes) {
 __name(readJsonBody, "readJsonBody");
 __name2(readJsonBody, "readJsonBody");
 async function readOptionalJsonBody(request, maxBytes) {
-  const cl = request.headers.get("Content-Length");
-  if (!request.body || cl === "0") return null;
-  const ct = (request.headers.get("Content-Type") || "").toLowerCase();
-  if (!ct) {
-    try {
-      const bytes = await readBodyBytesWithLimit(request, Math.min(maxBytes, 1024));
-      if (bytes.byteLength === 0) return null;
-    } catch (err) {
-      if (err instanceof AppError && err.code === ERR.INVALID_INPUT) return null;
-      throw err;
-    }
+  const bytes = await readBodyBytesWithLimit(request, maxBytes, true);
+  if (bytes === null) return null;
+  if (!acceptsBodyType(request.headers.get("Content-Type"), request.headers.get("Content-Encoding"))) {
     throw new AppError(415, ERR.UNSUPPORTED_MEDIA_TYPE);
   }
-  if (!ct.includes("application/json")) {
-    throw new AppError(415, ERR.UNSUPPORTED_MEDIA_TYPE);
-  }
-  try {
-    const bytes = await readBodyBytesWithLimit(request, maxBytes);
-    return decodeJsonBytes(bytes);
-  } catch (err) {
-    if (err instanceof AppError && err.code === ERR.INVALID_INPUT) return null;
-    throw err;
-  }
+  return decodeJsonBytes(bytes);
 }
 __name(readOptionalJsonBody, "readOptionalJsonBody");
 __name2(readOptionalJsonBody, "readOptionalJsonBody");
 async function readFormUrlEncodedBody(request, maxBytes = 16384) {
-  const ct = (request.headers.get("Content-Type") || "").toLowerCase();
-  if (!ct.includes("application/x-www-form-urlencoded")) {
+  if (!acceptsBodyType(request.headers.get("Content-Type"), request.headers.get("Content-Encoding"),
+      "application/x-www-form-urlencoded")) {
     throw new AppError(415, ERR.UNSUPPORTED_MEDIA_TYPE);
   }
   const bytes = await readBodyBytesWithLimit(request, maxBytes);
-  return new URLSearchParams(decoder3.decode(bytes));
+  let form;
+  try {
+    form = new URLSearchParams(strictBodyDecoder.decode(bytes));
+  } catch {
+    throw new AppError(400, ERR.INVALID_INPUT);
+  }
+  if (new Set(form.keys()).size !== form.size) throw new AppError(400, ERR.INVALID_INPUT);
+  return form;
 }
 __name(readFormUrlEncodedBody, "readFormUrlEncodedBody");
 __name2(readFormUrlEncodedBody, "readFormUrlEncodedBody");
@@ -4614,7 +4653,7 @@ var OsmiumSignalingHub = class extends DurableObject {
       this._sendError(ws, ERR.INVALID_INPUT);
       return;
     }
-    if (!msg || typeof msg.type !== "string") return;
+    if (!isPlainObject(msg) || typeof msg.type !== "string" || !validRequestTree(msg)) return;
     const now = Date.now();
     this._pruneTimedOutDevices(now);
     meta = meta || {

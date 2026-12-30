@@ -1,7 +1,7 @@
 import { createServer } from "node:http";
 import { readAsset } from "../hot/shared.mjs";
 import { isIP } from "node:net";
-import { base32Encode, buildOtpAuthUri, sendReleaseEmail, verifyGeetestV4, verifyTotpCode } from "../core.mjs";
+import { base32Encode, buildOtpAuthUri, sendReleaseEmail, validPortalHeaders, verifyGeetestV4, verifyTotpCode } from "../core.mjs";
 import { openReleaseAuth } from "../release/auth.mjs";
 import { requestFailure } from "../relay-observation.mjs";
 import { openReleaseStore, readReleaseKey, ReleaseError, requireRelease } from "../release/data.mjs";
@@ -129,7 +129,7 @@ export function openLayoutReview(db, env, exchange, {
     let route;
     let audited = false;
     try {
-      requireRelease(req.socket.remoteAddress === "127.0.0.1" && secure(req) &&
+      requireRelease(req.socket.remoteAddress === "127.0.0.1" && validPortalHeaders(req) && secure(req) &&
         req.headers.host?.toLowerCase() === origin.host, 403);
       requireRelease(req.url?.length <= 1024 && /^\/(?!\/)/.test(req.url), 400);
       ctx.url = new URL(req.url, origin);

@@ -5,7 +5,7 @@ import { createReadStream, statSync, readFileSync } from "node:fs";
 import http from "node:http";
 import https from "node:https";
 import { createContributorAccess } from "./security/contributor-access.mjs";
-import { sendCommunityVerification, verifyGeetestV4 } from "./core.mjs";
+import { sendCommunityVerification, validPortalHeaders, verifyGeetestV4 } from "./core.mjs";
 
 function assets(entries) {
   return new Map(entries.map(([route, type, file]) => [route,
@@ -83,7 +83,7 @@ export function openContributorPortal(relay, env, extractIp, { verifyCaptcha = v
       return res.writeHead(status, { "Content-Type": "application/json; charset=utf-8" }).end(JSON.stringify(data));
     };
     const fail = status => send(status, { code: `CP-${status}` });
-    if (!hosts.has(req.headers.host?.toLowerCase())) return fail(403);
+    if (!validPortalHeaders(req) || !hosts.has(req.headers.host?.toLowerCase())) return fail(403);
     const path = req.url;
     if (typeof path !== "string" || path.length > 2048) return fail(400);
     const ip = extractIp(req);

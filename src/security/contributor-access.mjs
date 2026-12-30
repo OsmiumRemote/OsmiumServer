@@ -5,6 +5,7 @@ import { readServicePolicy } from "../service-policy.mjs";
 import { REGISTRATION_LIMIT_MESSAGE } from "../registration-quota.mjs";
 import { sqliteTransaction } from "../storage-records.mjs";
 import { readServiceText } from "../hot/shared.mjs";
+import { readPortalJson } from "../core.mjs";
 
 const cookie = "__Host-osmium-contributor";
 const ttl = 12 * 3_600_000;
@@ -18,25 +19,6 @@ function same(a, b) {
   const bufA = Buffer.from(a);
   const bufB = Buffer.from(b);
   return bufA.byteLength === bufB.byteLength && timingSafeEqual(bufA, bufB);
-}
-
-async function body(req) {
-  if (!/^application\/json(?:\s*;|$)/i.test(req.headers["content-type"] ?? "")) throw new Error("请求格式无效");
-  const cl = req.headers["content-length"];
-  if (cl !== undefined) {
-    const declared = Number(cl);
-    if (!Number.isFinite(declared) || declared < 0 || declared > 8192) throw new Error("请求体过大");
-  }
-  let length = 0;
-  const chunks = [];
-  for await (const chunk of req) {
-    length += chunk.length;
-    if (length > 8192) throw new Error("请求体过大");
-    chunks.push(chunk);
-  }
-  const parsed = JSON.parse(Buffer.concat(chunks).toString());
-  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("请求格式无效");
-  return parsed;
 }
 
 export function createContributorAccess(relay, env, origin, { sendCommunityVerification, verifyCaptcha, alternateOrigins = [], state = {} }) {
@@ -189,7 +171,7 @@ export function createContributorAccess(relay, env, origin, { sendCommunityVerif
         (req.headers["sec-fetch-site"] && !["same-origin", "none"].includes(req.headers["sec-fetch-site"]))) return fail(403);
     if (!allow(`post:${ip}`, 45, 60_000)) return fail(429);
     let data;
-    try { data = await body(req); } catch { return fail(400); }
+    try { data = await readPortalJson(req, 8192, false); } catch { return fail(400); }
     if (path === "/api/email/delivery") {
       return send(200, { ok: true, state: env.MAIL_RECEIPTS?.status(data?.token) ?? "expired" });
     }
