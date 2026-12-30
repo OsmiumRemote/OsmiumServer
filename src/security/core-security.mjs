@@ -2555,8 +2555,6 @@ ${isAndroidHint ? `<script nonce="${nonce}">
   function renderAccountEmail({ appName = "Osmium", headline, description, subject = headline, otp = "",
     reminder, safety, actionUrl, actionLabel, footer }) {
     const logoCid = `logo-${crypto.randomUUID()}@osmium.org.cn`;
-    const greeting = "你好，";
-    const signoff = "Osmium团队";
     const paragraphs = String(description).split(/\r?\n\s*\r?\n/).filter(Boolean);
     const link = actionUrl && actionLabel ? new URL(actionUrl) : null;
     if (link && (link.protocol !== "https:" || link.username || link.password)) {
@@ -2565,8 +2563,8 @@ ${isAndroidHint ? `<script nonce="${nonce}">
     const paragraph = text => text
       ? `<p style="margin:0 0 18px;line-height:1.75;">${escapeHtmlAttr(text).replace(/\r?\n/g, "<br>")}</p>`
       : "";
-    const body = [headline, greeting, ...paragraphs, otp, reminder, safety,
-      link && actionLabel + "\n" + link.href, signoff, footer].filter(Boolean).join("\n\n");
+    const body = [headline, ...paragraphs, otp, reminder, safety,
+      link && actionLabel + "\n" + link.href, footer].filter(Boolean).join("\n\n");
     const html = `<!doctype html>
 <html lang="zh-CN">
 <head>
@@ -2582,13 +2580,11 @@ ${isAndroidHint ? `<script nonce="${nonce}">
 <tr><td align="left" style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI','PingFang SC','Microsoft YaHei',Arial,sans-serif;font-size:16px;line-height:1.75;color:#161616;overflow-wrap:anywhere;word-break:break-word;">
 <img src="cid:${logoCid}" width="42" height="42" alt="${escapeHtmlAttr(appName)}" style="display:block;width:42px;height:42px;border:0;">
 <h1 style="margin:22px 0 32px;font-size:32px;font-weight:500;line-height:1.3;color:#101010;">${escapeHtmlAttr(headline)}</h1>
-${paragraph(greeting)}
 ${paragraphs.map(paragraph).join("")}
 ${otp ? `<p dir="ltr" style="margin:12px 0 22px;font-size:34px;line-height:1.3;font-weight:700;letter-spacing:1px;font-variant-numeric:tabular-nums;white-space:nowrap;color:#101010;">${escapeHtmlAttr(otp)}</p>` : ""}
 ${paragraph(reminder)}
 ${paragraph(safety)}
 ${link ? `<p style="margin:0 0 20px;"><a href="${escapeHtmlAttr(link.href)}" style="color:#1670b6;text-decoration:underline;">${escapeHtmlAttr(actionLabel)}</a></p>` : ""}
-<p style="margin:30px 0 0;">${signoff}</p>
 ${footer ? `<p style="margin:34px 0 0;color:#686868;font-size:13px;line-height:1.65;">${escapeHtmlAttr(footer)}</p>` : ""}
 </td></tr>
 </table>
