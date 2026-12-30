@@ -43,11 +43,12 @@ backend inner_tls
 frontend destinations
     bind /run/osmium-google-egress/inner.sock mode 600
     tcp-request inspect-delay 4s
-    acl permitted req.ssl_sni -i oauth2.googleapis.com openidconnect.googleapis.com lh1.googleusercontent.com lh2.googleusercontent.com lh3.googleusercontent.com lh4.googleusercontent.com lh5.googleusercontent.com lh6.googleusercontent.com lh3.ggpht.com lh4.ggpht.com lh5.ggpht.com lh6.ggpht.com
+    acl permitted req.ssl_sni -i oauth2.googleapis.com openidconnect.googleapis.com www.googleapis.com lh1.googleusercontent.com lh2.googleusercontent.com lh3.googleusercontent.com lh4.googleusercontent.com lh5.googleusercontent.com lh6.googleusercontent.com lh3.ggpht.com lh4.ggpht.com lh5.ggpht.com lh6.ggpht.com
     acl permitted req.ssl_sni -i api.github.com avatars.githubusercontent.com token.actions.githubusercontent.com github.com
     tcp-request content accept if { req.ssl_hello_type 1 } permitted
     tcp-request content reject
     use_backend google_0 if { req.ssl_sni -i oauth2.googleapis.com }
+    use_backend google_signing_keys if { req.ssl_sni -i www.googleapis.com }
     use_backend google_1 if { req.ssl_sni -i openidconnect.googleapis.com }
     use_backend google_2 if { req.ssl_sni -i lh1.googleusercontent.com }
     use_backend google_3 if { req.ssl_sni -i lh2.googleusercontent.com }
@@ -63,6 +64,10 @@ frontend destinations
     use_backend github_1 if { req.ssl_sni -i avatars.githubusercontent.com }
     use_backend github_2 if { req.ssl_sni -i token.actions.githubusercontent.com }
     use_backend github_3 if { req.ssl_sni -i github.com }
+
+backend google_signing_keys
+    source ${OSMIUM_GOOGLE_EGRESS_IP}
+    server endpoint www.googleapis.com:443 resolvers encrypted_dns resolve-prefer ipv4 init-addr none
 
 backend google_0
     source ${OSMIUM_GOOGLE_EGRESS_IP}

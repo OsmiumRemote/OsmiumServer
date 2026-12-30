@@ -2,6 +2,8 @@ import { readFileSync } from "node:fs";
 import { createConnection } from "node:net";
 import { createCipheriv, createHash, createHmac, createPrivateKey, createPublicKey, randomBytes as secureRandom, randomInt, sign as signData, verify as verifySignature } from "node:crypto";
 import { parseEnv } from "node:util";
+import { lookup } from "node:dns/promises";
+import https from "node:https";
 import { readServiceText, verificationState } from "../hot/shared.mjs";
 import { acceptedAgreements, consentActions, consentPaths, legalManifest, legalRevision } from "../legal.mjs";
 import { qrLoginLocation } from "../login-alerts.mjs";
@@ -14,7 +16,11 @@ const oauthLabels = new Map([["google", "Google"], ["github", "GitHub"], ["micro
 const oauthCallbacks = new Map([...oauthLabels.keys()].map(provider => [`/api/auth/oauth/${provider}/callback`, provider]));
 const microsoftTenant = "9188040d-6c67-4c5b-b112-36a304b66dad";
 const microsoftAuthority = "https://login.microsoftonline.com/consumers";
+const googleAndroidPresenter = "751441079329-9el59emui2fvkor9dtv2f1n8vq89rv0l.apps.googleusercontent.com";
+const googleWebAudience = "751441079329-uhjvg9rpsp9f4de4cvj0q30iffuupop6.apps.googleusercontent.com";
+class GoogleKeysUnavailable extends Error {}
 const oidcIssuers = {
+  google: { issuer: "https://accounts.google.com", keys: "https://www.googleapis.com/oauth2/v3/certs" },
   apple: { issuer: "https://appleid.apple.com", keys: "https://appleid.apple.com/auth/keys" },
   microsoft: {
     issuer: "https://login.microsoftonline.com/" + microsoftTenant + "/v2.0",
@@ -2103,6 +2109,43 @@ ${isAndroidHint ? `<script nonce="${nonce}">
     }
   }
 
+  function supportsGoogleNative(provider, platform, settings) {
+    return provider === "google" && platform === "android" && settings.clientId === googleWebAudience;
+  }
+
+  async function googleGrant(provider, platform, settings, verifier) {
+    return supportsGoogleNative(provider, platform, settings)
+      ? { google_nonce: await computePkceChallenge("google:" + verifier) }
+      : {};
+  }
+
+  async function googleSigningKeys() {
+    const url = oidcIssuers.google.keys;
+    const route = await lookup("oauth2.googleapis.com", { family: 4 }).catch(() => null);
+    const signal = AbortSignal.timeout(8000);
+    let response;
+    if (route?.address.startsWith("127.")) {
+      const stream = await new Promise((resolve, reject) => {
+        https.get(url, {
+          agent: false,
+          family: 4,
+          lookup: (_host, _options, callback) => callback(null, route.address, 4),
+          signal
+        }, resolve).once("error", reject);
+      });
+      response = new Response(stream, { status: stream.statusCode, headers: stream.headers });
+    } else {
+      response = await fetch(url, { redirect: "error", signal });
+    }
+    const cache = response.headers.get("cache-control") ?? "";
+    const maxAge = Number(cache.match(/(?:^|,\s*)max-age=(\d+)/i)?.[1] ?? 300);
+    const age = Number(response.headers.get("age") ?? 0);
+    const ttl = Math.min(3600, maxAge - age);
+    const jwks = JSON.parse(await readServiceText(response));
+    if (!Number.isFinite(ttl) || ttl <= 0) throw new GoogleKeysUnavailable();
+    return { jwks, ttl };
+  }
+
   async function oidcSigningKey(provider, kid) {
     const source = oidcIssuers[provider];
     const now = Date.now();
@@ -2112,7 +2155,9 @@ ${isAndroidHint ? `<script nonce="${nonce}">
       cache.retryAt = now + 30000;
       oidcKeys.set(provider, cache);
       cache.pending = (async () => {
-        const jwks = await fetchOAuth(source.keys);
+        const { jwks, ttl } = provider === "google"
+          ? await googleSigningKeys()
+          : { jwks: await fetchOAuth(source.keys), ttl: 3600 };
         if (!Array.isArray(jwks?.keys) || jwks.keys.length > 100) throw new AppError(502, ERR.OAUTH_FAILED);
         const byId = new Map();
         for (const key of jwks.keys) {
@@ -2124,10 +2169,21 @@ ${isAndroidHint ? `<script nonce="${nonce}">
         }
         if (!byId.size) throw new AppError(502, ERR.OAUTH_FAILED);
         cache.byId = byId;
-        cache.until = Date.now() + 3600000;
+        cache.until = Date.now() + ttl * 1000;
       })().finally(() => { cache.pending = null; });
     }
-    if (cache.pending) await cache.pending;
+    if (cache.pending) {
+      try {
+        await cache.pending;
+      } catch (error) {
+        if (provider === "google") {
+          console.warn("[GoogleOAuth] Signing keys unavailable");
+          throw new GoogleKeysUnavailable();
+        }
+        throw error;
+      }
+    }
+    if (provider === "google" && Date.now() >= cache.until) throw new GoogleKeysUnavailable();
     if (Date.now() >= cache.until || !cache.byId.has(kid)) throw new AppError(502, ERR.OAUTH_FAILED);
     return cache.byId.get(kid);
   }
@@ -2145,8 +2201,11 @@ ${isAndroidHint ? `<script nonce="${nonce}">
         Buffer.from(signature, "base64url"))) throw failed();
     const claims = JSON.parse(Buffer.from(payload, "base64url").toString("utf8"));
     const now = Math.floor(Date.now() / 1000);
-    if (claims?.iss !== oidcIssuers[provider].issuer || claims.aud !== clientId ||
-        (claims.azp !== undefined && claims.azp !== clientId) ||
+    const google = provider === "google" && clientId === googleWebAudience;
+    const issuerOk = claims?.iss === oidcIssuers[provider].issuer || (google && claims?.iss === "accounts.google.com");
+    const presenterOk = claims?.azp === undefined || claims.azp === clientId ||
+      (google && claims.azp === googleAndroidPresenter);
+    if (!issuerOk || !presenterOk || claims.aud !== clientId ||
         !Number.isSafeInteger(claims.exp) || claims.exp <= now ||
         !Number.isSafeInteger(claims.iat) || claims.iat > now + 60 || claims.iat < now - 1800 ||
         (claims.nbf !== undefined && (!Number.isSafeInteger(claims.nbf) || claims.nbf > now + 60)) ||
@@ -2237,31 +2296,40 @@ ${isAndroidHint ? `<script nonce="${nonce}">
       };
     }
     if (provider === "google") {
-      const tokenParams = {
-        code,
-        client_id: provCfg.clientId,
-        client_secret: provCfg.clientSecret,
-        redirect_uri: provCfg.redirectUri,
-        grant_type: "authorization_code"
-      };
-      if (codeVerifier) {
-        tokenParams.code_verifier = codeVerifier;
-      }
-      const tokenBody = new URLSearchParams(tokenParams);
-      const tokJson = await fetchOAuth("https://oauth2.googleapis.com/token", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/x-www-form-urlencoded"
-        },
-        body: tokenBody.toString()
-      });
-      const accessToken = typeof tokJson?.access_token === "string" ? tokJson.access_token : "";
-      if (!accessToken) throw new AppError(502, ERR.OAUTH_FAILED);
-      const info = await fetchOAuth("https://openidconnect.googleapis.com/v1/userinfo", {
-        headers: {
-          Authorization: `Bearer ${accessToken}`
+      let info;
+      if (nativeToken) {
+        if (provCfg.clientId !== googleWebAudience || !/^[A-Za-z0-9_-]{43}$/.test(codeVerifier)) {
+          throw new AppError(403, ERR.OAUTH_FAILED);
         }
-      });
+        info = await verifiedIdentity(provider, nativeToken, provCfg.clientId,
+          await computePkceChallenge("google:" + codeVerifier));
+      } else {
+        const tokenParams = {
+          code,
+          client_id: provCfg.clientId,
+          client_secret: provCfg.clientSecret,
+          redirect_uri: provCfg.redirectUri,
+          grant_type: "authorization_code"
+        };
+        if (codeVerifier) {
+          tokenParams.code_verifier = codeVerifier;
+        }
+        const tokenBody = new URLSearchParams(tokenParams);
+        const tokJson = await fetchOAuth("https://oauth2.googleapis.com/token", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/x-www-form-urlencoded"
+          },
+          body: tokenBody.toString()
+        });
+        const accessToken = typeof tokJson?.access_token === "string" ? tokJson.access_token : "";
+        if (!accessToken) throw new AppError(502, ERR.OAUTH_FAILED);
+        info = await fetchOAuth("https://openidconnect.googleapis.com/v1/userinfo", {
+          headers: {
+            Authorization: `Bearer ${accessToken}`
+          }
+        });
+      }
       const sub = typeof info?.sub === "string" ? info.sub.trim() : "";
       if (!sub) throw new AppError(502, ERR.OAUTH_FAILED);
       const rawEmail = typeof info?.email === "string" ? info.email.trim().toLowerCase() : "";
@@ -2269,8 +2337,11 @@ ${isAndroidHint ? `<script nonce="${nonce}">
       const validEmail = emailVerified && EMAIL_RE.test(rawEmail) ? rawEmail : "";
       const rawName = typeof info?.name === "string" ? info.name.trim() : "";
       const rawPicture = typeof info?.picture === "string" ? info.picture.trim() : "";
+      const authoritativeEmail = validEmail.endsWith("@gmail.com") || validEmail.endsWith("@googlemail.com") ||
+        (typeof info?.hd === "string" && info.hd.trim().length > 0);
       return {
         providerUid: sub,
+        authoritativeEmail,
         email: validEmail,
         hasEmail: Boolean(validEmail),
         username: rawName,
@@ -7441,6 +7512,7 @@ ${isAndroidHint ? `<script nonce="${nonce}">
             poll_secret: pollSecret,
             authorize_url: nativeApple ? "" : authorizeUrl,
             ...(nativeApple && { apple_nonce: await computePkceChallenge("apple:" + pkceVerifier) }),
+            ...await googleGrant(provider, platform, provCfg, pkceVerifier),
             poll_url: `${url.origin}/api/auth/oauth/status?state=${encodeURIComponent(state)}`,
             expires_in: Math.floor(ttlMs / 1e3),
             poll_interval_ms: 1200
@@ -7546,19 +7618,21 @@ ${isAndroidHint ? `<script nonce="${nonce}">
         });
       }
       const nativeApple = pathname === "/api/auth/oauth/apple/native" && method === "POST";
-      if (nativeApple || (oauthCallbacks.has(pathname) && method === "GET")) {
+      const nativeGoogle = pathname === "/api/auth/oauth/google/native" && method === "POST";
+      const nativeCallback = nativeApple || nativeGoogle;
+      if (nativeCallback || (oauthCallbacks.has(pathname) && method === "GET")) {
         this._preFlightCheck(cfg, `oauth_cb:${clientIp}`, 60, 15 * 6e4, now);
-        const cbProvider = nativeApple ? "apple" : oauthCallbacks.get(pathname);
+        const cbProvider = nativeGoogle ? "google" : nativeApple ? "apple" : oauthCallbacks.get(pathname);
         let state, code, oauthErr = "", nativeToken = "", nativeProof = "";
-        if (nativeApple) {
+        if (nativeCallback) {
           const secret = request.headers.get("X-OAuth-Secret") || "";
           if (!OPAQUE_ID_RE.test(secret)) return errJson(403, ERR.FORBIDDEN);
           const { parsed } = await readJsonBody(request, 24576);
-          validateAuthBody(parsed, ["state", "code", "id_token"]);
+          validateAuthBody(parsed, nativeApple ? ["state", "code", "id_token"] : ["state", "id_token"]);
           state = requireOptionalString(parsed.state).trim();
           code = requireOptionalString(parsed.code).trim();
           nativeToken = requireOptionalString(parsed.id_token);
-          if (!code || !nativeToken) return errJson(400, ERR.INVALID_INPUT);
+          if ((nativeApple && !code) || !nativeToken || nativeToken.length > 16384) return errJson(400, ERR.INVALID_INPUT);
           nativeProof = await hmacHex(keys.authPepperKey, secret);
         } else {
           state = (url.searchParams.get("state") || "").trim();
@@ -7566,7 +7640,7 @@ ${isAndroidHint ? `<script nonce="${nonce}">
           oauthErr = (url.searchParams.get("error") || "").trim();
         }
         const callbackResult = options => {
-          if (!nativeApple) return renderOAuthResultPage(options);
+          if (!nativeCallback) return renderOAuthResultPage(options);
           return options.ok ? okJson(ERR.OK, { submitted: true }) : errJson(400, ERR.OAUTH_FAILED);
         };
         if (!OPAQUE_ID_RE.test(state) || code.length > (cbProvider === "microsoft" ? 8192 : 2048)) {
@@ -7603,7 +7677,8 @@ ${isAndroidHint ? `<script nonce="${nonce}">
           });
         }
         const expectsNative = cbProvider === "apple" && sessRow.launch_token_hash === "apple-native";
-        if (expectsNative !== nativeApple || (nativeApple && !["ios", "macos"].includes(platform))) {
+        if (expectsNative !== nativeApple || (nativeApple && !["ios", "macos"].includes(platform)) ||
+            (nativeGoogle && !supportsGoogleNative(cbProvider, platform, cfg.oauth.google))) {
           return errJson(403, ERR.FORBIDDEN);
         }
         const cbCookies = parseCookieHeader(request);
@@ -7612,7 +7687,7 @@ ${isAndroidHint ? `<script nonce="${nonce}">
         const bindState = bindDot > 0 ? bindRaw.slice(0, bindDot) : "";
         const bindNonce = bindDot > 0 ? bindRaw.slice(bindDot + 1) : "";
         const bindNonceHash = bindNonce ? await hmacHex(keys.authPepperKey, bindNonce) : "";
-        const bindValid = nativeApple
+        const bindValid = nativeCallback
           ? Number(sessRow.launched) === 0 && timingSafeEqualStr(String(sessRow.poll_secret_hash), nativeProof)
           : Number(sessRow.launched || 0) === 1 &&
           bindState === state &&
@@ -7630,7 +7705,10 @@ ${isAndroidHint ? `<script nonce="${nonce}">
             clearBindCookie: true
           });
         }
-        const claimOAuth = this.ctx.storage.sql.exec("UPDATE oauth_login_sessions SET status = 'processing' WHERE state = ? AND status = 'pending'", state);
+        const claimOAuth = this.ctx.storage.sql.exec(
+          "UPDATE oauth_login_sessions SET status = 'processing' WHERE state = ? AND status = 'pending' AND launched = ? AND expires_at > ?",
+          state, nativeCallback ? 0 : 1, Date.now()
+        );
         if (Number(claimOAuth.rowsWritten || 0) === 0) {
           return callbackResult({
             ok: false,
@@ -7642,7 +7720,7 @@ ${isAndroidHint ? `<script nonce="${nonce}">
             clearBindCookie: true
           });
         }
-        if (oauthErr || !code) {
+        if (oauthErr || (!nativeGoogle && !code)) {
           this.ctx.storage.sql.exec("UPDATE oauth_login_sessions SET status = 'failed', error_code = ? WHERE state = ?", ERR.OAUTH_FAILED, state);
           return callbackResult({
             ok: false,
@@ -7796,6 +7874,7 @@ ${isAndroidHint ? `<script nonce="${nonce}">
                 ).bind(gEmailHmac).first()
               );
               if (matched) {
+                if (!oauthProfile.authoritativeEmail) throw new AppError(409, ERR.EMAIL_ALREADY_REGISTERED);
                 if (Boolean(matched.totp_enabled) || Boolean(matched.locked)) {
                   throw new AppError(403, matched.locked ? ERR.ACCOUNT_LOCKED : ERR.TWO_FA_REQUIRED);
                 }
@@ -7981,6 +8060,13 @@ ${isAndroidHint ? `<script nonce="${nonce}">
             clearBindCookie: true
           });
         } catch (err) {
+          if (nativeGoogle && err instanceof GoogleKeysUnavailable) {
+            const retry = this.ctx.storage.sql.exec(
+              "UPDATE oauth_login_sessions SET status = 'pending' WHERE state = ? AND status = 'processing' AND launched = 0 AND expires_at > ?",
+              state, Date.now()
+            );
+            if (Number(retry.rowsWritten) === 1) return errJson(503, ERR.OAUTH_FAILED, {}, { use_browser: true });
+          }
           const errCode = err instanceof AppError ? err.code : ERR.OAUTH_FAILED;
           this.ctx.storage.sql.exec("UPDATE oauth_login_sessions SET status = 'failed', error_code = ? WHERE state = ?", errCode, state);
           const failMsg = errCode === ERR.TWO_FA_REQUIRED
@@ -9822,6 +9908,7 @@ ${isAndroidHint ? `<script nonce="${nonce}">
               poll_secret: pollSecret,
               authorize_url: nativeApple ? "" : authorizeUrl,
               ...(nativeApple && { apple_nonce: await computePkceChallenge("apple:" + pkceVerifier) }),
+              ...await googleGrant(provider, platform, provCfg, pkceVerifier),
               poll_url: `${url.origin}/api/auth/oauth/status?state=${encodeURIComponent(state)}`,
               expires_in: Math.floor(ttlMs / 1e3),
               poll_interval_ms: 1200

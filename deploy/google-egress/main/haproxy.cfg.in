@@ -20,7 +20,7 @@ defaults
 frontend osmium_oauth
     bind ${OSMIUM_GOOGLE_LOOPBACK}:443
     tcp-request inspect-delay 4s
-    acl permitted req.ssl_sni -i oauth2.googleapis.com openidconnect.googleapis.com lh1.googleusercontent.com lh2.googleusercontent.com lh3.googleusercontent.com lh4.googleusercontent.com lh5.googleusercontent.com lh6.googleusercontent.com lh3.ggpht.com lh4.ggpht.com lh5.ggpht.com lh6.ggpht.com
+    acl permitted req.ssl_sni -i oauth2.googleapis.com openidconnect.googleapis.com www.googleapis.com lh1.googleusercontent.com lh2.googleusercontent.com lh3.googleusercontent.com lh4.googleusercontent.com lh5.googleusercontent.com lh6.googleusercontent.com lh3.ggpht.com lh4.ggpht.com lh5.ggpht.com lh6.ggpht.com
     tcp-request content accept if { req.ssl_hello_type 1 } permitted
     tcp-request content reject
     default_backend tunnel
