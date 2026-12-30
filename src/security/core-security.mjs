@@ -3845,6 +3845,20 @@ ${footer ? `<p style="margin:34px 0 0;color:#686868;font-size:13px;line-height:1
       requireUnlocked: false,
       countDailyOp: false
     },
+    acct_web_shortcuts_read: {
+      rateMax: 120,
+      rateWindowMs: 15 * 6e4,
+      requireUnlocked: true,
+      countDailyOp: false,
+      allowWebScope: true
+    },
+    acct_web_shortcuts_write: {
+      rateMax: 60,
+      rateWindowMs: 15 * 6e4,
+      requireUnlocked: true,
+      countDailyOp: false,
+      allowWebScope: true
+    },
     acct_touch_layouts: {
       rateMax: 120,
       rateWindowMs: 5 * 6e4,
@@ -10052,6 +10066,7 @@ ${footer ? `<p style="margin:34px 0 0;color:#686868;font-size:13px;line-height:1
                     this.env.DB.prepare("DELETE FROM login_history WHERE user_id = ?").bind(user.id),
                     this.env.DB.prepare("DELETE FROM remote_history WHERE user_id = ?").bind(user.id),
                     this.env.DB.prepare("DELETE FROM quick_launch_apps WHERE user_id = ?").bind(user.id),
+                    this.env.DB.prepare("DELETE FROM web_shortcuts WHERE user_id = ?").bind(user.id),
                     this.env.DB.prepare("DELETE FROM user_login_keys WHERE user_id = ?").bind(user.id),
                     this.env.DB.prepare("DELETE FROM user_blacklist WHERE user_id = ? OR blocked_user_id = ?").bind(user.id, user.id),
                     this.env.DB.prepare("DELETE FROM remote_daily_usage WHERE user_id = ?").bind(user.id),

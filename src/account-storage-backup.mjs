@@ -10,7 +10,7 @@ import { createGzip } from "node:zlib";
 import { STORAGE_BACKUP_BYTES } from "./storage-protocol.mjs";
 
 const coreTables = ["users", "user_devices", "user_login_keys", "user_oauth_identities", "user_blacklist",
-  "device_registry", "device_id_claims", "user_locks", "device_blacklist"];
+  "device_registry", "device_id_claims", "user_locks", "device_blacklist", "web_shortcuts"];
 const backupMetaKey = "core_backup_day";
 const backupTimeKey = "core_backup_at";
 const backupIntervalMs = 24 * 60 * 60_000;

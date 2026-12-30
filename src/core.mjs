@@ -1502,6 +1502,8 @@ var WEB_ALLOWED_WS_TYPES =   new Set([
   "auth_update",
   "connect_request",
   "connect_auth",
+  "webrtc_offer",
+  "webrtc_ice",
   "relay_fallback",
   "relay_auth_verify",
   "relay_route_status",
@@ -1511,6 +1513,13 @@ var WEB_ALLOWED_WS_TYPES =   new Set([
   "session_end",
   "connect_reject"
 ]);
+function validWebShortcut(item) {
+  return isPlainObject(item) && Object.keys(item).every(key => key === "name" || key === "keys") &&
+    typeof item.name === "string" && item.name.trim().length > 0 && Array.from(item.name).length <= 32 &&
+    !/[\u0000-\u001f\u007f]/u.test(item.name) && Array.isArray(item.keys) &&
+    item.keys.length >= 1 && item.keys.length <= 4 &&
+    item.keys.every(key => typeof key === "string" && /^[A-Za-z0-9]{1,24}$/.test(key));
+}
 function isWebOsVersion(osVersion) {
   return /^\s*web\b/i.test(String(osVersion || ""));
 }
@@ -1766,7 +1775,7 @@ var OsmiumSignalingHub = class extends DurableObject {
   }
   _hydrateRuntimeState() {
     const now = Date.now();
-    this.d1SchemaReady = this._getKv("d1_schema_version") === "8";
+    this.d1SchemaReady = this._getKv("d1_schema_version") === "9";
     for (const ws of this.ctx.getWebSockets()) {
       try {
         const meta = ws.deserializeAttachment();
@@ -2124,7 +2133,7 @@ var OsmiumSignalingHub = class extends DurableObject {
       await this.env.DB.ensureSchema();
     }
     this.d1SchemaReady = true;
-    this._setKv("d1_schema_version", "8");
+    this._setKv("d1_schema_version", "9");
   }
   async _execD1(tracker, fn) {
     await this._ensureD1Initialized(tracker, false);
@@ -3077,6 +3086,48 @@ var OsmiumSignalingHub = class extends DurableObject {
       this.pendingRemoteUpdates.delete(targetId);
     }
   }
+  async _handleWebShortcuts({ request, method, cfg, clientIp, keys }) {
+    if (method !== "GET" && method !== "POST") return errJson(405, ERR.INVALID_INPUT, { Allow: "GET, POST" });
+    const operation = method === "GET" ? "acct_web_shortcuts_read" : "acct_web_shortcuts_write";
+    const auth = this._authorizeAccountOperation(request, cfg, operation, clientIp);
+    const tracker = new D1UsageTracker();
+    const headers = { "Cache-Control": "private, no-store" };
+    try {
+      if (method === "GET") {
+        const row = await this._execD1(tracker, () => this.env.DB.prepare(
+          "SELECT shortcuts_enc, revision FROM web_shortcuts WHERE user_id = ?"
+        ).bind(auth.userId).first());
+        tracker.reads += row ? 1 : 0;
+        const shortcuts = row ? JSON.parse(await decryptField(keys.dataAesKey, row.shortcuts_enc, auth.userId)) : [];
+        this._requireCurrentAuthorization(request, auth);
+        return okJson(ERR.OK, { shortcuts, revision: row?.revision ?? 0 }, 200, headers);
+      }
+      const { parsed } = await readJsonBody(request, 16384);
+      validateAuthBody(parsed, ["shortcuts", "revision"]);
+      const { revision, shortcuts } = parsed;
+      if (!Number.isSafeInteger(revision) || revision < 0 || revision >= Number.MAX_SAFE_INTEGER ||
+          !Array.isArray(shortcuts) || shortcuts.length > 64 || !shortcuts.every(validWebShortcut)) {
+        return errJson(400, ERR.INVALID_INPUT);
+      }
+      const encrypted = await encryptField(keys.dataAesKey, JSON.stringify(shortcuts), auth.userId);
+      return await this._withAuthorizedWrite(request, auth, async () => {
+        const result = await this._execD1(tracker, () => {
+          this._requireCurrentAuthorization(request, auth);
+          const statement = revision === 0
+            ? this.env.DB.prepare("INSERT INTO web_shortcuts (user_id, shortcuts_enc, revision) VALUES (?, ?, 1) ON CONFLICT(user_id) DO NOTHING")
+                .bind(auth.userId, encrypted)
+            : this.env.DB.prepare("UPDATE web_shortcuts SET shortcuts_enc = ?, revision = revision + 1 WHERE user_id = ? AND revision = ?")
+                .bind(encrypted, auth.userId, revision);
+          return statement.run();
+        });
+        tracker.recordResult(result);
+        if (!Number(result?.meta?.changes ?? result?.changes ?? 0)) return errJson(409, ERR.INVALID_INPUT);
+        return okJson(ERR.OK, { revision: revision + 1 }, 200, headers);
+      });
+    } finally {
+      this._recordTracker(tracker);
+    }
+  }
   async _handleHttpApi(request, url) {
     if (["/api/internal/feedback", "/api/internal/feedback/image", "/api/internal/feedback/log"].includes(url.pathname)) {
       return this._handleFeedbackBridge(request);
@@ -3088,6 +3139,7 @@ var OsmiumSignalingHub = class extends DurableObject {
     if (restricted) return restricted;
     const { pathname, method, clientIp, cfg, keys, now } = context;
     if (pathname.startsWith("/api/account/")) {
+      if (pathname === "/api/account/web-shortcuts") return this._handleWebShortcuts(context);
       const store = this.env.ACCOUNT_STORAGE;
       if (pathname === "/api/account/quick-launch/steam" && method === "POST") return this._steamQuickLaunch(context);
       const readOperation = method === "GET" ? accountStorageReads.get(pathname) : null;
@@ -5241,7 +5293,11 @@ var OsmiumSignalingHub = class extends DurableObject {
           }
           const webController = isWebWsSession || authUser?.tokenScope === "web";
           const webrtcRequested = msg.webrtc === true;
-          const relayOnly = webController || !this.policy.direct || msg.relayOnly === true;
+          if (webController && webrtcRequested && authUser?.tokenScope !== "web") {
+            this._sendError(ws, ERR.ACCOUNT_AUTH_REQUIRED, msg.sessionId);
+            return;
+          }
+          const relayOnly = (webController && !webrtcRequested) || !this.policy.direct || msg.relayOnly === true;
           if (relayOnly && (webrtcRequested || !this.policy.relay)) {
             sendJson(ws, { type: "connect_reject", sessionId: msg.sessionId, code: ERR.FORBIDDEN });
             return;
