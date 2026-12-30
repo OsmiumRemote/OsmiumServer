@@ -26,7 +26,7 @@ function safeException(error, depth = 0) {
 
 const failureRates = new Map();
 
-export function logFailure({ module, operation, requestId, stage, code, status, retryable, error }) {
+export function logFailure({ module, operation, requestId, stage, code, status, retryable, error, node, version }) {
   const level = status >= 500 || error && !status ? "error" : "warn";
   const minute = Math.floor(Date.now() / 60000);
   const bucket = module + "/" + stage;
@@ -41,7 +41,7 @@ export function logFailure({ module, operation, requestId, stage, code, status, 
   const transient = retryable ?? (status ? [408, 425, 429].includes(status) || status >= 500 :
     !["authentication", "tls", "configuration", "decryption", "response-validation"].includes(stage));
   const detail = safeException(error);
-  console[level](JSON.stringify({ level, module, operation, requestId, stage,
+  console[level](JSON.stringify({ level, module, operation, requestId, stage, node, version,
     code: code ?? detail?.code ?? detail?.cause?.code, httpStatus: status, retryable: transient, exception: detail,
     smtpCode: Number.isInteger(error?.smtpCode) ? error.smtpCode : undefined, count: rate.count }));
 }
@@ -50,8 +50,9 @@ export function requestIdFor(value) {
   return typeof value === "string" && /^[0-9a-f]{32}$/.test(value) ? value : randomBytes(16).toString("hex");
 }
 
-export function relayFailure(requestId, operation, stage, status, error) {
-  logFailure({ module: "community-relay", operation, stage, status, requestId, error });
+export function relayFailure(requestId, operation, stage, status, error, node, version) {
+  const retryable = ["dns", "rate-limit", "service-stopping", "duplicate-connection"].includes(stage) ? true : undefined;
+  logFailure({ module: "community-relay", operation, stage, status, requestId, error, node, version, retryable });
 }
 
 export function requestFailure(module, operation, status, code, error, stage) {

@@ -255,9 +255,14 @@ export function createRelaySecurity(dependencies) {
 
     async serveControlOrigin(req, res, sourceIp) {
       const requestId = requestIdFor(req.headers["x-osmium-request-id"]);
+      const id = req.headers["x-osmium-node-id"];
+      const version = req.headers["x-osmium-origin-version"] ?? "1";
+      const validId = typeof id === "string" && /^[a-f0-9-]{36}$/.test(id);
+      const validVersion = version === "1" || version === "2";
       const respond = (status, data, stage, error) => {
         if (status >= 400) relayFailure(requestId, "control-origin-discovery",
-          stage ?? (status === 403 ? "authentication" : status === 429 ? "rate-limit" : "request-validation"), status, error);
+          stage ?? (status === 429 ? "rate-limit" : "request-validation"), status, error,
+          validId ? this.displayNodeId(id) : undefined, validVersion ? version : undefined);
         res.writeHead(status, { "Content-Type": "application/json", "Cache-Control": "private, no-store",
           "X-Osmium-Request-Id": requestId });
         res.end(data === undefined ? undefined : JSON.stringify(data));
@@ -267,25 +272,23 @@ export function createRelaySecurity(dependencies) {
           (req.headers["content-length"] && req.headers["content-length"] !== "0")) return respond(400);
       const now = this.clock();
       const ip = ipv4(sourceIp);
-      if (!isIP(ip)) return respond(403);
+      if (!isIP(ip)) return respond(403, undefined, "source-validation");
       if (!allowUpgradeAttempt(`origin:${ip}`, now)) return respond(429);
-      const id = req.headers["x-osmium-node-id"];
       const stamp = req.headers["x-osmium-origin-time"];
       const nonce = req.headers["x-osmium-origin-nonce"];
       const proof = req.headers["x-osmium-origin-proof"];
-      if (typeof id !== "string" || !/^[a-f0-9-]{36}$/.test(id) ||
-          typeof stamp !== "string" || !/^\d{13}$/.test(stamp) || Math.abs(now - Number(stamp)) > 60_000 ||
+      if (!validId || typeof stamp !== "string" || !/^\d{13}$/.test(stamp) ||
           typeof nonce !== "string" || !/^[a-f0-9]{32}$/.test(nonce) || typeof proof !== "string") return respond(403);
-      const version = req.headers["x-osmium-origin-version"] ?? "1";
-      if (!["1", "2"].includes(version)) return respond(403);
+      if (Math.abs(now - Number(stamp)) > 60_000) return respond(403, undefined, "clock-skew");
+      if (!validVersion) return respond(403, undefined, "protocol-version");
       let node;
       try {
         node = this.db.prepare("SELECT credential,pending,origin_key,pending_origin_key FROM community_nodes WHERE id=?").get(id);
       } catch (error) {
         return respond(503, undefined, "storage", error);
       }
-      if (!node) return respond(403);
-      if (version === "1" && node.origin_key) return respond(403);
+      if (!node) return respond(403, undefined, "unknown-node");
+      if (version === "1" && node.origin_key) return respond(403, undefined, "legacy-version-disabled");
       const context = JSON.stringify([`osmium-relay-origin-v${version}`, id, stamp, nonce]);
       const keyFor = (key, purpose) => createHmac("sha256", key).update(purpose).update("\0")
         .update(context).digest();
@@ -299,7 +302,7 @@ export function createRelaySecurity(dependencies) {
           for (const key of [node.credential, node.pending]) if (key) keys.push(Buffer.from(key, "hex"));
         }
         const credential = keys.find(key => key && equals(proof, keyFor(key, "request").toString("hex")));
-        if (!credential) return respond(403);
+        if (!credential) return respond(403, undefined, keys.some(Boolean) ? "proof-verification" : "origin-key-unavailable");
         stage = "configuration";
         const legacyRequest = Boolean(this.legacyApiOrigin && req.headers.host === this.legacyApiOrigin.host);
         const route = await this.controlRoute(id, nonce, now, legacyRequest, requestId);
