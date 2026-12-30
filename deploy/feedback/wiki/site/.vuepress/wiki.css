@@ -100,8 +100,8 @@
 .wiki-citation {
     container-type:inline-size;
     padding:clamp(.9rem,2vw,1.2rem);
-    border:1px dashed var(--wiki-line);border-radius:12px;
-    border-color:color-mix(in srgb,var(--wiki-dim) 35%,var(--wiki-line));
+    border:3px dashed var(--wiki-line);border-radius:15px;
+    border-color:color-mix(in srgb,var(--wiki-accent) 34%,var(--wiki-line));
 }
 .wiki .wiki-citation h2 {
     display:flex;align-items:center;gap:.58rem;margin:0 0 .65rem;line-height:1.45;
