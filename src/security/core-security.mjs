@@ -2164,8 +2164,20 @@ ${isAndroidHint ? `<script nonce="${nonce}">
       requireUnlocked: false,
       countDailyOp: false
     },
-    acct_web_shortcuts_read: { rateMax: 120, rateWindowMs: 15 * 6e4, requireUnlocked: false, countDailyOp: false, allowWebScope: true },
-    acct_web_shortcuts_write: { rateMax: 60, rateWindowMs: 15 * 6e4, requireUnlocked: true, countDailyOp: false, allowWebScope: true },
+    acct_web_shortcuts_read: {
+      rateMax: 120,
+      rateWindowMs: 15 * 6e4,
+      requireUnlocked: true,
+      countDailyOp: false,
+      allowWebScope: true
+    },
+    acct_web_shortcuts_write: {
+      rateMax: 60,
+      rateWindowMs: 15 * 6e4,
+      requireUnlocked: true,
+      countDailyOp: false,
+      allowWebScope: true
+    },
     acct_touch_layouts: {
       rateMax: 120,
       rateWindowMs: 5 * 6e4,
