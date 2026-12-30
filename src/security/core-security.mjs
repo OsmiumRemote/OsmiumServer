@@ -2514,177 +2514,88 @@ ${isAndroidHint ? `<script nonce="${nonce}">
     return Promise.race([promise, timeoutPromise]).finally(() => clearTimeout(timer));
   }
 
-  var OTP_EMAIL_TEMPLATES = {
-    login_second_factor: {
-      subjectTag: "登录二步验证码",
-      headline: "登录二步验证",
-      description: () => "请在本人发起的登录页面输入验证码，不要转发给任何人。如非本人操作，请及时修改密码并检查登录记录。",
-      plainText: otp => "你的登录二步验证码为" + otp + "，仅限本次登录，最多3分钟内有效。如非本人操作，请立即检查账号安全。"
-    },
-    release_login: {
-      subjectTag: "版本发布登录验证码",
-      headline: "版本发布登录验证",
-      description: () => "请在版本发布控制台输入下方验证码。如非本人操作，请忽略此邮件。",
-      plainText: (otp, ttl) => `你的版本发布登录验证码为${otp}，${ttl}分钟内有效。`
-    },
-    release_approval: {
-      subjectTag: "版本发布待审批",
-      headline: "有变更等待审批",
-      description: () => "协作者提交了一项变更。请登录版本发布控制台查看详情并决定是否批准。",
-      plainText: (_otp, _ttl, url) => `请登录版本发布控制台审批待处理变更。\n${url}`
-    },
-    register: {
-      subjectTag: "\u6CE8\u518C\u90AE\u7BB1\u9A8C\u8BC1\u7801",
-      headline: "\u6CE8\u518C\u90AE\u7BB1\u9A8C\u8BC1",
-      description:   __name2((app) => `\u6211\u4EEC\u6536\u5230\u60A8\u5728 ${app} \u4F7F\u7528\u8BE5\u90AE\u7BB1\u6CE8\u518C\u8D26\u53F7\u7684\u8BF7\u6C42\u3002\u8BF7\u5728\u5BA2\u6237\u7AEF\u8F93\u5165\u4E0B\u65B9 6 \u4F4D\u6570\u5B57\u9A8C\u8BC1\u7801\u4EE5\u5B8C\u6210\u6CE8\u518C\uFF1B\u5982\u679C\u8FD9\u4E0D\u662F\u60A8\u672C\u4EBA\u7684\u64CD\u4F5C\uFF0C\u8BF7\u5FFD\u7565\u6B64\u90AE\u4EF6\u3002`, "description"),
-      plainText:   __name2((otp, ttlMin) => `\u60A8\u7684\u6CE8\u518C\u9A8C\u8BC1\u7801\u4E3A\uFF1A${otp}
-\u6709\u6548\u671F ${ttlMin} \u5206\u949F\uFF0C\u8BF7\u52FF\u6CC4\u9732\u7ED9\u4ED6\u4EBA\u3002\u82E5\u975E\u672C\u4EBA\u64CD\u4F5C\u8BF7\u5FFD\u7565\u6B64\u90AE\u4EF6\u3002`, "plainText")
-    },
-    reset: {
-      subjectTag: "\u91CD\u7F6E\u5BC6\u7801\u9A8C\u8BC1\u7801",
-      headline: "\u91CD\u7F6E\u5BC6\u7801\u5B89\u5168\u9A8C\u8BC1",
-      description:   __name2((app) => `\u6211\u4EEC\u6536\u5230\u60A8\u91CD\u7F6E ${app} \u8D26\u53F7\u5BC6\u7801\u7684\u8BF7\u6C42\u3002\u8BF7\u5728\u5BA2\u6237\u7AEF\u8F93\u5165\u4E0B\u65B9 6 \u4F4D\u6570\u5B57\u9A8C\u8BC1\u7801\u4EE5\u7EE7\u7EED\uFF1B\u5982\u679C\u8FD9\u4E0D\u662F\u60A8\u672C\u4EBA\u7684\u64CD\u4F5C\uFF0C\u8BF7\u7ACB\u5373\u68C0\u67E5\u8D26\u53F7\u5B89\u5168\u3002`, "description"),
-      plainText:   __name2((otp, ttlMin) => `\u60A8\u6B63\u5728\u7533\u8BF7\u91CD\u7F6E\u8D26\u53F7\u5BC6\u7801\uFF0C\u9A8C\u8BC1\u7801\u4E3A\uFF1A${otp}
-\u6709\u6548\u671F ${ttlMin} \u5206\u949F\uFF0C\u8BF7\u52FF\u6CC4\u9732\u7ED9\u4ED6\u4EBA\u3002\u82E5\u975E\u672C\u4EBA\u64CD\u4F5C\u8BF7\u7ACB\u5373\u68C0\u67E5\u8D26\u53F7\u5B89\u5168\u3002`, "plainText")
-    },
-    lock: {
-      subjectTag: "\u9501\u5B9A\u8D26\u6237\u90AE\u7BB1\u9A8C\u8BC1\u7801",
-      headline: "\u9501\u5B9A\u8D26\u6237\u5B89\u5168\u9A8C\u8BC1",
-      description:   __name2((app) => `\u6211\u4EEC\u6536\u5230\u60A8\u7533\u8BF7\u9501\u5B9A ${app} \u8D26\u6237\u7684\u8BF7\u6C42\u3002\u9501\u5B9A\u540E\u5C06\u7981\u6B62\u53D1\u8D77\u8FDC\u63A7\u4E0E\u4FEE\u6539\u8D26\u6237\u914D\u7F6E\uFF0C\u53EA\u6709\u624B\u52A8\u89E3\u9501\u5E76\u901A\u8FC7\u90AE\u7BB1\u9A8C\u8BC1\u624D\u53EF\u7EE7\u7EED\u6B63\u5E38\u4F7F\u7528\u3002`, "description"),
-      plainText:   __name2((otp, ttlMin) => `\u60A8\u6B63\u5728\u7533\u8BF7\u9501\u5B9A\u8D26\u6237\uFF0C\u9A8C\u8BC1\u7801\u4E3A\uFF1A${otp}
-\u9501\u5B9A\u540E\u5C06\u7981\u6B62\u53D1\u8D77\u8FDC\u63A7\u4E0E\u4FEE\u6539\u8D26\u6237\u914D\u7F6E\uFF0C\u9700\u624B\u52A8\u901A\u8FC7\u90AE\u7BB1\u9A8C\u8BC1\u89E3\u9501\u624D\u53EF\u6062\u590D\u3002\u6709\u6548\u671F ${ttlMin} \u5206\u949F\uFF0C\u8BF7\u52FF\u6CC4\u9732\u7ED9\u4ED6\u4EBA\u3002`, "plainText")
-    },
-    unlock: {
-      subjectTag: "\u89E3\u9501\u8D26\u6237\u90AE\u7BB1\u9A8C\u8BC1\u7801",
-      headline: "\u89E3\u9664\u8D26\u6237\u9501\u5B9A\u9A8C\u8BC1",
-      description:   __name2((app) => `\u6211\u4EEC\u6536\u5230\u60A8\u7533\u8BF7\u89E3\u9664 ${app} \u8D26\u6237\u9501\u5B9A\u7684\u8BF7\u6C42\u3002\u8BF7\u5728\u5BA2\u6237\u7AEF\u8F93\u5165\u4E0B\u65B9 6 \u4F4D\u6570\u5B57\u9A8C\u8BC1\u7801\u4EE5\u6062\u590D\u6B63\u5E38\u4F7F\u7528\uFF1B\u5982\u679C\u8FD9\u4E0D\u662F\u60A8\u672C\u4EBA\u7684\u64CD\u4F5C\uFF0C\u8BF7\u7ACB\u5373\u4FEE\u6539\u8D26\u53F7\u5BC6\u7801\u3002`, "description"),
-      plainText:   __name2((otp, ttlMin) => `\u60A8\u6B63\u5728\u7533\u8BF7\u89E3\u9664\u8D26\u6237\u9501\u5B9A\uFF0C\u9A8C\u8BC1\u7801\u4E3A\uFF1A${otp}
-\u6709\u6548\u671F ${ttlMin} \u5206\u949F\uFF0C\u8BF7\u52FF\u6CC4\u9732\u7ED9\u4ED6\u4EBA\u3002\u82E5\u975E\u672C\u4EBA\u64CD\u4F5C\u8BF7\u7ACB\u5373\u4FEE\u6539\u5BC6\u7801\u3002`, "plainText")
-    },
-    change_email: {
-      subjectTag: "\u66F4\u6362\u7ED1\u5B9A\u90AE\u7BB1\u9A8C\u8BC1\u7801",
-      headline: "\u66F4\u6362\u7ED1\u5B9A\u90AE\u7BB1\u5B89\u5168\u9A8C\u8BC1",
-      description:   __name2((app) => `\u6211\u4EEC\u6536\u5230\u60A8\u5728 ${app} \u66F4\u6362\u7ED1\u5B9A\u90AE\u7BB1\u7684\u8BF7\u6C42\u3002\u8BF7\u5728\u5BA2\u6237\u7AEF\u8F93\u5165\u4E0B\u65B9 6 \u4F4D\u6570\u5B57\u9A8C\u8BC1\u7801\u4EE5\u5B8C\u6210\u90AE\u7BB1\u7ED1\u5B9A\u53D8\u66F4\uFF1B\u5982\u679C\u8FD9\u4E0D\u662F\u60A8\u672C\u4EBA\u7684\u64CD\u4F5C\uFF0C\u8BF7\u5FFD\u7565\u6B64\u90AE\u4EF6\u3002`, "description"),
-      plainText:   __name2((otp, ttlMin) => `\u60A8\u6B63\u5728\u7533\u8BF7\u66F4\u6362\u7ED1\u5B9A\u90AE\u7BB1\uFF0C\u9A8C\u8BC1\u7801\u4E3A\uFF1A${otp}
-\u6709\u6548\u671F ${ttlMin} \u5206\u949F\uFF0C\u8BF7\u52FF\u6CC4\u9732\u7ED9\u4ED6\u4EBA\u3002\u82E5\u975E\u672C\u4EBA\u64CD\u4F5C\u8BF7\u5FFD\u7565\u6B64\u90AE\u4EF6\u3002`, "plainText")
-    },
-    set_password: {
-      subjectTag: "\u8BBE\u7F6E\u767B\u5F55\u5BC6\u7801\u9A8C\u8BC1\u7801",
-      headline: "\u8BBE\u7F6E\u767B\u5F55\u5BC6\u7801\u5B89\u5168\u9A8C\u8BC1",
-      description:   __name2((app) => `\u6211\u4EEC\u6536\u5230\u60A8\u4E3A${app}\u8D26\u53F7\u8BBE\u7F6E\u767B\u5F55\u5BC6\u7801\u7684\u8BF7\u6C42\u3002\u8BF7\u5728\u5BA2\u6237\u7AEF\u8F93\u5165\u4E0B\u65B96\u4F4D\u6570\u5B57\u9A8C\u8BC1\u7801\u4EE5\u5B8C\u6210\u8BBE\u7F6E\uFF1B\u5982\u679C\u8FD9\u4E0D\u662F\u60A8\u672C\u4EBA\u7684\u64CD\u4F5C\uFF0C\u8BF7\u7ACB\u5373\u68C0\u67E5\u8D26\u53F7\u5B89\u5168\u3002`, "description"),
-      plainText:   __name2((otp, ttlMin) => `\u60A8\u6B63\u5728\u4E3A\u8D26\u53F7\u8BBE\u7F6E\u767B\u5F55\u5BC6\u7801\uFF0C\u9A8C\u8BC1\u7801\u4E3A\uFF1A${otp}
-\u6709\u6548\u671F${ttlMin}\u5206\u949F\uFF0C\u8BF7\u52FF\u6CC4\u9732\u7ED9\u4ED6\u4EBA\u3002\u82E5\u975E\u672C\u4EBA\u64CD\u4F5C\u8BF7\u7ACB\u5373\u68C0\u67E5\u8D26\u53F7\u5B89\u5168\u3002`, "plainText")
-    },
-    login_key: {
-      subjectTag: "\u521B\u5EFA\u767B\u5F55\u5BC6\u94A5\u9A8C\u8BC1\u7801",
-      headline: "\u521B\u5EFA\u767B\u5F55\u5BC6\u94A5\u5B89\u5168\u9A8C\u8BC1",
-      description: __name2((app) => `\u6211\u4EEC\u6536\u5230\u60A8\u4E3A${app}\u8D26\u53F7\u521B\u5EFA\u767B\u5F55\u5BC6\u94A5\u7684\u8BF7\u6C42\u3002\u8BF7\u5728\u5BA2\u6237\u7AEF\u8F93\u5165\u4E0B\u65B96\u4F4D\u6570\u5B57\u9A8C\u8BC1\u7801\u4EE5\u5B8C\u6210\u521B\u5EFA\uFF1B\u5982\u679C\u8FD9\u4E0D\u662F\u60A8\u672C\u4EBA\u7684\u64CD\u4F5C\uFF0C\u8BF7\u7ACB\u5373\u68C0\u67E5\u8D26\u53F7\u5B89\u5168\u3002`, "description"),
-      plainText: __name2((otp, ttlMin) => `\u60A8\u6B63\u5728\u4E3A\u8D26\u53F7\u521B\u5EFA\u767B\u5F55\u5BC6\u94A5\uFF0C\u9A8C\u8BC1\u7801\u4E3A\uFF1A${otp}
-\u6709\u6548\u671F${ttlMin}\u5206\u949F\uFF0C\u8BF7\u52FF\u6CC4\u9732\u7ED9\u4ED6\u4EBA\u3002\u82E5\u975E\u672C\u4EBA\u64CD\u4F5C\u8BF7\u7ACB\u5373\u68C0\u67E5\u8D26\u53F7\u5B89\u5168\u3002`, "plainText")
-    },
-    recovery_login: {
-      subjectTag: "\u4FDD\u5BC6\u90AE\u7BB1\u767B\u5F55\u9A8C\u8BC1\u7801",
-      headline: "\u4FDD\u5BC6\u90AE\u7BB1\u5B89\u5168\u767B\u5F55\u9A8C\u8BC1",
-      description: __name2((app) => `\u8F93\u5165\u4E0B\u65B9 6 \u4F4D\u6570\u5B57\u9A8C\u8BC1\u7801\u4EE5\u4F7F\u7528\u4FDD\u5BC6\u90AE\u7BB1\u767B\u5F55 ${app} \u8D26\u53F7\uFF1B\u82E5\u975E\u672C\u4EBA\u64CD\u4F5C\uFF0C\u8BF7\u7ACB\u5373\u68C0\u67E5\u8D26\u53F7\u5B89\u5168\u3002`, "description"),
-      plainText: __name2((otp, ttlMin) => `\u60A8\u6B63\u5728\u4F7F\u7528\u4FDD\u5BC6\u90AE\u7BB1\u767B\u5F55\u8D26\u53F7\uFF0C\u9A8C\u8BC1\u7801\u4E3A\uFF1A${otp}
-\u6709\u6548\u671F ${ttlMin} \u5206\u949F\uFF0C\u8BF7\u52FF\u6CC4\u9732\u7ED9\u4ED6\u4EBA\u3002\u82E5\u975E\u672C\u4EBA\u64CD\u4F5C\u8BF7\u7ACB\u5373\u68C0\u67E5\u8D26\u53F7\u5B89\u5168\u3002`, "plainText")
-    },
-    bind_recovery_email: {
-      subjectTag: "\u7ED1\u5B9A\u4FDD\u5BC6\u90AE\u7BB1\u9A8C\u8BC1\u7801",
-      headline: "\u7ED1\u5B9A\u4FDD\u5BC6\u90AE\u7BB1\u5B89\u5168\u9A8C\u8BC1",
-      description: __name2((app) => `\u8F93\u5165\u4E0B\u65B9 6 \u4F4D\u6570\u5B57\u9A8C\u8BC1\u7801\u4EE5\u5C06\u8BE5\u90AE\u7BB1\u7ED1\u5B9A\u4E3A ${app} \u8D26\u53F7\u7684\u4FDD\u5BC6\u90AE\u7BB1\uFF1B\u82E5\u975E\u672C\u4EBA\u64CD\u4F5C\uFF0C\u8BF7\u5FFD\u7565\u6B64\u90AE\u4EF6\u3002`, "description"),
-      plainText: __name2((otp, ttlMin) => `\u60A8\u6B63\u5728\u7ED1\u5B9A\u4FDD\u5BC6\u90AE\u7BB1\uFF0C\u9A8C\u8BC1\u7801\u4E3A\uFF1A${otp}
-\u6709\u6548\u671F ${ttlMin} \u5206\u949F\uFF0C\u8BF7\u52FF\u6CC4\u9732\u7ED9\u4ED6\u4EBA\u3002\u82E5\u975E\u672C\u4EBA\u64CD\u4F5C\u8BF7\u5FFD\u7565\u6B64\u90AE\u4EF6\u3002`, "plainText")
-    },
-    remove_recovery_email: {
-      subjectTag: "\u79FB\u9664\u4FDD\u5BC6\u90AE\u7BB1\u9A8C\u8BC1\u7801",
-      headline: "\u79FB\u9664\u4FDD\u5BC6\u90AE\u7BB1\u5B89\u5168\u9A8C\u8BC1",
-      description: __name2((app) => `\u8F93\u5165\u4E0B\u65B9 6 \u4F4D\u6570\u5B57\u9A8C\u8BC1\u7801\u4EE5\u79FB\u9664 ${app} \u8D26\u53F7\u7684\u4FDD\u5BC6\u90AE\u7BB1\uFF1B\u82E5\u975E\u672C\u4EBA\u64CD\u4F5C\uFF0C\u8BF7\u7ACB\u5373\u68C0\u67E5\u8D26\u53F7\u5B89\u5168\u3002`, "description"),
-      plainText: __name2((otp, ttlMin) => `\u60A8\u6B63\u5728\u7533\u8BF7\u79FB\u9664\u4FDD\u5BC6\u90AE\u7BB1\uFF0C\u9A8C\u8BC1\u7801\u4E3A\uFF1A${otp}
-\u6709\u6548\u671F ${ttlMin} \u5206\u949F\uFF0C\u8BF7\u52FF\u6CC4\u9732\u7ED9\u4ED6\u4EBA\u3002\u82E5\u975E\u672C\u4EBA\u64CD\u4F5C\u8BF7\u7ACB\u5373\u68C0\u67E5\u8D26\u53F7\u5B89\u5168\u3002`, "plainText")
-    }
+  const OTP_EMAIL_TEMPLATES = {
+    register: ["注册验证码", "完成账号注册"],
+    login_second_factor: ["登录验证码", "完成登录时的二步验证", true],
+    reset: ["密码重置验证码", "重置账号密码", true],
+    lock: ["锁定账号验证码", "锁定账号。锁定后将无法发起远控或修改账号配置，解锁时需要验证邮箱", true],
+    unlock: ["解锁账号验证码", "解除账号锁定", true],
+    change_email: ["换绑邮箱验证码", "更换账号绑定的邮箱", true],
+    set_password: ["设置密码验证码", "设置登录密码", true],
+    login_key: ["登录密钥验证码", "创建登录密钥", true],
+    recovery_login: ["保密邮箱登录验证码", "使用保密邮箱登录", true],
+    bind_recovery_email: ["绑定保密邮箱验证码", "将此邮箱设为保密邮箱"],
+    remove_recovery_email: ["移除保密邮箱验证码", "移除保密邮箱", true],
+    release_login: ["发布平台登录验证码", "登录版本发布平台", true],
+    review_login: ["审核平台登录验证码", "登录审核平台", true],
+    contributor_register: ["贡献者注册验证码", "注册贡献者账号"],
+    contributor_reset: ["贡献者密码重置验证码", "重置贡献者账号密码", true],
+    node_create: ["创建中转节点验证码", "在贡献者平台创建中转节点", true]
   };
 
-  function buildOtpEmailMessage({
-    appName,
-    purpose,
-    email,
-    otp,
-    ttlMinutes = 10,
-    actionUrl = ""
-  }) {
-    const brand = appName && String(appName).trim() ? String(appName).trim() : "Osmium";
-    const normalizedPurpose = purpose === "reset_password" ? "reset" : purpose === "lock_account" ? "lock" : purpose === "unlock_account" ? "unlock" : purpose;
-    const tpl = OTP_EMAIL_TEMPLATES[normalizedPurpose] || OTP_EMAIL_TEMPLATES.register;
-    const safeTtl = Math.max(1, Math.trunc(ttlMinutes));
-    return renderAccountEmail({ appName: brand, email, headline: tpl.headline, description: tpl.description(brand),
-      subject: `[${brand}] ${tpl.subjectTag}`, body: tpl.plainText(otp, safeTtl, actionUrl),
-      otp, ttlMinutes: safeTtl, actionUrl, actionLabel: "查看待审批变更" });
+  function buildOtpEmailMessage({ appName = "Osmium", purpose, otp, seconds = 600 }) {
+    const brand = String(appName).trim() || "Osmium";
+    const aliases = { reset_password: "reset", lock_account: "lock", unlock_account: "unlock" };
+    const [title, action, sensitive] = OTP_EMAIL_TEMPLATES[aliases[purpose] ?? purpose] ?? OTP_EMAIL_TEMPLATES.register;
+    const duration = seconds < 60 ? `${seconds}秒` : seconds % 60
+      ? `${Math.floor(seconds / 60)}分钟${seconds % 60}秒` : `${seconds / 60}分钟`;
+    return renderAccountEmail({
+      appName: brand,
+      headline: brand + title,
+      description: `请在发起请求的页面输入以下验证码，以${action}。`,
+      otp,
+      reminder: `验证码在${duration}内有效，请勿向任何人透露。`,
+      safety: sensitive
+        ? "如果你没有发起此操作，请不要输入验证码，并在Osmium中检查账号安全。"
+        : "如果你没有发起此操作，请忽略这封邮件。"
+    });
   }
 
-  function renderAccountEmail({ appName, email, headline, description, subject, body, otp = "", ttlMinutes,
-    actionUrl, actionLabel, footer }) {
-    const safeApp = escapeHtmlAttr(appName);
-    const safeHeadline = escapeHtmlAttr(headline);
-    const safeDesc = escapeHtmlAttr(description);
-    const safeEmail = escapeHtmlAttr(email);
-    const safeOtp = escapeHtmlAttr(otp);
+  function renderAccountEmail({ appName = "Osmium", headline, description, subject = headline, otp = "",
+    reminder, safety, actionUrl, actionLabel, footer }) {
     const logoCid = `logo-${crypto.randomUUID()}@osmium.org.cn`;
-    const year = (  new Date()).getUTCFullYear();
+    const greeting = "你好，";
+    const signoff = "Osmium团队";
+    const paragraphs = String(description).split(/\r?\n\s*\r?\n/).filter(Boolean);
+    const link = actionUrl && actionLabel ? new URL(actionUrl) : null;
+    if (link && (link.protocol !== "https:" || link.username || link.password)) {
+      throw new AppError(400, ERR.INVALID_INPUT);
+    }
+    const paragraph = text => text
+      ? `<p style="margin:0 0 18px;line-height:1.75;">${escapeHtmlAttr(text).replace(/\r?\n/g, "<br>")}</p>`
+      : "";
+    const body = [headline, greeting, ...paragraphs, otp, reminder, safety,
+      link && actionLabel + "\n" + link.href, signoff, footer].filter(Boolean).join("\n\n");
     const html = `<!doctype html>
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="light">
-<meta name="supported-color-schemes" content="light">
-<title>${safeApp} - ${safeHeadline}</title>
+<title>${escapeHtmlAttr(subject)}</title>
 </head>
-<body style="margin:0;padding:0;background-color:#ffffff;color:#202124;-webkit-font-smoothing:antialiased;">
-<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="width:100%;background-color:#ffffff;">
-  <tr>
-    <td align="center" style="padding:28px 14px;">
-      <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="max-width:516px;width:100%;background-color:#ffffff;border:1px solid #dadce0;border-radius:8px;border-collapse:separate;">
-        <tr>
-          <td style="padding:40px 28px 36px 28px;text-align:center;font-family:'Google Sans',Roboto,'PingFang SC','Microsoft YaHei','Helvetica Neue',Arial,sans-serif;">
-            <div style="margin:0 0 18px 0;text-align:center;">
-              <img src="cid:${logoCid}" alt="${safeApp}" width="52" height="52" style="display:block;margin:0 auto 8px auto;width:52px;height:52px;border:0;outline:none;text-decoration:none;border-radius:10px;" />
-              <div style="font-size:15px;line-height:20px;font-weight:600;color:#202124;letter-spacing:0.2px;">${safeApp}</div>
-            </div>
-            <h1 style="margin:0 0 14px 0;font-size:22px;line-height:30px;font-weight:400;color:#202124;">${safeHeadline}</h1>
-            <div style="margin:0 0 22px 0;font-size:14px;line-height:20px;color:#3c4043;">
-              <span style="color:#3c4043;">${safeEmail}</span>
-            </div>
-            <div style="border-top:1px solid #dadce0;font-size:0;line-height:0;margin:0 0 24px 0;">&nbsp;</div>
-            <p style="margin:0 0 26px 0;font-size:14px;line-height:22px;color:#202124;text-align:center;">${safeDesc}</p>
-            ${actionUrl ? `<div style="margin:0 0 22px 0;text-align:center;"><a href="${escapeHtmlAttr(actionUrl)}" style="display:inline-block;background-color:#0b57d0;color:#fff;padding:12px 30px;border-radius:24px;text-decoration:none;">${escapeHtmlAttr(actionLabel)}</a></div>` : `<div style="margin:0 0 22px 0;text-align:center;">
-              <span style="display:inline-block;background-color:#0b57d0;color:#ffffff;font-size:22px;font-weight:600;line-height:28px;letter-spacing:6px;padding:12px 32px;border-radius:24px;font-family:'Google Sans',Roboto,'Segoe UI',Arial,monospace;">${safeOtp}</span>
-            </div>
-            <div style="margin:0;font-size:12px;line-height:18px;color:#5f6368;">
-              \u8BE5\u9A8C\u8BC1\u7801\u5C06\u5728 <span style="color:#1a73e8;font-weight:500;">${ttlMinutes} \u5206\u949F</span>\u540E\u5931\u6548\uFF0C\u8BF7\u52FF\u6CC4\u9732\u7ED9\u4ED6\u4EBA\u3002
-            </div>`}
-          </td>
-        </tr>
-      </table>
-      <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="max-width:516px;width:100%;margin:14px auto 0 auto;">
-        <tr>
-          <td style="text-align:center;font-family:'Google Sans',Roboto,'PingFang SC','Microsoft YaHei','Helvetica Neue',Arial,sans-serif;font-size:11px;line-height:18px;color:#70757a;">
-            <div>${footer ? escapeHtmlAttr(footer) : `\u6211\u4EEC\u5411\u60A8\u53D1\u9001\u8FD9\u5C01\u7535\u5B50\u90AE\u4EF6\uFF0C\u76EE\u7684\u662F\u8BA9\u60A8\u4E86\u89E3\u5E76\u786E\u8BA4\u60A8\u7684 ${safeApp} \u8D26\u53F7\u4E0E\u8FDC\u63A7\u5B89\u5168\u64CD\u4F5C\u3002`}</div>
-            <div style="margin-top:4px;">&copy; ${year} ${safeApp}</div>
-          </td>
-        </tr>
-      </table>
-    </td>
-  </tr>
+<body style="margin:0;padding:0;background-color:#ffffff;color:#161616;">
+<table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" bgcolor="#ffffff">
+<tr><td align="center" style="padding:36px 24px 44px;">
+<table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="max-width:560px;text-align:left;">
+<tr><td align="left" style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI','PingFang SC','Microsoft YaHei',Arial,sans-serif;font-size:16px;line-height:1.75;color:#161616;overflow-wrap:anywhere;word-break:break-word;">
+<img src="cid:${logoCid}" width="42" height="42" alt="${escapeHtmlAttr(appName)}" style="display:block;width:42px;height:42px;border:0;">
+<h1 style="margin:22px 0 32px;font-size:32px;font-weight:500;line-height:1.3;color:#101010;">${escapeHtmlAttr(headline)}</h1>
+${paragraph(greeting)}
+${paragraphs.map(paragraph).join("")}
+${otp ? `<p dir="ltr" style="margin:12px 0 22px;font-size:34px;line-height:1.3;font-weight:700;letter-spacing:1px;font-variant-numeric:tabular-nums;white-space:nowrap;color:#101010;">${escapeHtmlAttr(otp)}</p>` : ""}
+${paragraph(reminder)}
+${paragraph(safety)}
+${link ? `<p style="margin:0 0 20px;"><a href="${escapeHtmlAttr(link.href)}" style="color:#1670b6;text-decoration:underline;">${escapeHtmlAttr(actionLabel)}</a></p>` : ""}
+<p style="margin:30px 0 0;">${signoff}</p>
+${footer ? `<p style="margin:34px 0 0;color:#686868;font-size:13px;line-height:1.65;">${escapeHtmlAttr(footer)}</p>` : ""}
+</td></tr>
+</table>
+</td></tr>
 </table>
 </body>
 </html>`;
-    return {
-      subject,
-      body,
-      html,
-      logoCid
-    };
+    return { subject, body, html, logoCid };
   }
 
   function verifySmtpConnection(smtpConfig) {
@@ -3166,21 +3077,8 @@ ${isAndroidHint ? `<script nonce="${nonce}">
 
   async function sendCommunityVerification(env, to, code, purpose = "register", receipt) {
     const { smtp } = getConfig(env);
-    const messages = {
-      register: {
-        subject: "Osmium社区中继注册验证码",
-        body: `你的注册验证码为${code}，10分钟内有效。`
-      },
-      node_create: {
-        subject: "Osmium社区中继创建节点验证码",
-        body: `你正在贡献平台创建中继节点，验证码为${code}，10分钟内有效。如非本人操作请忽略。`
-      },
-      password_reset: {
-        subject: "Osmium贡献平台密码重置验证码",
-        body: `你的贡献者账户密码重置验证码为${code}，10分钟内有效。如非本人操作，请忽略此邮件。`
-      }
-    };
-    const message = messages[purpose] ?? messages.register;
+    const templates = { register: "contributor_register", password_reset: "contributor_reset", node_create: "node_create" };
+    const message = buildOtpEmailMessage({ purpose: templates[purpose], otp: code });
     await sendViaConfiguredSmtp(env, smtp, { to, ...message }, receipt);
   }
 
@@ -3189,8 +3087,8 @@ ${isAndroidHint ? `<script nonce="${nonce}">
     const origin = readContributorOrigin(env);
     if (origin.protocol !== "https:" || origin.username || origin.password) throw new Error("Invalid contributor portal origin");
     const actionUrl = new URL("/workspace/nodes", origin).href;
-    const message = renderAccountEmail({ appName: "Osmium", email: to, headline, description,
-      subject: `Osmium${headline}`, body: `${description}\n${actionUrl}`, actionUrl, actionLabel,
+    const message = renderAccountEmail({ headline, description,
+      subject: `Osmium${headline}`, actionUrl, actionLabel,
       footer: "这是一封由Osmium贡献平台自动发送的通知。" });
     await sendViaConfiguredSmtp(env, smtp, { to, ...message });
   }
@@ -3208,15 +3106,15 @@ ${isAndroidHint ? `<script nonce="${nonce}">
       `请将你维护的Osmium社区中继节点升级到${version}。请登录贡献平台，在我的节点下载部署包。更新时请保留原有节点配置、数据和证书，完成后重启中继服务。`, "前往贡献平台");
   }
 
-  async function sendReleaseEmail(env, to, { code = "", url = "", receipt }) {
+  async function sendReleaseEmail(env, to, { code = "", url = "", receipt, review = false }) {
     const { smtp } = getConfig(env);
-    const message = buildOtpEmailMessage({
-      appName: "Osmium版本发布",
-      purpose: url ? "release_approval" : "release_login",
-      email: to,
-      otp: code,
-      actionUrl: url
-    });
+    const message = url ? renderAccountEmail({
+      headline: "版本发布有变更待审批",
+      subject: "Osmium版本发布待审批",
+      description: "协作者提交了一项变更。请登录版本发布平台查看详情，再决定是否批准。",
+      actionUrl: url,
+      actionLabel: "查看待审批变更"
+    }) : buildOtpEmailMessage({ purpose: review ? "review_login" : "release_login", otp: code });
     await sendViaConfiguredSmtp(env, smtp, { to, ...message }, receipt);
   }
 
@@ -3224,11 +3122,12 @@ ${isAndroidHint ? `<script nonce="${nonce}">
     const cfg = getConfig(env);
     const keys = await getKeyRing(cfg.appSecret);
     const to = validateEmail(await decryptField(keys.dataAesKey, encodedAddress, uid));
-    await sendViaConfiguredSmtp(env, cfg.smtp, {
-      to,
+    const message = renderAccountEmail({
+      headline: "有新的键位模板待接收",
       subject: "Osmium键位模板分享",
-      body: "有人向你分享了一个Osmium键位模板。请打开Osmium，进入键位模板的收件箱确认接收。"
+      description: "有人向你分享了一个键位模板。请打开Osmium，进入键位模板的收件箱，查看并确认接收。"
     });
+    await sendViaConfiguredSmtp(env, cfg.smtp, { to, ...message });
   }
 
   async function sendViaConfiguredSmtp(env, smtp, message, receipt) {
@@ -3802,8 +3701,8 @@ ${isAndroidHint ? `<script nonce="${nonce}">
       const to = validateEmail(await decryptField(keys.dataAesKey, owner.email_enc, data.recipient));
       const actionUrl = feedbackOrigin + "/d/" + data.topic + "?post=" + data.post;
       const description = "你的反馈" + feedbackNumber(data) + "“" + data.title + "”收到了管理员回复。\n\n" + data.text;
-      const message = renderAccountEmail({ appName: "Osmium", email: to, headline: "管理员回复了你的反馈",
-        subject: "Osmium反馈有新回复", description, body: description + "\n\n" + actionUrl,
+      const message = renderAccountEmail({ headline: "管理员回复了你的反馈",
+        subject: "Osmium反馈有新回复", description,
         actionUrl, actionLabel: "查看反馈进度", footer: "你收到这封邮件是因为你在Osmium反馈论坛提交了问题。" });
       await sendViaConfiguredSmtp(env, cfg.smtp, { to, ...message });
       feedbackMail.get(id).sending = false;
@@ -3852,8 +3751,8 @@ ${isAndroidHint ? `<script nonce="${nonce}">
       const to = validateEmail(await decryptField(keys.dataAesKey, user.email_enc, recipient));
       const actionUrl = feedbackOrigin + "/d/" + topic + "?post=" + post;
       const description = "有人在反馈" + feedbackNumber(data) + "的回复中提到了你。打开反馈社区即可查看这条回复。";
-      const message = renderAccountEmail({ appName: "Osmium", email: to, headline: "有人在反馈社区提到了你",
-        subject: "Osmium反馈社区提及提醒", description, body: description + "\n\n" + actionUrl,
+      const message = renderAccountEmail({ headline: "有人在反馈社区提到了你",
+        subject: "Osmium反馈社区提及提醒", description,
         actionUrl, actionLabel: "查看回复", footer: "每天最多发送一封提及提醒，其他提及可在消息中心查看。" });
       await sendViaConfiguredSmtp(env, cfg.smtp, { to, ...message });
       feedbackMail.get(id).sending = false;
@@ -5469,15 +5368,13 @@ ${isAndroidHint ? `<script nonce="${nonce}">
           }
         };
       }
-      const ttlMinutes = Math.round(cfg.ttl.otpMs / 6e4);
+      const seconds = Math.floor(cfg.ttl.otpMs / 1000);
       const mail = buildOtpEmailMessage({
         appName: cfg.smtp.fromName,
         purpose,
-        email: toEmail,
         otp,
-        ttlMinutes
+        seconds
       });
-      const seconds = Math.floor(cfg.ttl.otpMs / 1000);
       const receipt = this.env.MAIL_RECEIPTS?.issue(seconds, purpose === "reset" || purpose === "recovery_login");
       await sendViaConfiguredSmtp(this.env, cfg.smtp, {
         to: toEmail,

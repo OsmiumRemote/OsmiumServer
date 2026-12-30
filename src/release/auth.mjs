@@ -172,7 +172,7 @@ export function openReleaseAuth(store, env, helpers, {
       hash: store.hash("otp:" + id, code), expires: Date.now() + authLifetime, attempts: 0 };
     challenges.set(id, challenge);
     try {
-      await helpers.sendReleaseEmail(env, email, { code, receipt });
+      await helpers.sendReleaseEmail(env, email, { code, receipt, review: auditPrefix === "layout-review." });
       store.audit(auditPrefix + "auth.email.sent", account.id, 200, ctx.details);
     } catch {
       challenges.delete(id);
