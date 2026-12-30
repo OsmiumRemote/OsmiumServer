@@ -307,7 +307,9 @@
         const native = event.platform === 'windows' && event.type === 'Windows.NativeFault';
         const stowed = native && event.code?.toUpperCase() === '0XC000027B';
         if (text && text !== '[redacted]') {
-            section(panel,native ? 'Windows故障记录' : '异常原文',el('pre','exception-message',event.message));
+            const lines = text.split(/\r?\n/).map(line=>line.trim()).filter(Boolean);
+            const repeated = event.stage === 'winui' && lines.length > 1 && lines.every(line=>line===lines[0]);
+            section(panel,native ? 'Windows故障记录' : '异常原文',el('pre','exception-message',repeated ? lines[0] : event.message));
             return;
         }
         const summary = el('div','fault-summary');
@@ -320,6 +322,48 @@
         if (!details.length) details.push(['异常类型',event.type,true]);
         summary.append(attributes(details));
         section(panel,'故障摘要',summary);
+    }
+
+    function elapsed(ms) {
+        if (ms < 1000) return ms+'毫秒';
+        if (ms < 60000) return fmt.format(Math.round(ms/10)/100)+'秒';
+        const min = Math.floor(ms/60000);
+        return (min >= 60 ? Math.floor(min/60)+'小时' : '') + min%60+'分'+Math.floor(ms/1000)%60+'秒';
+    }
+
+    function traceDetails(panel,event) {
+        const info = event.diagnostics;
+        const sources = {exception:'原始异常',inner:'内部异常',runtime:'运行时回调',error:'错误对象',native:'系统故障模块'};
+        const fields = [];
+        if (info?.build) fields.push(['构建提交',info.build]);
+        if (info?.runtime) fields.push(['运行时',(event.platform==='windows' ? '.NET ' : 'Dart ')+info.runtime]);
+        if (Number.isSafeInteger(info?.uptimeMs)) fields.push(['已运行',elapsed(info.uptimeMs)]);
+        if (info && sources[info.stackSource]) fields.push(['调用信息来源',sources[info.stackSource]]);
+        if (info?.target) fields.push(['异常目标方法',info.target,true]);
+        if (info?.resource) fields.push(['异常指向的程序文件',info.resource,true]);
+        if (info?.missing?.length) fields.push(['未找到或不可读取的程序资源',info.missing.join('、'),true]);
+        if (fields.length) section(panel,'诊断信息',attributes(fields));
+        if (event.frames.length) {
+            const trace=el('ol','stack');
+            event.frames.forEach((frame,i)=>{
+                const file=info?.files?.[i];
+                const offset=frame.indexOf(':');
+                const line=file ? (offset < 0 ? frame+' - '+file : frame.slice(0,offset)+' - '+file+frame.slice(offset)) : frame;
+                trace.append(el('li','',line));
+            });
+            section(panel,info?.stackSource==='native' ? '故障模块与偏移' : '调用栈',trace);
+        } else {
+            const reason = info?.stackSource==='unparsed' ? '运行时返回了调用信息，但没有可安全解析的栈帧。'
+                : info?.stackSource==='none' ? '运行时未提供原始调用栈。' : '此报告没有记录可用的调用栈。';
+            section(panel,'调用栈',el('p','muted',reason));
+        }
+        if (info?.trail?.length) {
+            const steps=el('ol','stack');
+            for (const step of info.trail.slice().reverse()) {
+                steps.append(el('li','',step.name+' - '+(step.ago ? '发生前'+elapsed(step.ago) : '发生时')));
+            }
+            section(panel,'最近操作',steps);
+        }
     }
 
     function renderSample(data) {
@@ -336,9 +380,7 @@
         panel.replaceChildren(head,el('h2','',event.type),el('p','muted',
             platform[event.platform]+' '+event.release+'　'+date(event.at)+'　'+(event.level==='fatal'?'崩溃':'异常')));
         exceptionDetails(panel,event);
-        const trace=el('ol','stack');
-        for (const frame of event.frames) trace.append(el('li','',frame));
-        section(panel,'调用栈',event.frames.length ? trace : el('p','muted','该事件没有可用的调用栈'));
+        traceDetails(panel,event);
         if (event.causes.length) section(panel,'内部异常',el('pre','',event.causes.join('\n')));
         const login=loginLabel(event.login,event.secondFactor);
         section(panel,'上报会话',attributes([

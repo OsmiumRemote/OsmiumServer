@@ -59,10 +59,47 @@ final class CrashEnvelope
         return $text === null ? '[redacted]' : mb_strcut($text, 0, 4096, 'UTF-8');
     }
 
+    private static function diagnostics(mixed $data, int $frameCount): array
+    {
+        $allowed = ['build','runtime','uptimeMs','stackSource','target','resource','missing','files','trail'];
+        if (!is_array($data) || array_diff(array_keys($data), $allowed)) throw new FeedbackError(422, 'diagnostics');
+        $data += ['build'=>'','runtime'=>'','uptimeMs'=>null,'stackSource'=>'','target'=>'',
+            'resource'=>'','missing'=>[],'files'=>[],'trail'=>[]];
+        if (!is_string($data['build']) || !preg_match('/^(?:[a-f0-9]{7,16})?$/D', $data['build']) ||
+            !is_string($data['runtime']) || !preg_match('/^(?:\d{1,6}(?:\.\d{1,6}){1,3})?$/D', $data['runtime']) ||
+            ($data['uptimeMs'] !== null && (!is_int($data['uptimeMs']) || $data['uptimeMs'] < 0 || $data['uptimeMs'] > 315360000000)) ||
+            !in_array($data['stackSource'], ['', 'exception', 'inner', 'runtime', 'error', 'native', 'none', 'unparsed'], true) ||
+            ($data['target'] !== '' && !self::symbol($data['target'], true))) throw new FeedbackError(422, 'diagnostics');
+        foreach (['missing'=>12, 'files'=>$frameCount, 'trail'=>10] as $key=>$max) {
+            if (!is_array($data[$key]) || !array_is_list($data[$key]) || count($data[$key]) > $max) {
+                throw new FeedbackError(422, 'diagnostics');
+            }
+        }
+        foreach ([$data['resource'], ...$data['missing']] as $file) {
+            if ($file !== '' && (!self::symbol($file, true) ||
+                !preg_match('/^[a-z0-9_][a-z0-9._-]{0,94}\.(?:dll|exe|xbf|pri|mui|ico|png|ttf|winmd)$/iD', $file))) {
+                throw new FeedbackError(422, 'resource');
+            }
+        }
+        foreach ($data['files'] as $file) {
+            if ($file !== '' && (!self::symbol($file, true) ||
+                !preg_match('/^[a-z_][a-z0-9._-]{0,94}\.(?:cs|dart|kt|java|swift|cc|cpp|js|mjs)$/iD', $file))) {
+                throw new FeedbackError(422, 'source');
+            }
+        }
+        foreach ($data['trail'] as $step) {
+            if (!is_array($step) || count($step) !== 2 || !self::symbol($step['name'] ?? null) ||
+                !is_int($step['ago'] ?? null) || $step['ago'] < 0 || $step['ago'] > 315360000000) {
+                throw new FeedbackError(422, 'trail');
+            }
+        }
+        return $data;
+    }
+
     private static function normalize(array $row, array $claim): array
     {
         $platform = $claim['platform'];
-        if (array_diff(array_keys($row), ['id','at','release','level','stage','type','message','code','os','arch','frames','causes','memory']) ||
+        if (array_diff(array_keys($row), ['id','at','release','level','stage','type','message','code','os','arch','frames','causes','memory','diagnostics']) ||
             !is_string($row['message'] ?? null) || strlen($row['message']) > 4096 ||
             !is_string($row['id'] ?? null) || !preg_match('/^[a-f0-9]{32}$/D', $row['id']) ||
             !is_int($row['at'] ?? null) || $row['at'] < time()-8*86400 || $row['at'] > time()+300 ||
@@ -82,6 +119,7 @@ final class CrashEnvelope
             throw new FeedbackError(422, 'environment');
         foreach ($row['frames'] as $frame) if (!self::symbol($frame, true)) throw new FeedbackError(422, 'frame');
         foreach ($row['causes'] as $name) if (!self::symbol($name)) throw new FeedbackError(422, 'cause');
+        $diagnostics = isset($row['diagnostics']) ? self::diagnostics($row['diagnostics'], count($row['frames'])) : null;
         $names = array_map(static function (string $frame): string {
             $name = explode(':', $frame, 2)[0];
             return preg_replace('/(?:d__|lambda\$|closure_)\d+/', 'async', $name);
@@ -89,7 +127,14 @@ final class CrashEnvelope
         $app = array_filter($names, static fn ($name) => !preg_match('/^(?:System|Microsoft|dart|flutter|java|android|kotlin)\./i', $name));
         $identity = [$platform, $row['type'], strtolower($row['code']), $row['causes'][0] ?? '',
             ...array_slice(array_values($app ?: $names), 0, 3)];
-        if (!$names) $identity[] = $row['stage'];
+        if (!$names) {
+            $identity[] = $row['stage'];
+            if ($diagnostics) {
+                $last = array_key_last($diagnostics['trail']);
+                $hint = $diagnostics['resource'] ?: $diagnostics['target'] ?: ($diagnostics['trail'][$last]['name'] ?? '');
+                if ($hint !== '') $identity[] = $hint;
+            }
+        }
         $atLogin = null;
         foreach ($claim['timeline'] as [$time,$method,$second]) {
             if ($time <= $row['at']) {
@@ -104,7 +149,8 @@ final class CrashEnvelope
             'stage'=>$row['stage'], 'level'=>$row['level'],
             'detail'=>['message'=>self::message($row['message']), 'uid'=>$claim['uid'], 'login'=>$claim['login'], 'atLogin'=>$atLogin,
                 'secondFactor'=>$claim['secondFactor'], 'frames'=>$row['frames'], 'causes'=>$row['causes'], 'memory'=>$row['memory'],
-                'os'=>$row['os'], 'arch'=>$row['arch'], 'code'=>$row['code'], 'sender'=>$claim['version']]
+                'os'=>$row['os'], 'arch'=>$row['arch'], 'code'=>$row['code'], 'sender'=>$claim['version'],
+                ...($diagnostics ? ['diagnostics'=>$diagnostics] : [])]
         ];
     }
 }
