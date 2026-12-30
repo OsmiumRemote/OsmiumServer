@@ -11,22 +11,41 @@ export function transportStage(error, fallback) {
   return fallback;
 }
 
+function diagnosticCode(value) {
+  if (Number.isInteger(value) && value >= 0 && value <= 9999) return value;
+  if (typeof value === "string" &&
+      /^(?:(?:AP-|CP-|RP-)?[0-9]{3,4}|(?:E|SQLITE_|UND_ERR_|OSMIUM_)[A-Z0-9_]{1,48})$/.test(value)) return value;
+}
+
+function errorClass(error) {
+  const name = error?.name;
+  return typeof name === "string" && /^[A-Za-z][A-Za-z0-9_]{0,40}(?:Error|Exception)$/.test(name) ? name : "Error";
+}
+
+export function diagnosticLabel(error) {
+  return diagnosticCode(error?.code) ?? errorClass(error);
+}
+
 function safeException(error, depth = 0) {
   if (!error || depth > 2) return undefined;
-  const name = /^[A-Za-z][A-Za-z0-9_]{0,48}$/.test(error.name) ? error.name : "Error";
-  const code = /^(?:[A-Z][A-Z0-9_]{1,48}|[0-9]{4})$/.test(String(error.code ?? "")) ? error.code : undefined;
-  const message = String(error.message ?? "").slice(0, 512);
-  const sensitive = /pass(word)?|secret|token|cookie|authorization|bearer|signature|proof|nonce|credential|key\b|\b(?:select|update|insert|delete)\b|\d{6}|[a-z\d_-]{26,}|(?:\d{1,3}\.){3}\d/i;
-  const safe = !sensitive.test(message) && /^[a-zA-Z0-9_.: (),-]{1,200}$/.test(message);
-  const stack = typeof error.stack === "string" ? error.stack.split("\n").slice(1, 14)
-    .map(line => line.match(/(?:^|[\\/ (])([a-zA-Z0-9._-]{1,80}):([0-9]+):([0-9]+)\)?$/))
+  const name = errorClass(error);
+  const code = diagnosticCode(error.code);
+  const stack = typeof error.stack === "string" ? error.stack.split("\n", 14).slice(1)
+    .map(line => line.match(/^\s+at .{0,512}?[\\/ (]([a-zA-Z0-9._-]{1,80}\.[cm]?js):([0-9]+):([0-9]+)\)?$/))
     .filter(Boolean).slice(0, 8).map(match => match[1] + ":" + match[2] + ":" + match[3]) : [];
-  return { name, code, message: safe ? message : undefined, stack, cause: safeException(error.cause, depth + 1) };
+  return { name, code, stack, cause: safeException(error.cause, depth + 1) };
 }
 
 const failureRates = new Map();
 
 export function logFailure({ module, operation, requestId, stage, code, status, retryable, error, node, version }) {
+  if (typeof module !== "string" || !/^[a-z][a-z-]{0,39}$/.test(module)) module = "api";
+  if (typeof operation !== "string" || !/^[a-z][a-z0-9/-]{0,69}$/.test(operation)) operation = "request";
+  if (typeof stage !== "string" || !/^[a-z][a-z0-9-]{0,47}$/.test(stage)) stage = "processing";
+  if (typeof node !== "string" || !/^[a-f0-9]{10}$/.test(node)) node = undefined;
+  if (version !== "1" && version !== "2") version = undefined;
+  if (!Number.isInteger(status) || status < 100 || status > 599) status = undefined;
+  requestId = requestIdFor(requestId);
   const level = status >= 500 || error && !status ? "error" : "warn";
   const minute = Math.floor(Date.now() / 60000);
   const bucket = module + "/" + stage;
@@ -38,12 +57,13 @@ export function logFailure({ module, operation, requestId, stage, code, status, 
   }
   rate.count++;
   if (rate.count > 30 && rate.count % 250 !== 0) return;
-  const transient = retryable ?? (status ? [408, 425, 429].includes(status) || status >= 500 :
+  const transient = typeof retryable === "boolean" ? retryable : (status ? [408, 425, 429].includes(status) || status >= 500 :
     !["authentication", "tls", "configuration", "decryption", "response-validation"].includes(stage));
   const detail = safeException(error);
   console[level](JSON.stringify({ level, module, operation, requestId, stage, node, version,
-    code: code ?? detail?.code ?? detail?.cause?.code, httpStatus: status, retryable: transient, exception: detail,
-    smtpCode: Number.isInteger(error?.smtpCode) ? error.smtpCode : undefined, count: rate.count }));
+    code: diagnosticCode(code) ?? detail?.code ?? detail?.cause?.code, httpStatus: status, retryable: transient, exception: detail,
+    smtpCode: Number.isInteger(error?.smtpCode) && error.smtpCode >= 100 && error.smtpCode < 600 ? error.smtpCode : undefined,
+    count: rate.count }));
 }
 
 export function requestIdFor(value) {

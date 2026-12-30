@@ -12,7 +12,7 @@ import { deviceAnnotationsBodyLimit, deviceAnnotationsPath, parseDeviceNote, val
 import { accountMessagePath, messageCenterPath, messageReadBodyLimit, messageReadPath, parseMessageId } from "./message-center.mjs";
 import { isIP } from "node:net";
 import { locationName } from "./relay-geo.mjs";
-import { requestFailure } from "./relay-observation.mjs";
+import { diagnosticLabel, requestFailure } from "./relay-observation.mjs";
 var __defProp = Object.defineProperty;
 var __name = (target, value) => __defProp(target, "name", { value, configurable: true });
 
@@ -2636,7 +2636,7 @@ var OsmiumSignalingHub = class extends DurableObject {
         os_version: String(osVersion || "Windows").slice(0, 64), event_type: eventType, login_method: loginMethod, created_at: now
       } }]);
     } catch (error) {
-      console.warn("[AccountStorage] Login history write failed", error.code || error.name);
+      console.warn("[AccountStorage] Login history write failed", diagnosticLabel(error));
     }
   }
   async _recordRemoteHistoryStart(active) {
@@ -2687,7 +2687,7 @@ var OsmiumSignalingHub = class extends DurableObject {
     try {
       this.env.ACCOUNT_STORAGE.appendHistory(records);
     } catch (error) {
-      console.warn("[AccountStorage] Remote history write failed", error.code || error.name);
+      console.warn("[AccountStorage] Remote history write failed", diagnosticLabel(error));
     }
   }
   async _finalizeRemoteHistory(active, endedAt = Date.now()) {
@@ -2699,7 +2699,7 @@ var OsmiumSignalingHub = class extends DurableObject {
       const durationSec = Math.max(0, Math.round((endTs - startedAt) / 1e3));
       this.env.ACCOUNT_STORAGE.finishHistory(String(active.sessionId), endTs, durationSec);
     } catch (error) {
-      console.warn("[AccountStorage] Remote history update failed", error.code || error.name);
+      console.warn("[AccountStorage] Remote history update failed", diagnosticLabel(error));
     }
   }
 

@@ -5,7 +5,7 @@ import { parseEnv } from "node:util";
 import { lookup } from "node:dns/promises";
 import https from "node:https";
 import { readServiceText, verificationState } from "../hot/shared.mjs";
-import { requestFailure } from "../relay-observation.mjs";
+import { diagnosticLabel, requestFailure } from "../relay-observation.mjs";
 import { acceptedAgreements, consentActions, consentPaths, legalManifest, legalRevision } from "../legal.mjs";
 import { qrLoginLocation } from "../login-alerts.mjs";
 import { readContributorOrigin, readPublicOrigin, readServicePolicy } from "../service-policy.mjs";
@@ -1679,17 +1679,32 @@ ${isAndroidHint ? `<script nonce="${nonce}">
     return null;
   }
 
-  function bytesToBase64Standard(bytes) {
-    const arr = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
-    let binary = "";
-    const chunkSize = 32768;
-    for (let i = 0; i < arr.length; i += chunkSize) {
-      binary += String.fromCharCode(...arr.subarray(i, i + chunkSize));
+  async function readRemoteAvatar(response) {
+    if (!response.body) return null;
+    const type = response.headers.get("content-type")?.split(";", 1)[0].trim().toLowerCase();
+    const mime = type === "image/jpg" ? "image/jpeg" : type;
+    const length = response.headers.get("content-length");
+    if (response.status !== 200 || !["image/jpeg", "image/png", "image/webp"].includes(mime) ||
+        (length !== null && (!/^\d+$/.test(length) || Number(length) > MAX_AVATAR_BYTES))) {
+      await response.body.cancel();
+      return null;
     }
-    return btoa(binary);
+    const data = Buffer.alloc(MAX_AVATAR_BYTES);
+    let offset = 0;
+    for await (const chunk of response.body) {
+      if (offset + chunk.byteLength > data.length) return null;
+      data.set(chunk, offset);
+      offset += chunk.byteLength;
+    }
+    if (offset < 16 || (length !== null && !response.headers.has("content-encoding") && Number(length) !== offset)) {
+      return null;
+    }
+    const uri = "data:" + mime + ";base64," + data.toString("base64", 0, offset);
+    return validateAndCheckAvatarDataUri(uri).value ?? null;
   }
 
   function isAllowedOAuthAvatarUrl(rawUrl) {
+    if (rawUrl.length > 2048) return null;
     let u;
     try {
       u = new URL(rawUrl);
@@ -1720,106 +1735,31 @@ ${isAndroidHint ? `<script nonce="${nonce}">
 
   async function fetchOAuthAvatarDataUri(rawUrl) {
     if (typeof rawUrl !== "string" || !rawUrl.trim() || rawUrl.length > 1024) return null;
-    let urlStr = rawUrl.trim();
-    if (urlStr.startsWith("http://")) {
-      urlStr = "https://" + urlStr.slice(7);
+    let current = isAllowedOAuthAvatarUrl(rawUrl.trim().replace(/^http:\/\//i, "https://"));
+    if (!current) return null;
+    const host = new URL(current).hostname;
+    if (host === "googleusercontent.com" || host.endsWith(".googleusercontent.com")) {
+      current = current.replace(/=s\d+(-c)?$/, "=s128-c");
+    } else if (host === "thirdwx.qlogo.cn" && current.endsWith("/0")) {
+      current = current.slice(0, -2) + "/132";
     }
-    let safeUrl = isAllowedOAuthAvatarUrl(urlStr);
-    if (!safeUrl) return null;
-    if (safeUrl.includes("googleusercontent.com") && /=s\d+(-c)?$/.test(safeUrl)) {
-      safeUrl = safeUrl.replace(/=s\d+(-c)?$/, "=s128-c");
-    } else if (safeUrl.includes("thirdwx.qlogo.cn") && safeUrl.endsWith("/0")) {
-      safeUrl = safeUrl.slice(0, -2) + "/132";
-    }
+    const signal = AbortSignal.timeout(10000);
     try {
-      let currentUrl = safeUrl;
-      let resp = null;
       for (let hop = 0; hop < 3; hop++) {
-        resp = await fetch(currentUrl, {
-          method: "GET",
-          redirect: "manual",
-          signal: AbortSignal.timeout(5e3)
-        });
-        if (resp.status >= 300 && resp.status < 400) {
-          const loc = resp.headers.get("location");
-          try {
-            await resp.body?.cancel();
-          } catch {
-          }
-          if (!loc) return null;
-          let nextResolved;
-          try {
-            nextResolved = new URL(loc, currentUrl).toString();
-          } catch {
-            return null;
-          }
-          if (nextResolved.startsWith("http://")) {
-            nextResolved = "https://" + nextResolved.slice(7);
-          }
-          const validatedNext = isAllowedOAuthAvatarUrl(nextResolved);
-          if (!validatedNext) return null;
-          currentUrl = validatedNext;
-          resp = null;
-          continue;
-        }
-        break;
+        const response = await fetch(current, { redirect: "manual", signal });
+        if (![301, 302, 303, 307, 308].includes(response.status)) return await readRemoteAvatar(response);
+        const location = response.headers.get("location");
+        await response.body?.cancel();
+        if (!location || location.length > 2048) return null;
+        const url = new URL(location, current);
+        if (url.protocol === "http:") url.protocol = "https:";
+        current = isAllowedOAuthAvatarUrl(url.href);
+        if (!current) return null;
       }
-      if (!resp || !resp.ok || !resp.body) return null;
-      const ct = String(resp.headers.get("content-type") || "").toLowerCase();
-      let mime = "";
-      if (ct.includes("image/jpeg") || ct.includes("image/jpg")) mime = "image/jpeg";
-      else if (ct.includes("image/png")) mime = "image/png";
-      else if (ct.includes("image/webp")) mime = "image/webp";
-      else {
-        try {
-          await resp.body.cancel();
-        } catch {
-        }
-        return null;
-      }
-      const cl = resp.headers.get("content-length");
-      if (cl !== null) {
-        const declared = Number(cl);
-        if (Number.isFinite(declared) && declared > MAX_AVATAR_BYTES) {
-          try {
-            await resp.body.cancel();
-          } catch {
-          }
-          return null;
-        }
-      }
-      const reader = resp.body.getReader();
-      const chunks = [];
-      let total = 0;
-      try {
-        while (true) {
-          const { done, value } = await reader.read();
-          if (done) break;
-          if (!value || value.byteLength === 0) continue;
-          total += value.byteLength;
-          if (total > MAX_AVATAR_BYTES) {
-            await reader.cancel().catch(() => {
-            });
-            return null;
-          }
-          chunks.push(value);
-        }
-      } finally {
-        reader.releaseLock();
-      }
-      if (total < 16 || total > MAX_AVATAR_BYTES) return null;
-      const buf = new Uint8Array(total);
-      let offset = 0;
-      for (const c of chunks) {
-        buf.set(c, offset);
-        offset += c.byteLength;
-      }
-      const dataUri = `data:${mime};base64,${bytesToBase64Standard(buf)}`;
-      const checked = validateAndCheckAvatarDataUri(dataUri);
-      return checked.ok ? checked.value : null;
     } catch {
       return null;
     }
+    return null;
   }
 
   const oauthOsNames = { windows: "Windows", macos: "macOS", linux: "Linux", android: "Android", ios: "iOS", web: "Web" };
@@ -2104,8 +2044,7 @@ ${isAndroidHint ? `<script nonce="${nonce}">
       const stage = endpoint.hostname === "oauth2.googleapis.com" ? "token" :
         endpoint.hostname === "openidconnect.googleapis.com" ? "userinfo" : null;
       if (stage) {
-        const code = error.cause?.code ?? error.name;
-        const reason = typeof code === "string" && /^[a-zA-Z0-9_]{1,40}$/.test(code) ? code : "upstream";
+        const reason = diagnosticLabel(error.cause ?? error);
         console.warn("[GoogleOAuth] Request failed", { stage, status, reason });
       }
       throw new AppError(502, ERR.OAUTH_FAILED);
@@ -3534,21 +3473,7 @@ ${footer ? `<p style="margin:34px 0 0;color:#686868;font-size:13px;line-height:1
   async function githubThumbnail(id, signal) {
     if (!Number.isSafeInteger(id) || id < 1) return null;
     const response = await fetch("https://avatars.githubusercontent.com/u/" + id + "?s=96", { redirect: "error", signal });
-    const mime = response.headers.get("content-type")?.split(";")[0].trim().toLowerCase();
-    if (!response.ok || !["image/jpeg", "image/png", "image/webp"].includes(mime) ||
-        Number(response.headers.get("content-length")) > MAX_AVATAR_BYTES) {
-      await response.body?.cancel();
-      return null;
-    }
-    const parts = [];
-    let size = 0;
-    for await (const bytes of response.body) {
-      size += bytes.byteLength;
-      if (size > MAX_AVATAR_BYTES) return null;
-      parts.push(bytes);
-    }
-    const image = "data:" + mime + ";base64," + Buffer.concat(parts, size).toString("base64");
-    return validateAndCheckAvatarDataUri(image).value ?? null;
+    return readRemoteAvatar(response);
   }
 
   async function githubPreview({ owner, repo, issue }, now) {
@@ -5302,7 +5227,7 @@ ${footer ? `<p style="margin:34px 0 0;color:#686868;font-size:13px;line-height:1
         });
         if (notify) this.broadcastMessageCenterChanged(userRow.id);
       } catch (error) {
-        console.warn("[LoginAlert] Notification failed", error.code || error.name);
+        console.warn("[LoginAlert] Notification failed", diagnosticLabel(error));
       }
       await this._recordLoginHistory(keys, userRow.id, normDevId, effectiveDeviceName, effectiveOsVersion, ip, eventType, loginMethod);
       if (!this._validateLtokenSession(ltokenInfo.ltoken).ok) {
