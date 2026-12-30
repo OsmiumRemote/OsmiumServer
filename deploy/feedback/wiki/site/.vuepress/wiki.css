@@ -99,21 +99,18 @@
 .wiki-related {margin-top:2rem}
 .wiki-citation {
     container-type:inline-size;
-    padding:clamp(.9rem,2vw,1.3rem) clamp(.9rem,2.25vw,1.5rem) .85rem;
-    border:1px solid var(--wiki-line);border-radius:18px;background:var(--wiki-nav);
-    background:linear-gradient(115deg,color-mix(in srgb,var(--wiki-select) 42%,var(--vp-c-bg)),var(--wiki-nav) 76%);
+    padding:clamp(.9rem,2vw,1.2rem);
+    border:1px dashed var(--wiki-line);border-radius:12px;
+    border-color:color-mix(in srgb,var(--wiki-dim) 35%,var(--wiki-line));
 }
 .wiki .wiki-citation h2 {
-    display:flex;align-items:center;gap:.58rem;margin:0 0 .9rem;line-height:1.45;
+    display:flex;align-items:center;gap:.58rem;margin:0 0 .65rem;line-height:1.45;
     color:var(--vp-c-text);font-size:1.08rem;font-weight:600;
 }
 .wiki-citation h2 .wiki-icon {color:var(--wiki-accent);width:1.15rem;height:1.15rem}
 .wiki-citation-bar {
     display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:.75rem;
-    padding:.35rem .35rem .35rem .95rem;border-radius:13px;border:1px solid var(--wiki-line);
-    background:var(--vp-c-bg);transition:border-color .18s;
 }
-.wiki-citation-bar:focus-within {border-color:var(--wiki-accent)}
 .wiki-citation-bar #reference-text {
     display:block;padding:0;background:none;color:var(--wiki-dim);font-size:.9rem;line-height:1.55;
     font-family:var(--vp-font-mono);
@@ -144,14 +141,14 @@
 .wiki .wiki-citation a.wiki-reference {
     display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:center;gap:.68rem;
     padding:.68rem .75rem;margin:.45rem 0 0;border-radius:10px;line-height:1.5;
-    background:var(--vp-c-bg);font-size:.91rem;color:var(--vp-c-text);transition:background-color .18s;
+    font-size:.91rem;color:var(--vp-c-text);transition:background-color .18s;
 }
 .wiki-reference span:first-child {color:var(--wiki-accent);font-size:.82rem;font-variant-numeric:tabular-nums}
 .wiki-reference .wiki-icon {width:15px;color:var(--wiki-dim)}
 .wiki .wiki-citation a.wiki-reference:is(:hover,:focus-visible) {background:var(--wiki-select);text-decoration:none}
 .wiki .wiki-reference-more {margin-top:.65rem;width:100%;font-size:.87rem;padding:.55rem}
 @container (max-width:18rem) {
-    .wiki-citation-bar {gap:.45rem;padding-left:.72rem}
+    .wiki-citation-bar {gap:.45rem}
     .wiki-citation-bar #reference-text {font-size:.84rem}
     .wiki .wiki-citation-copy {min-width:44px;min-height:44px;padding:.5rem}
     .wiki-citation-copy span {position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden}
