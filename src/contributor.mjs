@@ -1,6 +1,6 @@
 import { readAsset } from "./hot/shared.mjs";
 import { readContributorOrigin } from "./service-policy.mjs";
-import { relayNodeHistory } from "./relay-observation.mjs";
+import { relayNodeHistory, requestFailure } from "./relay-observation.mjs";
 import { createReadStream, statSync, readFileSync } from "node:fs";
 import http from "node:http";
 import https from "node:https";
@@ -73,7 +73,14 @@ export function openContributorPortal(relay, env, extractIp, { verifyCaptcha = v
     if (tls) res.setHeader("Strict-Transport-Security", "max-age=31536000; includeSubDomains");
     const geetest = "https://*.geetest.com https://*.geevisit.com https://*.gsensebot.com";
     res.setHeader("Content-Security-Policy", `default-src 'self'; script-src 'self' https://challenges.cloudflare.com ${geetest}; frame-src https://challenges.cloudflare.com ${geetest}; connect-src 'self' https://challenges.cloudflare.com ${geetest}; style-src 'self' 'unsafe-inline' ${geetest}; img-src 'self' data: blob: ${geetest}; font-src 'self' data: ${geetest}; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'`);
-    const send = (status, data) => res.writeHead(status, { "Content-Type": "application/json; charset=utf-8" }).end(JSON.stringify(data));
+    const send = (status, data) => {
+      if (status >= 400) {
+        const operation = /^\/api\/[a-z-]+(?:\/[a-z-]+)?$/.test(req.url) && req.url.length <= 70 ? req.url.slice(5) : "request";
+        const requestId = requestFailure("contributor", operation, status, data.code);
+        res.setHeader("X-Osmium-Request-Id", requestId);
+      }
+      return res.writeHead(status, { "Content-Type": "application/json; charset=utf-8" }).end(JSON.stringify(data));
+    };
     const fail = status => send(status, { code: `CP-${status}` });
     if (!hosts.has(req.headers.host?.toLowerCase())) return fail(403);
     const path = req.url;
@@ -147,9 +154,9 @@ export function openContributorPortal(relay, env, extractIp, { verifyCaptcha = v
   }
 
   const handler = (req, res) => {
-    handle(req, res).catch(() => {
-      console.error("[contributor] Request failed");
-      if (!res.headersSent) res.writeHead(500, { "Content-Type": "application/json; charset=utf-8" });
+    handle(req, res).catch(error => {
+      const requestId = requestFailure("contributor", "request", 500, "CP-500", error);
+      if (!res.headersSent) res.writeHead(500, { "Content-Type": "application/json; charset=utf-8", "X-Osmium-Request-Id": requestId });
       res.end('{"code":"CP-500"}');
     });
   };

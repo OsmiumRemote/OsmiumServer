@@ -142,6 +142,7 @@ export function createBusiness(shared, pin) {
     mounted = true;
     release?.refresh();
     Object.setPrototypeOf(relay, CommunityRelay.prototype);
+    relay.refreshControlRuntime(env);
     Object.setPrototypeOf(relay.accountLimits, RelayAccountLimits.prototype);
     Object.setPrototypeOf(relay.lifecycle, RelayNodeLifecycle.prototype);
     if (relay.sessionStats) Object.setPrototypeOf(relay.sessionStats, RelaySessionStats.prototype);

@@ -18,6 +18,58 @@ const date = () => new Date(Date.now() + 8 * 3_600_000).toISOString().slice(0, 1
 const securelyEquals = (a, b) => hex(a) && hex(b) && timingSafeEqual(Buffer.from(a, "hex"), Buffer.from(b, "hex"));
 const normalizeRemoteIp = raw => String(raw ?? "").replace(/^::ffff:/i, "");
 
+function transportStage(error, fallback) {
+  const codes = [error?.code, error?.cause?.code, error?.cause?.errors?.[0]?.code, error?.errors?.[0]?.code]
+    .filter(code => typeof code === "string");
+  if (codes.some(code => /^(?:ENOTFOUND|EAI_AGAIN|ENODATA|ESERVFAIL|EAI_FAIL)$/.test(code))) return "dns";
+  if (codes.some(code => /CERT|TLS|SSL|SELF_SIGNED|UNABLE_TO_VERIFY|UNABLE_TO_GET_ISSUER/.test(code))) return "tls";
+  if (codes.some(code => /^(?:ECONNREFUSED|ECONNRESET|ENETUNREACH|EHOSTUNREACH|ENETDOWN|EPIPE|EADDRNOTAVAIL|UND_ERR_CONNECT_TIMEOUT)$/.test(code))) return "tcp";
+  if (error?.name === "TimeoutError" || codes.some(code => /TIMEOUT|ETIMEDOUT/.test(code))) return "timeout";
+  return fallback;
+}
+
+function safeException(error, depth = 0) {
+  if (!error || depth > 2) return undefined;
+  const name = /^[A-Za-z][A-Za-z0-9_]{0,48}$/.test(error.name) ? error.name : "Error";
+  const code = /^(?:[A-Z][A-Z0-9_]{1,48}|[0-9]{4})$/.test(String(error.code ?? "")) ? error.code : undefined;
+  const message = String(error.message ?? "").slice(0, 512);
+  const sensitive = /pass(word)?|secret|token|cookie|authorization|bearer|signature|proof|nonce|credential|key\b|\b(?:select|update|insert|delete)\b|\d{6}|[a-z\d_-]{26,}|(?:\d{1,3}\.){3}\d/i;
+  const safe = !sensitive.test(message) && /^[a-zA-Z0-9_.: (),-]{1,200}$/.test(message);
+  const stack = typeof error.stack === "string" ? error.stack.split("\n").slice(1, 14)
+    .map(line => line.match(/(?:^|[\\/ (])([a-zA-Z0-9._-]{1,80}):([0-9]+):([0-9]+)\)?$/))
+    .filter(Boolean).slice(0, 8).map(match => match[1] + ":" + match[2] + ":" + match[3]) : [];
+  return { name, code, message: safe ? message : undefined, stack, cause: safeException(error.cause, depth + 1) };
+}
+
+const failureRates = new Map();
+
+function logFailure({ module, operation, requestId, stage, code, status, retryable, error }) {
+  const level = status >= 500 || error && !status ? "error" : "warn";
+  const minute = Math.floor(Date.now() / 60000);
+  const bucket = module + "/" + stage;
+  let rate = failureRates.get(bucket);
+  if (rate?.minute !== minute) {
+    if (failureRates.size >= 256) failureRates.clear();
+    rate = { minute, count: 0 };
+    failureRates.set(bucket, rate);
+  }
+  rate.count++;
+  if (rate.count > 30 && rate.count % 250 !== 0) return;
+  const transient = retryable ?? (status ? [408, 425, 429].includes(status) || status >= 500 :
+    !["authentication", "tls", "configuration", "decryption", "response-validation"].includes(stage));
+  const detail = safeException(error);
+  console[level](JSON.stringify({ level, module, operation, requestId, stage,
+    code: code ?? detail?.code ?? detail?.cause?.code, httpStatus: status, retryable: transient, exception: detail,
+    smtpCode: Number.isInteger(error?.smtpCode) ? error.smtpCode : undefined, count: rate.count }));
+}
+
+function controlFailure(requestId, operation, stage, error, status) {
+  if (status === 401 || status === 403) stage = "authentication";
+  else if (status) stage = "http-status";
+  else stage = transportStage(error, stage);
+  logFailure({ module: "community-relay", operation, requestId, stage, error, status });
+}
+
 export function isPublicProbeHost(rawHostname) {
   const host = String(rawHostname ?? "").trim().toLowerCase().replace(/^\[|\]$/g, "");
   if (!host || host === "localhost" || host.endsWith(".localhost") || host.endsWith(".local") || host.endsWith(".internal")) {
@@ -210,16 +262,23 @@ export class RelayControl extends EventEmitter {
     super();
     this.endpoint = endpoint;
     this.options = options;
+    this.requestId = options.headers?.["X-Osmium-Request-Id"] ?? randomBytes(16).toString("hex");
     this.agent = new https.Agent({ keepAlive: true, maxSockets: 3 });
     this.openTimer = setTimeout(() => {
       this.trySocket = true;
-      this.terminate();
+      this.fail("timeout");
     }, 5000).unref();
     this.readyState = 0;
     this.bufferedAmount = 0;
     this.id = this.seq = 0;
     this.tail = Promise.resolve();
     this.open();
+  }
+
+  fail(stage, error, status) {
+    if (this.readyState === 3) return;
+    controlFailure(this.requestId, "control-https", stage, error, status);
+    this.terminate();
   }
 
   open() {
@@ -230,7 +289,7 @@ export class RelayControl extends EventEmitter {
         this.trySocket = upgradeStatuses.has(res.statusCode) ||
           (res.statusCode === 200 && !token && !res.headers["content-type"]?.includes("text/event-stream"));
         res.destroy();
-        return this.terminate();
+        return this.fail("response-validation", undefined, res.statusCode === 200 ? undefined : res.statusCode);
       }
       this.token = token;
       this.readyState = 1;
@@ -244,23 +303,23 @@ export class RelayControl extends EventEmitter {
           text = text.slice(end + 2);
           if (part.startsWith(":")) continue;
           const event = /^id: (\d+)\ndata: (.+)$/.exec(part);
-          if (!event || Number(event[1]) !== this.id + 1 || event[2].length > 131072) return this.terminate();
+          if (!event || Number(event[1]) !== this.id + 1 || event[2].length > 131072) return this.fail("response-validation");
           if (!this.id) clearTimeout(this.openTimer);
           this.id++;
           this.emit("message", event[2], false);
         }
-        if (text.length > 132000) this.terminate();
+        if (text.length > 132000) this.fail("response-validation");
       });
-      res.on("error", () => this.terminate());
+      res.on("error", error => this.fail("http", error));
       res.on("close", () => {
         if (!this.id) this.trySocket = true;
         this.terminate();
       });
     });
-    req.setTimeout(16000, () => this.terminate());
+    req.setTimeout(16000, () => this.fail("timeout"));
     req.on("error", error => {
       if (this.readyState === 0 && ["ECONNRESET", "ETIMEDOUT", "EPIPE"].includes(error.code)) this.trySocket = true;
-      this.terminate();
+      this.fail("http", error);
     });
   }
 
@@ -273,19 +332,20 @@ export class RelayControl extends EventEmitter {
       if (this.readyState !== 1) return resolve();
       const req = https.request(this.endpoint, { ...this.options, agent: this.agent, method: "POST",
         headers: { "X-Osmium-Channel": this.token, "X-Osmium-Seq": ++this.seq, "X-Osmium-Ack": this.id,
+          "X-Osmium-Request-Id": this.requestId,
           "Content-Length": bytes, "Content-Type": "application/json" } }, res => {
         res.resume();
         if (res.statusCode !== 204) {
           this.trySocket = upgradeStatuses.has(res.statusCode);
-          this.terminate();
+          this.fail("http-status", undefined, res.statusCode);
         }
         this.bufferedAmount -= bytes;
         resolve();
       });
-      req.setTimeout(5000, () => req.destroy(new Error("Control timeout")));
-      req.on("error", () => { this.terminate(); resolve(); });
+      req.setTimeout(5000, () => req.destroy(Object.assign(new Error("Control timeout"), { code: "ETIMEDOUT" })));
+      req.on("error", error => { this.fail("http", error); resolve(); });
       req.end(text);
-    })).catch(() => this.terminate());
+    })).catch(error => this.fail("http", error));
   }
 
   terminate() {
@@ -736,10 +796,16 @@ function openControlOrigin(credential, request, reply) {
   if (typeof reply?.iv !== "string" || reply.iv.length !== 16 ||
       typeof reply.tag !== "string" || reply.tag.length !== 24 ||
       typeof reply.data !== "string" || reply.data.length > 20_000) throw new Error("Invalid relay origin response");
-  const decipher = createDecipheriv("aes-256-gcm", controlOriginKey(credential, "response", request),
-    Buffer.from(reply.iv, "base64"));
-  decipher.setAuthTag(Buffer.from(reply.tag, "base64"));
-  const route = JSON.parse(Buffer.concat([decipher.update(Buffer.from(reply.data, "base64")), decipher.final()]));
+  let body;
+  try {
+    const decipher = createDecipheriv("aes-256-gcm", controlOriginKey(credential, "response", request),
+      Buffer.from(reply.iv, "base64"));
+    decipher.setAuthTag(Buffer.from(reply.tag, "base64"));
+    body = Buffer.concat([decipher.update(Buffer.from(reply.data, "base64")), decipher.final()]);
+  } catch (cause) {
+    throw Object.assign(new Error("Relay response integrity check failed", { cause }), { stage: "decryption" });
+  }
+  const route = JSON.parse(body);
   if (isIP(route.address) !== 4 || !isPublicProbeHost(route.address) ||
       !Number.isInteger(route.port) || route.port < 1 || route.port > 65535 ||
       typeof route.ca !== "string" || route.ca.length > 12_000 ||
@@ -748,32 +814,38 @@ function openControlOrigin(credential, request, reply) {
   return route;
 }
 
-async function discoverControlOrigin(url, id, credential, version = "2") {
+async function discoverControlOrigin(url, id, credential, requestId, version = "2") {
   const request = { id, stamp: String(Date.now()), nonce: randomBytes(16).toString("hex"), version };
   const response = await fetch(url, {
     method: "POST", cache: "no-store", redirect: "error", signal: AbortSignal.timeout(6_000),
-    headers: { "X-Osmium-Node-Id": id, "X-Osmium-Origin-Time": request.stamp,
+    headers: { "X-Osmium-Node-Id": id, "X-Osmium-Origin-Time": request.stamp, "X-Osmium-Request-Id": requestId,
       "X-Osmium-Origin-Nonce": request.nonce,
       "X-Osmium-Origin-Version": version,
       "X-Osmium-Origin-Proof": controlOriginKey(credential, "request", request).toString("hex") }
   });
   if (version === "2" && response.status === 403) {
     await response.body?.cancel();
-    return discoverControlOrigin(url, id, credential, "1");
+    return discoverControlOrigin(url, id, credential, requestId, "1");
   }
   if (!response.ok || !response.body) {
     await response.body?.cancel();
-    throw new Error("Relay origin discovery failed");
+    throw Object.assign(new Error("Relay origin discovery failed"), response.ok
+      ? { stage: "response-validation" } : { status: response.status });
   }
   const chunks = [];
   let bytes = 0;
   for await (const chunk of response.body) {
     bytes += chunk.length;
-    if (bytes > 22_000) throw new Error("Relay origin response too large");
+    if (bytes > 22_000) throw Object.assign(new Error("Relay origin response too large"), { stage: "response-validation" });
     chunks.push(chunk);
   }
-  const reply = JSON.parse(Buffer.concat(chunks));
-  return { route: openControlOrigin(credential, request, reply), request, reply };
+  try {
+    const reply = JSON.parse(Buffer.concat(chunks));
+    return { route: openControlOrigin(credential, request, reply), request, reply };
+  } catch (error) {
+    error.stage ??= "response-validation";
+    throw error;
+  }
 }
 
 function cpuTicks() {
@@ -871,7 +943,11 @@ export function startNode(env, update) {
     try {
       const { request, reply } = JSON.parse(readFileSync(originCache, "utf8"));
       if (request.id === node.id) controlOrigin = openControlOrigin(password, request, reply);
-    } catch {}
+    } catch (error) {
+      if (error?.code !== "ENOENT") {
+        controlFailure(randomBytes(16).toString("hex"), "control-origin-cache", error.stage ?? "cache-read", error);
+      }
+    }
   }
   const bootId = randomUUID();
 
@@ -970,7 +1046,6 @@ export function startNode(env, update) {
 
   let refreshOrigin = false;
   let preferPinnedCdn = false;
-  let lastDiscoveryWarning = 0;
   let reconnectAttempts = 0;
   function retryConnect(delay = 1000) {
     if (node.ddns || assignedCdn || controlOrigin?.endpoint) {
@@ -981,10 +1056,11 @@ export function startNode(env, update) {
 
   async function connect(fallback = false) {
     if (stopping) return;
+    const requestId = randomBytes(16).toString("hex");
     const needsDiscovery = !assignedCdn || preferPinnedCdn;
     if (needsDiscovery && (refreshOrigin || !controlOrigin || controlOrigin.expiresAt <= Date.now())) {
       try {
-        const { route, request, reply } = await discoverControlOrigin(discoveryUrl, node.id, password);
+        const { route, request, reply } = await discoverControlOrigin(discoveryUrl, node.id, password, requestId);
         if (stopping) return;
         controlOrigin = route;
         refreshOrigin = false;
@@ -992,12 +1068,9 @@ export function startNode(env, update) {
         try {
           writeFileSync(pending, JSON.stringify({ request, reply }), { mode: 0o600 });
           renameSync(pending, originCache);
-        } catch { console.warn("[community-relay] Control origin cache unavailable"); }
-      } catch {
-        if (Date.now() - lastDiscoveryWarning >= 30_000) {
-          lastDiscoveryWarning = Date.now();
-          console.warn("[community-relay] Control origin discovery unavailable");
-        }
+        } catch (error) { controlFailure(requestId, "control-origin-discovery", "cache-write", error); }
+      } catch (error) {
+        controlFailure(requestId, "control-origin-discovery", error.stage ?? "http", error, error.status);
       }
     }
     if (stopping) return;
@@ -1023,7 +1096,7 @@ export function startNode(env, update) {
       const connection = {
         ...options,
         headers: {
-          Authorization: `Bearer ${password}`, "X-Osmium-Node-Id": node.id,
+          Authorization: `Bearer ${password}`, "X-Osmium-Node-Id": node.id, "X-Osmium-Request-Id": requestId,
           ...(node.hostname ? { "X-Osmium-Node-Host": node.hostname } : { "X-Osmium-Node-IP": node.ip }),
           "X-Osmium-Node-Name": Buffer.from(node.name.normalize("NFC").trim()).toString("base64url"),
           "X-Osmium-Management-Port": node.managementPort.toString(), "X-Osmium-User-Port": node.userPort.toString(),
@@ -1039,7 +1112,8 @@ export function startNode(env, update) {
       } else {
         ws = new RelayControl(endpoint, connection);
       }
-    } catch {
+    } catch (error) {
+      controlFailure(requestId, "registration", "configuration", error);
       if (cdn) preferPinnedCdn = !usePinnedAddress;
       refreshOrigin = true;
       return retryConnect(3000);
@@ -1076,10 +1150,21 @@ export function startNode(env, update) {
       if (results.length) send(ws, { type: "speed", results });
       else speedRetry = setTimeout(speedTest, 30_000);
     }
-    const handshake = setTimeout(() => ws.terminate(), 18_000);
-    ws.on("error", () => {});
-    ws.on("close", () => {
+    const handshake = setTimeout(() => {
+      controlFailure(requestId, "registration", "timeout");
+      ws.terminate();
+    }, 18_000);
+    ws.on("error", error => {
+      if (stopping || ws !== control) return;
+      const status = /^Unexpected server response: (\d{3})$/.exec(error?.message)?.[1];
+      controlFailure(requestId, verified ? "control" : "registration", "transport", error, status ? Number(status) : undefined);
+    });
+    ws.on("close", (code, reason) => {
       if (ws !== control) return;
+      if (!stopping && !verified && code === 1008) {
+        const stage = reason?.toString() === "Endpoint verification failed" ? "endpoint-verification" : "control-policy";
+        controlFailure(requestId, "registration", stage);
+      }
       const heartbeatExpired = verified && !controlReady();
       const retryAlternate = !stopping && !fallback &&
         (heartbeatExpired || (useSocket ? !verified : ws.trySocket === true));
@@ -1112,7 +1197,10 @@ export function startNode(env, update) {
           case "registered":
             if (!hex(msg.nonce) || !hex(msg.proof) || msg.managementPort !== node.managementPort ||
                 msg.userPort !== node.userPort || isIP(msg.publicIp) !== 4 || (!node.hostname && msg.publicIp !== node.ip) ||
-                !plane.setBandwidth(msg.uploadLimitMbps, msg.downloadLimitMbps)) return ws.terminate();
+                !plane.setBandwidth(msg.uploadLimitMbps, msg.downloadLimitMbps)) {
+              controlFailure(requestId, "registration", "response-validation");
+              return ws.terminate();
+            }
             publicIp = msg.publicIp;
             nonce = msg.nonce;
             proof = msg.proof;
@@ -1135,7 +1223,8 @@ export function startNode(env, update) {
             beat();
             heartbeat = setInterval(beat, 1000);
             void speedTest();
-            console.log("[community-relay] Public endpoint verified");
+            console.log(JSON.stringify({ level: "info", module: "community-relay", operation: "registration",
+              stage: "verified", requestId, transport: useSocket ? "wss" : "https" }));
             break;
           case "heartbeat_ack":
             if (verified && heartbeatSentAt.has(msg.seq) && msg.seq > lastAckSeq) {
@@ -1183,7 +1272,9 @@ export function startNode(env, update) {
             break;
           }
         }
-      } catch { console.error("[community-relay] Control command failed"); }
+      } catch (error) {
+        controlFailure(requestId, verified ? "control" : "registration", "response-validation", error);
+      }
     });
   }
 

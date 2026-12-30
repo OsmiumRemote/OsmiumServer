@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs";
 import { pipeline } from "node:stream/promises";
 import { base32Encode, buildOtpAuthUri, sendReleaseEmail, verifyGeetestV4, verifyTotpCode } from "../core.mjs";
 import { openReleaseAuth } from "./auth.mjs";
+import { requestFailure } from "../relay-observation.mjs";
 import { openReleaseStore, readReleaseKey, releaseEmail, ReleaseError, requireRelease } from "./data.mjs";
 import { expectMobileArtifact, mobileArtifactContentType, mobileArtifactKind, mobileArtifactPath, validateMobileArtifact } from "./mobile-artifacts.mjs";
 import { checkFileSize, openReleaseObjects, releaseChunkLimit } from "./objects.mjs";
@@ -587,11 +588,12 @@ export function openReleasePortal(db, env, { origin, secure, peerIp, host,
     } catch (error) {
       const status = error instanceof ReleaseError ? error.status : 500;
       const code = error instanceof ReleaseError ? error.code : "RP-500";
+      const requestId = requestFailure("release", route?.event ?? "request", status, code, error);
+      if (!res.headersSent) res.setHeader("X-Osmium-Request-Id", requestId);
       if (route) {
-        try { store.audit(route.event, ctx.actor, status, { ...ctx.details, code }); }
+        try { store.audit(route.event, ctx.actor, status, { ...ctx.details, code, requestId }); }
         catch { console.error("[Release] Failed to record request"); }
       }
-      if (status === 500) console.error("[Release] Request failed", route?.event ?? "request");
       if (!res.headersSent && !res.destroyed) json(res, status, { ok: false, code });
       else if (!res.writableEnded) res.destroy();
     }

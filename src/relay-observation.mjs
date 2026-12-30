@@ -1,5 +1,66 @@
-import { createHmac } from "node:crypto";
+import { createHmac, randomBytes } from "node:crypto";
 import { chinaDate } from "./relay-node-lifecycle.mjs";
+
+export function transportStage(error, fallback) {
+  const codes = [error?.code, error?.cause?.code, error?.cause?.errors?.[0]?.code, error?.errors?.[0]?.code]
+    .filter(code => typeof code === "string");
+  if (codes.some(code => /^(?:ENOTFOUND|EAI_AGAIN|ENODATA|ESERVFAIL|EAI_FAIL)$/.test(code))) return "dns";
+  if (codes.some(code => /CERT|TLS|SSL|SELF_SIGNED|UNABLE_TO_VERIFY|UNABLE_TO_GET_ISSUER/.test(code))) return "tls";
+  if (codes.some(code => /^(?:ECONNREFUSED|ECONNRESET|ENETUNREACH|EHOSTUNREACH|ENETDOWN|EPIPE|EADDRNOTAVAIL|UND_ERR_CONNECT_TIMEOUT)$/.test(code))) return "tcp";
+  if (error?.name === "TimeoutError" || codes.some(code => /TIMEOUT|ETIMEDOUT/.test(code))) return "timeout";
+  return fallback;
+}
+
+function safeException(error, depth = 0) {
+  if (!error || depth > 2) return undefined;
+  const name = /^[A-Za-z][A-Za-z0-9_]{0,48}$/.test(error.name) ? error.name : "Error";
+  const code = /^(?:[A-Z][A-Z0-9_]{1,48}|[0-9]{4})$/.test(String(error.code ?? "")) ? error.code : undefined;
+  const message = String(error.message ?? "").slice(0, 512);
+  const sensitive = /pass(word)?|secret|token|cookie|authorization|bearer|signature|proof|nonce|credential|key\b|\b(?:select|update|insert|delete)\b|\d{6}|[a-z\d_-]{26,}|(?:\d{1,3}\.){3}\d/i;
+  const safe = !sensitive.test(message) && /^[a-zA-Z0-9_.: (),-]{1,200}$/.test(message);
+  const stack = typeof error.stack === "string" ? error.stack.split("\n").slice(1, 14)
+    .map(line => line.match(/(?:^|[\\/ (])([a-zA-Z0-9._-]{1,80}):([0-9]+):([0-9]+)\)?$/))
+    .filter(Boolean).slice(0, 8).map(match => match[1] + ":" + match[2] + ":" + match[3]) : [];
+  return { name, code, message: safe ? message : undefined, stack, cause: safeException(error.cause, depth + 1) };
+}
+
+const failureRates = new Map();
+
+export function logFailure({ module, operation, requestId, stage, code, status, retryable, error }) {
+  const level = status >= 500 || error && !status ? "error" : "warn";
+  const minute = Math.floor(Date.now() / 60000);
+  const bucket = module + "/" + stage;
+  let rate = failureRates.get(bucket);
+  if (rate?.minute !== minute) {
+    if (failureRates.size >= 256) failureRates.clear();
+    rate = { minute, count: 0 };
+    failureRates.set(bucket, rate);
+  }
+  rate.count++;
+  if (rate.count > 30 && rate.count % 250 !== 0) return;
+  const transient = retryable ?? (status ? [408, 425, 429].includes(status) || status >= 500 :
+    !["authentication", "tls", "configuration", "decryption", "response-validation"].includes(stage));
+  const detail = safeException(error);
+  console[level](JSON.stringify({ level, module, operation, requestId, stage,
+    code: code ?? detail?.code ?? detail?.cause?.code, httpStatus: status, retryable: transient, exception: detail,
+    smtpCode: Number.isInteger(error?.smtpCode) ? error.smtpCode : undefined, count: rate.count }));
+}
+
+export function requestIdFor(value) {
+  return typeof value === "string" && /^[0-9a-f]{32}$/.test(value) ? value : randomBytes(16).toString("hex");
+}
+
+export function relayFailure(requestId, operation, stage, status, error) {
+  logFailure({ module: "community-relay", operation, stage, status, requestId, error });
+}
+
+export function requestFailure(module, operation, status, code, error, stage) {
+  const requestId = requestIdFor();
+  const phase = stage ?? error?.smtpStage ?? (status === 401 ? "authentication" :
+    status === 403 ? "authorization" : status === 429 ? "rate-limit" : status < 500 ? "request" : "processing");
+  logFailure({ requestId, module, operation, stage: phase, code, status, error, retryable: error?.smtpRetryable });
+  return requestId;
+}
 
 export class RelaySessionStats {
   constructor(db, maskKey, clock) {

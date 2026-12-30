@@ -3,6 +3,7 @@ import { readAsset } from "../hot/shared.mjs";
 import { isIP } from "node:net";
 import { base32Encode, buildOtpAuthUri, sendReleaseEmail, verifyGeetestV4, verifyTotpCode } from "../core.mjs";
 import { openReleaseAuth } from "../release/auth.mjs";
+import { requestFailure } from "../relay-observation.mjs";
 import { openReleaseStore, readReleaseKey, ReleaseError, requireRelease } from "../release/data.mjs";
 import { json, readJson, secureHeaders } from "../release/portal.mjs";
 import { LayoutExchangeError, readListingCursor, readListingId } from "./store.mjs";
@@ -165,11 +166,12 @@ export function openLayoutReview(db, env, exchange, {
     } catch (error) {
       const status = error instanceof ReleaseError || error instanceof LayoutExchangeError ? error.status : 500;
       const code = error instanceof ReleaseError ? error.code : "RP-" + status;
+      const requestId = requestFailure("review", route?.route ?? "request", status, code, error);
+      if (!res.headersSent) res.setHeader("X-Osmium-Request-Id", requestId);
       if (audited && route) {
-        try { store.audit("layout-review." + route.route, ctx.actor, status, { ...ctx.details, code }); }
+        try { store.audit("layout-review." + route.route, ctx.actor, status, { ...ctx.details, code, requestId }); }
         catch { console.error("[LayoutReview] Failed to record request"); }
       }
-      if (status === 500) console.error("[LayoutReview] Request failed", route?.route ?? "request");
       if (!res.headersSent && !res.destroyed) json(res, status, { ok: false, code });
       else if (!res.writableEnded) res.destroy();
     }

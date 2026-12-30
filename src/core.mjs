@@ -12,6 +12,7 @@ import { deviceAnnotationsBodyLimit, deviceAnnotationsPath, parseDeviceNote, val
 import { accountMessagePath, messageCenterPath, messageReadBodyLimit, messageReadPath, parseMessageId } from "./message-center.mjs";
 import { isIP } from "node:net";
 import { locationName } from "./relay-geo.mjs";
+import { requestFailure } from "./relay-observation.mjs";
 var __defProp = Object.defineProperty;
 var __name = (target, value) => __defProp(target, "name", { value, configurable: true });
 
@@ -749,14 +750,31 @@ var EMAIL_RE = /^[a-zA-Z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,6
 
 var AVATAR_DATA_URI_RE = /^data:image\/(jpeg|png|webp);base64,([A-Za-z0-9+/=]+)$/;
 
+const failedOperations = new WeakMap();
+
 function jsonResponse(status, payload, extraHeaders = {}) {
-  return new Response(JSON.stringify(payload), {
+  const response = new Response(JSON.stringify(payload), {
     status,
     headers: {
       ...API_SECURITY_HEADERS,
       ...extraHeaders
     }
   });
+  if (status >= 400 && payload?.ok === false) failedOperations.set(response, payload);
+  return response;
+}
+
+function observedResponse(url, response, cause) {
+  const body = failedOperations.get(response);
+  if (!body) return response;
+  const parts = url.pathname.split("/");
+  const area = ["auth", "account", "internal", "community-relay", "message-center"].includes(parts[2]) ? parts[2] : "api";
+  const route = area === "api" ? "" : parts.slice(3, 5).filter(p => /^[a-z][a-z-]{0,28}$/.test(p)).join("/");
+  const requestId = requestFailure(area, route || "request", response.status, body.code, cause,
+    cause instanceof StorageReadUnavailable ? "account-storage" : undefined);
+  response.headers.set("X-Osmium-Request-Id", requestId);
+  response.headers.set("Cache-Control", "private, no-store");
+  return response;
 }
 __name(jsonResponse, "jsonResponse");
 __name2(jsonResponse, "jsonResponse");
@@ -4507,8 +4525,9 @@ var OsmiumSignalingHub = class extends DurableObject {
     }
     if (url.pathname.startsWith("/captcha/") || url.pathname.startsWith("/api/") || url.pathname === "/qr/login") {
       try {
-        return await this._handleHttpApi(request, url);
+        return observedResponse(url, await this._handleHttpApi(request, url));
       } catch (err) {
+        const cause = err;
         if (err instanceof StorageReadUnavailable) err = new AppError(err.status, ERR.INTERNAL_ERROR, err.retryAfterSec);
         if (err instanceof AppError) {
           const extra = err.retryAfterSec ? {
@@ -4517,9 +4536,9 @@ var OsmiumSignalingHub = class extends DurableObject {
           const data = err.retryAfterSec > 0 ? {
             retry_after: Math.max(1, Math.trunc(err.retryAfterSec))
           } : void 0;
-          return errJson(err.status, err.code, extra, data);
+          return observedResponse(url, errJson(err.status, err.code, extra, data), cause);
         }
-        return errJson(500, ERR.INTERNAL_ERROR);
+        return observedResponse(url, errJson(500, ERR.INTERNAL_ERROR), cause);
       }
     }
     if (url.pathname === "/relay" || url.pathname === "/relay-audio") {

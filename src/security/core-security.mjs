@@ -5,6 +5,7 @@ import { parseEnv } from "node:util";
 import { lookup } from "node:dns/promises";
 import https from "node:https";
 import { readServiceText, verificationState } from "../hot/shared.mjs";
+import { requestFailure } from "../relay-observation.mjs";
 import { acceptedAgreements, consentActions, consentPaths, legalManifest, legalRevision } from "../legal.mjs";
 import { qrLoginLocation } from "../login-alerts.mjs";
 import { readContributorOrigin, readPublicOrigin, readServicePolicy } from "../service-policy.mjs";
@@ -2766,6 +2767,7 @@ ${footer ? `<p style="margin:34px 0 0;color:#686868;font-size:13px;line-height:1
       );
     } catch (err) {
       const failure = err instanceof AppError ? err : new AppError(502, ERR.SMTP_SEND_FAILED);
+      if (err !== failure) failure.cause = err;
       failure.smtpRetryable = !submitted && !permanentRejection;
       failure.smtpStage = stage;
       failure.smtpCode = replyCode;
@@ -6783,8 +6785,12 @@ ${footer ? `<p style="margin:34px 0 0;color:#686868;font-size:13px;line-height:1
                 }
               };
             }
+            outcome.body.requestId = requestFailure("auth", consumed.action, outcome.status, outcome.body.code, err);
           } finally {
             this._recordTracker(tracker, false);
+          }
+          if (outcome.status >= 400 && !outcome.body.requestId) {
+            outcome.body.requestId = requestFailure("auth", consumed.action, outcome.status, outcome.body.code);
           }
           const submitMode = String(form.get("mode") || "").trim().toLowerCase();
           const isWebSubmit = submitMode === "web";

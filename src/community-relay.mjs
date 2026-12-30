@@ -12,7 +12,7 @@ import { readPublicOrigin } from "./service-policy.mjs";
 import { sqliteTransaction } from "./storage-records.mjs";
 import { createHash, createHmac, createPublicKey, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { Resolver } from "node:dns/promises";
-import { openSync, closeSync, readSync, fstatSync } from "node:fs";
+import { openSync, closeSync, readSync, fstatSync, existsSync } from "node:fs";
 import https from "node:https";
 import { isIP } from "node:net";
 
@@ -29,7 +29,7 @@ const relayEndpoint = (node, channel, legacy = false) =>
   `${legacy ? "wss" : "https"}://${node.hostname ?? node.ip}:${node.user_port}/${channel === "audio" ? "relay-audio" : "relay"}`;
 const validBandwidth = value => Number.isSafeInteger(value) && value >= 1 && value <= 100_000;
 
-function loadRelayUpdate(path) {
+function loadRelayUpdate(path, targeted = false) {
   if (!path) return null;
   try {
     const file = openSync(path, "r");
@@ -58,7 +58,14 @@ function loadRelayUpdate(path) {
     const body = Buffer.from(source, "base64");
     if (body.length !== bytes || body.toString("base64") !== source ||
         createHash("sha256").update(body).digest("hex") !== sha256) throw new Error("Invalid update digest");
-    return { type, revision, bytes, sha256, source, signature };
+    const release = { type, revision, bytes, sha256, source, signature };
+    if (targeted) {
+      const targets = payload.targets;
+      if (!Array.isArray(targets) || !targets.length || targets.length > 32 ||
+          targets.some(id => typeof id !== "string" || !/^[0-9a-f]{64}$/.test(id))) throw new Error("Invalid relay targets");
+      return { targets: new Set(targets), release };
+    }
+    return release;
   } catch {
     console.error("[community-relay] Release unavailable");
     return null;
@@ -323,6 +330,7 @@ export class CommunityRelay {
     this.wss = new WebSocketServer({ noServer: true, maxPayload: 32 * 1024, perMessageDeflate: false });
     this.geoIndex = new RelayGeoIndex(isPublicIPv4, clock);
     this.clock = clock;
+    this.customProbe = Boolean(probe);
     this.probe = probe ?? checkReachability;
     this.resolveHostname = resolveHostname;
     this.probes = probes;
@@ -516,15 +524,35 @@ export class CommunityRelay {
     if (ws.readyState === 1) ws.close(code);
   }
 
+  refreshControlRuntime(env) {
+    if (!this.customProbe) this.probe = checkReachability;
+    const file = env.DOTENV_CONFIG_PATH && env.DOTENV_CONFIG_PATH + ".relay-rollout";
+    const rollout = file && existsSync(file) ? loadRelayUpdate(file, true) : null;
+    if (!rollout || rollout.release.revision <= (this.updateRelease?.revision ?? 0)) {
+      this.controlRollout = null;
+      return;
+    }
+    if (this.controlRollout?.release.sha256 === rollout.release.sha256 &&
+        this.controlRollout.release.revision === rollout.release.revision) {
+      this.controlRollout.targets = rollout.targets;
+      return;
+    }
+    this.controlRollout = { ...rollout, after: this.clock() + 75000 };
+  }
+
   offerUpdate(state, floor, now) {
     if (state.legacyMedia || (this.legacyApiOrigin && state.controlOrigin === this.legacyApiOrigin.origin)) return;
-    const release = this.updateRelease;
-    if (!release || !Number.isSafeInteger(floor) || floor < 1 || floor >= release.revision ||
-        state.updateOffered || now < this.nextUpdateOfferAt || !state.bandwidthApplied ||
+    if (!Number.isSafeInteger(floor) || floor < 1) return;
+    const rollout = this.controlRollout;
+    const candidate = rollout && now >= rollout.after && rollout.release.revision > floor &&
+      rollout.targets.has(createHash("sha256").update(state.node.id).digest("hex"));
+    const release = candidate ? rollout.release : this.updateRelease;
+    if (!release || floor >= release.revision ||
+        state.updateOffered === release.revision || now < this.nextUpdateOfferAt || !state.bandwidthApplied ||
         state.ws.bufferedAmount + maxRelayUpdateMessageBytes > maxControlBufferBytes) return;
     if (this.send(state, release)) {
-      state.updateOffered = true;
-      this.nextUpdateOfferAt = now + 15_000;
+      state.updateOffered = release.revision;
+      this.nextUpdateOfferAt = now + (candidate ? 75_000 : 15_000);
     }
   }
 
