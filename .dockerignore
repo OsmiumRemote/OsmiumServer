@@ -2,6 +2,9 @@
 .git
 .gitattributes
 .gitignore
+**/AGENTS.md
+**/.npmrc
+**/.ssh
 
 # 本地依赖
 node_modules
@@ -22,8 +25,19 @@ review-worker/__pycache__
 **/*.pem
 **/*.p12
 **/*.pfx
+**/*.pkcs8
+**/*.ohp
+**/backups
+**/*.bak
 **/data
 **/storage-data
+deploy/feedback/key
+deploy/feedback/wiki-credentials
+deploy/feedback/images
+deploy/feedback/image-ipc
+deploy/feedback/sockets
+deploy/feedback/bridge
+deploy/feedback/path.json
 deploy/data
 **/*.sqlite*
 **/*.db*

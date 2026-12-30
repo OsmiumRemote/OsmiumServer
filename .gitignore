@@ -8,6 +8,8 @@ yarn-debug.log*
 yarn-error.log*
 pnpm-debug.log*
 .npmrc
+.ssh/
+*.ohp
 
 .env
 .env.*
@@ -28,6 +30,7 @@ certs/
 
 data/
 deploy/feedback/key
+deploy/feedback/wiki-credentials/
 deploy/feedback/bridge/
 deploy/feedback/sockets/
 storage-data/
