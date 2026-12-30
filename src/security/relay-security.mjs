@@ -166,6 +166,64 @@ export function createRelaySecurity(dependencies) {
 
   const pendingDiscovery = new Map();
   const compatibilityDns = new Resolver({ timeout: 1200, tries: 2 });
+  const controlResolvers = new WeakMap();
+
+  async function controlAddresses(relay, legacy, direct, now) {
+    const name = (legacy ? relay.legacyApiOrigin : relay.cdnControlOrigin).hostname;
+    let buckets = controlResolvers.get(relay);
+    if (!buckets) {
+      buckets = new Map();
+      controlResolvers.set(relay, buckets);
+    }
+    const slot = legacy ? "legacy" : "primary";
+    let cache = buckets.get(slot);
+    if (!cache || cache.name !== name) {
+      cache = { name, addresses: [], refresh: 0, pending: null, failures: 0, lastWarning: null };
+      buckets.set(slot, cache);
+    }
+    if (now >= cache.refresh && !cache.pending) {
+      cache.pending = (async () => {
+        try {
+          const answer = legacy
+            ? await compatibilityDns.resolve4(name + ".", { ttl: true })
+            : await relay.resolveControlEdges();
+          const received = relay.clock();
+          const addresses = answer
+            .filter(record => isPublicIPv4(record.address) && record.address !== direct?.address)
+            .map(record => ({
+              address: record.address,
+              until: received + 1000 * Math.max(1, Math.min(300, Number.isFinite(record.ttl) ? record.ttl : 15))
+            }));
+          if (!addresses.length) throw Object.assign(new Error("No public CDN address"), { code: "ENODATA" });
+          cache.addresses = addresses;
+          const lifetime = Math.min(...addresses.map(entry => entry.until)) - received;
+          cache.refresh = received + Math.min(60_000, Math.max(1000, lifetime / 2));
+          if (cache.failures) console.info("[community-relay] Control DNS recovered", { slot, records: addresses.length });
+          cache.failures = 0;
+          cache.lastWarning = null;
+        } catch (error) {
+          const failedAt = relay.clock();
+          const missing = error?.code === "ENOTFOUND" || error?.code === "ENODATA";
+          if (missing) cache.addresses = [];
+          cache.failures = Math.min(5, cache.failures + 1);
+          cache.refresh = failedAt + Math.min(15_000, (missing ? 5000 : 1000) * 2 ** (cache.failures - 1));
+          if (cache.lastWarning === null || failedAt - cache.lastWarning >= 60000) {
+            cache.lastWarning = failedAt;
+            console.warn("[community-relay] Control DNS unavailable", { slot, missing });
+          }
+        }
+      })().finally(() => { cache.pending = null; });
+    }
+    if (cache.pending) await cache.pending;
+    const current = relay.clock();
+    const valid = cache.addresses.filter(entry => entry.until > current && entry.address !== direct?.address);
+    if (!valid.length) {
+      const delay = Math.max(1, Math.ceil((cache.refresh - current) / 1000));
+      throw Object.assign(new Error("Control DNS unavailable"), { retryAfter: delay });
+    }
+    return valid;
+  }
+
   const methods = {
     async controlRoute(id, nonce, now, legacyRequest = false) {
       const direct = this.controlOriginFile ? JSON.parse(readFileSync(this.controlOriginFile, "utf8")) : null;
@@ -179,15 +237,11 @@ export function createRelaySecurity(dependencies) {
           if (pendingDiscovery.size >= 1024) pendingDiscovery.delete(pendingDiscovery.keys().next().value);
           pendingDiscovery.set(id, { at: now, nonce });
         }
-        const records = pinnedHost
-          ? await compatibilityDns.resolve4(this.legacyApiOrigin.hostname + ".", { ttl: true })
-          : await this.resolveControlEdges();
-        const edges = records.filter(({ address }) => isPublicIPv4(address) && address !== direct?.address);
-        if (!edges.length) return null;
+        const edges = await controlAddresses(this, pinnedHost, direct, now);
         const index = Number.parseInt(digest(id + nonce).slice(0, 8), 16) % edges.length;
-        const { address, ttl } = edges[index];
+        const { address, until } = edges[index];
         return { address, port: Number(origin.port || 443), ca: "",
-          endpoint: origin.origin, expiresAt: now + Math.max(15, Math.min(300, ttl || 15)) * 1000 };
+          endpoint: origin.origin, expiresAt: Math.max(now + 15_000, until) };
       }
       const { address, port = 443, ca = "" } = direct ?? {};
       if (!isPublicIPv4(address) || !Number.isInteger(port) || port < 1 || port > 65535 ||
@@ -244,7 +298,8 @@ export function createRelaySecurity(dependencies) {
         }
         return respond(200, { iv: iv.toString("base64"), data: sealed.toString("base64"),
           tag: cipher.getAuthTag().toString("base64") });
-      } catch {
+      } catch (error) {
+        if (Number.isSafeInteger(error?.retryAfter)) res.setHeader("Retry-After", String(error.retryAfter));
         return respond(503);
       } finally {
         for (const key of keys) key?.fill(0);
