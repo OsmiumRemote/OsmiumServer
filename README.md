@@ -47,6 +47,8 @@ See the [deployment guide](./deploy/README.md) — two ways to deploy, pick one:
 
 ## Short-lived login tickets
 
-An already authenticated device can call POST /api/account/login-tickets/create to create a short-lived, single-use ticket. The request may bind a target device_id, device_secret, device name, and OS version. Creation returns only the short-lived ticket and its lifetime, never a long-lived login key or session token.
+An already authenticated device can call POST /api/account/login-tickets/create to create a short-lived, single-use ticket. The request must explicitly provide the target token_scope, either client or web. A client target must provide a desktop os_version, device_id, and device_secret, while a web target follows Web rules and omits device_secret. Creation returns only the short-lived ticket and its lifetime, never a long-lived login key or session token.
 
 The client redeems it with POST /api/auth/login/ticket. The server stores only a SHA-256 ticket digest and atomically consumes it after checking expiry, device binding, and the account token version. A successful redemption returns the normal session data, while replay returns TICKET_EXPIRED.
+
+For legacy ticket rows without token_scope, the server treats them as client scope and still requires device_secret, so old data cannot bypass device binding. Existing password, Key, and two-factor endpoints retain their previous contracts.
