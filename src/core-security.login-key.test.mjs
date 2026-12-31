@@ -186,7 +186,9 @@ function createHarness({ totpEnabled = true } = {}) {
             return state.keyRevoked ? null : { id: state.key.id };
           }
           if (query.includes("FROM users WHERE id = ?") || query.includes("FROM users WHERE id=?")) {
-            return { ...state.user };
+            const user = { ...state.user };
+            if (!query.includes("totp_secret_enc")) delete user.totp_secret_enc;
+            return user;
           }
           if (query.includes("SELECT token_version, locked, totp_enabled, password_enc FROM users")) {
             return { ...state.user };

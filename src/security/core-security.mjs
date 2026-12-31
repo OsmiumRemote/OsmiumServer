@@ -6473,7 +6473,7 @@ ${footer ? `<p style="margin:34px 0 0;color:#686868;font-size:13px;line-height:1
         tracker,
         async () => tracker.recordResult(
           await this.env.DB.prepare(
-            "SELECT id, email_hmac, email_enc, recovery_email_hmac, recovery_email_enc, has_recovery_email, recovery_email_changed_at, username_enc, avatar_enc, token_version, locked, locked_at, has_email, has_password, totp_enabled, username_changed_at, avatar_changed_at, email_changed_at, password_reset_at FROM users WHERE id = ?"
+            "SELECT id, email_hmac, email_enc, recovery_email_hmac, recovery_email_enc, has_recovery_email, recovery_email_changed_at, username_enc, avatar_enc, token_version, locked, locked_at, has_email, has_password, totp_enabled, totp_secret_enc, username_changed_at, avatar_changed_at, email_changed_at, password_reset_at FROM users WHERE id = ?"
           ).bind(String(keyRow.user_id)).first()
         )
       );
