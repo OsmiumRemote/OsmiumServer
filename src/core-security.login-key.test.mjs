@@ -13,6 +13,7 @@ const ERR = Object.freeze({
   LOGIN_KEY_INVALID: 2019,
   TWO_FA_INVALID: 3019,
   TWO_FA_EXPIRED: 3020,
+  TICKET_EXPIRED: 3006,
   CONCURRENT_OPERATION: 4003
 });
 
@@ -99,6 +100,8 @@ async function importKeys() {
 function createHarness({ totpEnabled = true } = {}) {
   const state = {
     sessions: new Map(),
+    tickets: new Map(),
+    failKeyUsageUpdate: false,
     keyRevoked: false,
     key: { id: "key-1", user_id: "user-1", key_prefix: "osmk_prefix...key1" },
     user: {
@@ -129,6 +132,43 @@ function createHarness({ totpEnabled = true } = {}) {
 
   const sql = {
     exec(query, ...args) {
+      if (query.startsWith("SELECT COUNT(*) AS n FROM login_tickets")) {
+        const count = [...state.tickets.values()].filter(row =>
+          row.user_id === String(args[0]) && Number(row.expires_at) > Number(args[1]) && Number(row.used_at || 0) === 0
+        ).length;
+        return { toArray: () => [{ n: count }] };
+      }
+      if (query.startsWith("SELECT * FROM login_tickets WHERE ticket_hash = ?")) {
+        const row = state.tickets.get(String(args[0]));
+        return { toArray: () => row ? [{ ...row }] : [] };
+      }
+      if (query.startsWith("DELETE FROM login_tickets WHERE expires_at <= ?")) {
+        let count = 0;
+        for (const [hash, row] of state.tickets) {
+          if (Number(row.expires_at) <= Number(args[0])) {
+            state.tickets.delete(hash);
+            count++;
+          }
+        }
+        return { rowsWritten: count };
+      }
+      if (query.startsWith("UPDATE login_tickets SET used_at")) {
+        const row = state.tickets.get(String(args[1]));
+        if (!row || Number(row.used_at || 0) !== 0 || Number(row.expires_at) <= Number(args[2])) return { rowsWritten: 0 };
+        row.used_at = args[0];
+        return { rowsWritten: 1 };
+      }
+      if (query.startsWith("INSERT INTO login_tickets")) {
+        const [ticket_hash, user_id, token_version, device_id, device_name, os_version, device_secret_hmac,
+          token_scope, source_device_id, source_ip, created_at, expires_at] = args;
+        state.tickets.set(String(ticket_hash), {
+          ticket_hash: String(ticket_hash), user_id: String(user_id), token_version, device_id: String(device_id),
+          device_name: String(device_name), os_version: String(os_version), device_secret_hmac: String(device_secret_hmac || ""),
+          token_scope, source_device_id: String(source_device_id), source_ip: String(source_ip),
+          created_at, expires_at, used_at: 0
+        });
+        return { rowsWritten: 1 };
+      }
       if (query.startsWith("SELECT * FROM two_fa_login_sessions WHERE token = ?")) {
         const row = state.sessions.get(String(args[0]));
         return { toArray: () => row ? [{ ...row }] : [] };
@@ -198,6 +238,7 @@ function createHarness({ totpEnabled = true } = {}) {
         },
         async run() {
           if (query.includes("UPDATE user_login_keys SET last_used_at")) {
+            if (state.failKeyUsageUpdate) throw new Error("simulated key usage write failure");
             state.key.last_used_at = statement.args[0];
             return { meta: { changes: 1 } };
           }
@@ -303,6 +344,7 @@ test("login key without code keeps the existing TOTP challenge response", async 
   assert.equal(outcome.body.code, ERR.TWO_FA_REQUIRED);
   assert.equal(typeof outcome.body.data.two_fa_token, "string");
   assert.equal(state.sessions.size, 1);
+  assert.equal(Number(state.key.last_used_at || 0), 0);
 });
 
 test("login key endpoint fails closed when TOTP is enabled without a secret", async () => {
@@ -331,6 +373,60 @@ test("login key endpoint fails closed when TOTP is enabled without a secret", as
   assert.equal((await response.json()).code, ERR.TWO_FA_NOT_ENABLED);
   assert.equal(state.sessions.size, 0);
   assert.equal(hub.passkeySessions.size, 0);
+});
+
+test("login ticket endpoint atomically redeems a device-bound ticket once", async () => {
+  const { hub, keysPromise, state } = createHarness({ totpEnabled: false });
+  const keys = await keysPromise;
+  const auth = { userId: "user-1", deviceId: "123456", scope: "client", lockState: { locked: false } };
+  hub._authorizeSecurityOp = () => auth;
+  hub._withAuthorizedWrite = (_request, _auth, fn) => fn();
+  hub._getUserLockState = () => ({ locked: false });
+  const createContext = {
+    request: new Request("https://api.example/api/account/login-tickets/create", {
+      method: "POST",
+      headers: { "content-type": "application/json", "X-LToken": "lt_test" },
+      body: JSON.stringify({ device_id: "123456", device_secret: "device-secret-123" })
+    }),
+    url: new URL("https://api.example/api/account/login-tickets/create"),
+    pathname: "/api/account/login-tickets/create",
+    method: "POST",
+    clientIp: "127.0.0.1",
+    cfg: { ttl: {} },
+    keys,
+    now: Date.now(),
+    legacyClient: false
+  };
+  const created = await hub._handleRestrictedHttpApi(createContext);
+  assert.equal(created.status, 201);
+  const createdBody = await created.json();
+  assert.match(createdBody.data.ticket, /^lticket_[A-Za-z0-9_-]{43}$/);
+  assert.equal(state.tickets.size, 1);
+  const redeem = async () => hub._handleRestrictedHttpApi({
+    request: new Request("https://api.example/api/auth/login/ticket", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        ticket: createdBody.data.ticket,
+        device_id: "123456",
+        device_secret: "device-secret-123"
+      })
+    }),
+    url: new URL("https://api.example/api/auth/login/ticket"),
+    pathname: "/api/auth/login/ticket",
+    method: "POST",
+    clientIp: "127.0.0.1",
+    cfg: { ttl: {} },
+    keys,
+    now: Date.now(),
+    legacyClient: false
+  });
+  const redeemed = await redeem();
+  assert.equal(redeemed.status, 200);
+  assert.equal((await redeemed.json()).code, ERR.OK);
+  const replay = await redeem();
+  assert.equal(replay.status, 410);
+  assert.equal((await replay.json()).code, ERR.TICKET_EXPIRED);
 });
 
 test("login key with a TOTP code verifies the same login session and returns a session", async () => {
@@ -397,6 +493,29 @@ test("login key route accepts code, normalizes whitespace, and rejects malformed
   assert.equal((await invalid.json()).code, ERR.INVALID_OTP_FORMAT);
 });
 
+test("malformed login key plus code does not reserve an inline failure bucket", async () => {
+  const { hub, keysPromise } = createHarness({ totpEnabled: true });
+  const keys = await keysPromise;
+  const response = await hub._handleRestrictedHttpApi({
+    request: new Request("https://api.example/api/auth/login/key", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ login_key: "bad", device_id: "123456", code: "123456" })
+    }),
+    url: new URL("https://api.example/api/auth/login/key"),
+    pathname: "/api/auth/login/key",
+    method: "POST",
+    clientIp: "127.0.0.1",
+    cfg: { ttl: {} },
+    keys,
+    now: Date.now(),
+    legacyClient: false
+  });
+  assert.equal(response.status, 401);
+  assert.equal((await response.json()).code, ERR.LOGIN_KEY_INVALID);
+  assert.equal(hub.inlineTotpFailMap?.size || 0, 0);
+});
+
 test("login key plus a valid TOTP completes the existing session flow in one request", async () => {
   const { hub, helpers, keysPromise, state } = createHarness({ totpEnabled: true });
   const keys = await keysPromise;
@@ -425,6 +544,36 @@ test("login key plus a valid TOTP completes the existing session flow in one req
   assert.equal(response.status, 200);
   assert.equal((await response.json()).code, ERR.OK);
   assert.equal(state.sessions.size, 0);
+  assert.ok(Number(state.key.last_used_at || 0) > 0);
+});
+
+test("inline success remains 200 when post-session key usage bookkeeping fails", async () => {
+  const { hub, helpers, keysPromise, state } = createHarness({ totpEnabled: true });
+  const keys = await keysPromise;
+  const secret = "JBSWY3DPEHPK3PXP";
+  state.user.totp_secret_enc = await helpers.encryptField(keys.dataAesKey, secret, state.user.id);
+  state.failKeyUsageUpdate = true;
+  const response = await hub._handleRestrictedHttpApi({
+    request: new Request("https://api.example/api/auth/login/key", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        login_key: "osmk_123456789012345678901234567890",
+        device_id: "123456",
+        code: totpCode(secret)
+      })
+    }),
+    url: new URL("https://api.example/api/auth/login/key"),
+    pathname: "/api/auth/login/key",
+    method: "POST",
+    clientIp: "127.0.0.1",
+    cfg: { ttl: {} },
+    keys,
+    now: Date.now(),
+    legacyClient: false
+  });
+  assert.equal(response.status, 200);
+  assert.equal((await response.json()).code, ERR.OK);
 });
 
 test("inline TOTP failures persist across login key requests and reach CAPTCHA and expiration", async () => {
@@ -434,14 +583,14 @@ test("inline TOTP failures persist across login key requests and reach CAPTCHA a
   state.user.totp_secret_enc = await helpers.encryptField(keys.dataAesKey, secret, state.user.id);
   const wrongCode = String((Number(totpCode(secret)) + 1) % 1_000_000).padStart(6, "0");
   const cfg = { ttl: {} };
-  const makeContext = (clientIp = "127.0.0.1") => ({
+  const makeContext = (clientIp = "127.0.0.1", code = wrongCode) => ({
     request: new Request("https://api.example/api/auth/login/key", {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({
         login_key: "osmk_123456789012345678901234567890",
         device_id: "123456",
-        code: wrongCode
+        code
       })
     }),
     url: new URL("https://api.example/api/auth/login/key"),
@@ -471,6 +620,9 @@ test("inline TOTP failures persist across login key requests and reach CAPTCHA a
   const thirdBody = await thirdFailure.json();
   assert.equal(thirdBody.code, ERR.TWO_FA_INVALID);
   assert.equal(thirdBody.data.captcha_next, true);
+  const noCodeChallenge = await hub._handleRestrictedHttpApi(makeContext("127.0.0.1", undefined));
+  assert.equal(noCodeChallenge.status, 202);
+  assert.equal((await noCodeChallenge.json()).code, ERR.CAPTCHA_REQUIRED);
   const challenge = await hub._handleRestrictedHttpApi(makeContext());
   assert.equal(challenge.status, 202);
   assert.equal((await challenge.json()).code, ERR.CAPTCHA_REQUIRED);
@@ -498,6 +650,9 @@ test("inline TOTP failures persist across login key requests and reach CAPTCHA a
   const expired = await hub._handleRestrictedHttpApi(makeContext());
   assert.equal(expired.status, 410);
   assert.equal((await expired.json()).code, ERR.TWO_FA_EXPIRED);
+  const terminal = await hub._handleRestrictedHttpApi(makeContext("127.0.0.1", totpCode(secret)));
+  assert.equal(terminal.status, 410);
+  assert.equal((await terminal.json()).code, ERR.TWO_FA_EXPIRED);
 });
 
 test("inline login key attempts reserve the failure bucket before verification and defer key usage", async () => {

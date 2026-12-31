@@ -44,3 +44,9 @@ See the [deployment guide](./deploy/README.md) — two ways to deploy, pick one:
 
 - [Osmium](https://github.com/OsmiumRemote/Osmium) — Windows / Android / HarmonyOS NEXT clients
 - [OsmiumWeb](https://github.com/OsmiumRemote/OsmiumWeb) — zero-install web client
+
+## Short-lived login tickets
+
+An already authenticated device can call POST /api/account/login-tickets/create to create a short-lived, single-use ticket. The request may bind a target device_id, device_secret, device name, and OS version. Creation returns only the short-lived ticket and its lifetime, never a long-lived login key or session token.
+
+The client redeems it with POST /api/auth/login/ticket. The server stores only a SHA-256 ticket digest and atomically consumes it after checking expiry, device binding, and the account token version. A successful redemption returns the normal session data, while replay returns TICKET_EXPIRED.

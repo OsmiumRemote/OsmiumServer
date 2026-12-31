@@ -4,7 +4,7 @@ import { createCipheriv, createDecipheriv, createHmac, randomBytes } from "node:
 const privateTables = new Set([
     "ltoken_sessions", "challenges", "challenge_results", "result_tickets", "otp_codes",
     "active_sessions", "pending_sessions", "qr_login_sessions", "oauth_login_sessions",
-    "totp_setup_sessions", "two_fa_login_sessions", "recovery_lookup_sessions"
+    "totp_setup_sessions", "two_fa_login_sessions", "recovery_lookup_sessions", "login_tickets"
 ]);
 const privateFormat = "state:sealed:v1";
 
@@ -252,6 +252,18 @@ const TABLE_SPECS = Object.freeze({
         },
         ttlCol: "expires_at",
         defaultTtlMs: 10 * 60 * 1000
+    },
+    login_tickets: {
+        backend: "redis",
+        pk: ["ticket_hash"],
+        cols: [
+            "ticket_hash", "user_id", "token_version", "device_id", "device_name",
+            "os_version", "device_secret_hmac", "token_scope", "source_device_id",
+            "source_ip", "created_at", "expires_at", "used_at"
+        ],
+        defaults: { token_scope: "client", device_secret_hmac: "", used_at: 0 },
+        ttlCol: "expires_at",
+        defaultTtlMs: 2 * 60 * 1000
     },
     recovery_lookup_sessions: {
         backend: "redis",

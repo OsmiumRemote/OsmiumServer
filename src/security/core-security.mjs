@@ -583,6 +583,19 @@ export function createCoreSecurity(dependencies) {
       tokenScope: scope, deviceSecretHmac: String(sess.device_secret_hmac || ""), authorize
     });
     if (!result.ok) return { status: result.status, body: { ok: false, code: result.code } };
+    if (sess.login_method === "login_key" && sess.login_key_id) {
+      try {
+        await hub._execD1(
+          tracker,
+          async () => tracker.recordResult(
+            await hub.env.DB.prepare("UPDATE user_login_keys SET last_used_at = ? WHERE id = ? AND user_id = ?")
+              .bind(Date.now(), String(sess.login_key_id), String(user.id)).run()
+          )
+        );
+      } catch (error) {
+        console.warn("[LoginTicket] login key usage update failed after issued session", diagnosticLabel(error));
+      }
+    }
     return { status: 200, body: { ok: true, code: ERR.OK, data: result.data } };
   }
 
@@ -775,6 +788,7 @@ export function createCoreSecurity(dependencies) {
         .bind(grant.id, user.id, grant.prefix ?? passkeyPrefix).first()
     ));
     if (!row) throw new AppError(410, ERR.TWO_FA_EXPIRED);
+    if (session.login_method === "login_key") session.login_key_id = String(grant.id);
   }
 
   async function passkeyRows(hub, tracker, keys, id) {
@@ -2721,6 +2735,10 @@ ${footer ? `<p style="margin:34px 0 0;color:#686868;font-size:13px;line-height:1
   var DEFAULT_DAILY_CAPTCHA_STEP = 50_000;
 
   var LOGIN_KEY_MAX_COUNT = 10;
+
+  var LOGIN_TICKET_TTL_MS = 2 * 60 * 1e3;
+
+  var LOGIN_TICKET_MAX_ACTIVE = 8;
 
   var TWO_FA_CAPTCHA_THRESHOLD = 3;
 
@@ -5682,6 +5700,9 @@ ${footer ? `<p style="margin:34px 0 0;color:#686868;font-size:13px;line-height:1
         }
         const loginTokenScope = payload.tokenScope === "web" || isWebOsVersion(payload.osVersion) ? "web" : "client";
         const loginDevSecretHmac = String(payload.deviceSecretHmac || "");
+        if (Boolean(user.totp_enabled) && !user.totp_secret_enc) {
+          return { status: 409, body: { ok: false, code: ERR.TWO_FA_NOT_ENABLED } };
+        }
         if (Boolean(user.totp_enabled) && user.totp_secret_enc) {
           const twoFaToken = toBase64Url(randomBytes(24));
           const expiresAt = now + TWO_FA_LOGIN_TTL_MS;
@@ -6427,6 +6448,9 @@ ${footer ? `<p style="margin:34px 0 0;color:#686868;font-size:13px;line-height:1
         return { ok: false, concurrent: true, bucket, failures: current.failures, previousFailures: current.failures, expires: current.expires };
       }
       const previousFailures = Math.min(12, Number(current.failures || 0));
+      if (previousFailures >= 12) {
+        return { ok: false, terminal: true, bucket, failures: previousFailures, previousFailures, expires: current.expires };
+      }
       const entry = {
         failures: Math.min(12, previousFailures + 1),
         previousFailures,
@@ -6535,6 +6559,94 @@ ${footer ? `<p style="margin:34px 0 0;color:#686868;font-size:13px;line-height:1
       return { ok: false, status: 400, code: ERR.EMAIL_MISMATCH };
     },
 
+    async _createLoginTicket(tracker, keys, auth, parsed, clientIp) {
+      const now = Date.now();
+      const user = await securityUser(this, tracker, auth.userId);
+      if (user.totp_enabled && !user.totp_secret_enc) return errJson(409, ERR.TWO_FA_NOT_ENABLED);
+      const scope = auth.scope === "web" ? "web" : "client";
+      const suppliedDeviceId = parsed.device_id === void 0 ? String(auth.deviceId || "000000") : requireValidDeviceId(parsed.device_id);
+      const rawName = requireOptionalString(parsed.device_name);
+      const rawOs = requireOptionalString(parsed.os_version);
+      const deviceName = sanitizeDeviceText(rawName, scope === "web" ? "Osmium Web" : "Osmium PC", 64);
+      const osVersion = scope === "web" ? "Web" : sanitizeDeviceText(rawOs, "Windows", 64);
+      const rawSecret = scope === "web" ? "" : requireOptionalDeviceSecret(parsed.device_secret);
+      const deviceSecretHmac = rawSecret ? await hmacHex(keys.authPepperKey, rawSecret) : "";
+      const active = this.ctx.storage.sql.exec(
+        "SELECT ticket_hash FROM login_tickets WHERE user_id = ? AND expires_at > ? AND used_at = 0",
+        auth.userId,
+        now
+      ).toArray();
+      if (active.length >= LOGIN_TICKET_MAX_ACTIVE) {
+        return errJson(429, ERR.RATE_LIMITED);
+      }
+      const ticket = "lticket_" + toBase64Url(randomBytes(32));
+      const ticketHash = createHash("sha256").update(ticket).digest("hex");
+      const expiresAt = now + LOGIN_TICKET_TTL_MS;
+      this.ctx.storage.sql.exec("DELETE FROM login_tickets WHERE expires_at <= ?", now);
+      this.ctx.storage.sql.exec(
+        "INSERT INTO login_tickets (ticket_hash, user_id, token_version, device_id, device_name, os_version, device_secret_hmac, token_scope, source_device_id, source_ip, created_at, expires_at, used_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)",
+        ticketHash,
+        auth.userId,
+        user.token_version,
+        suppliedDeviceId,
+        deviceName,
+        osVersion,
+        deviceSecretHmac,
+        scope,
+        String(auth.deviceId || "000000"),
+        String(clientIp || "unknown").slice(0, 64),
+        now,
+        expiresAt
+      );
+      return okJson(ERR.OK, { ticket, expires_in: Math.ceil((expiresAt - now) / 1000) }, 201);
+    },
+
+    async _redeemLoginTicket(tracker, cfg, keys, parsed, clientIp) {
+      const now = Date.now();
+      const rawTicket = typeof parsed.ticket === "string" ? parsed.ticket.trim() : "";
+      if (!/^lticket_[A-Za-z0-9_-]{43}$/.test(rawTicket)) return errJson(400, ERR.INVALID_INPUT);
+      const ticketHash = createHash("sha256").update(rawTicket).digest("hex");
+      const rows = this.ctx.storage.sql.exec("SELECT * FROM login_tickets WHERE ticket_hash = ?", ticketHash).toArray();
+      if (!rows.length || Number(rows[0].used_at || 0) !== 0 || Number(rows[0].expires_at) <= now) {
+        return errJson(410, ERR.TICKET_EXPIRED);
+      }
+      const row = rows[0];
+      const requestedDeviceId = parsed.device_id === void 0 ? String(row.device_id || "000000") : requireValidDeviceId(parsed.device_id);
+      if (requestedDeviceId !== String(row.device_id || "000000")) return errJson(403, ERR.FORBIDDEN);
+      if (parsed.device_name !== void 0 && sanitizeDeviceText(requireOptionalString(parsed.device_name), "", 64) !== String(row.device_name || "")) {
+        return errJson(403, ERR.FORBIDDEN);
+      }
+      if (parsed.os_version !== void 0 && sanitizeDeviceText(requireOptionalString(parsed.os_version), "", 64) !== String(row.os_version || "")) {
+        return errJson(403, ERR.FORBIDDEN);
+      }
+      const rawSecret = requireOptionalDeviceSecret(parsed.device_secret);
+      const suppliedSecretHmac = rawSecret ? await hmacHex(keys.authPepperKey, rawSecret) : "";
+      if (!timingSafeEqualStr(String(row.device_secret_hmac || ""), suppliedSecretHmac)) return errJson(403, ERR.FORBIDDEN);
+      const consumed = this.ctx.storage.sql.exec(
+        "UPDATE login_tickets SET used_at = ? WHERE ticket_hash = ? AND used_at = 0 AND expires_at > ?",
+        now,
+        ticketHash,
+        now
+      );
+      if (!Number(consumed.rowsWritten || 0)) return errJson(410, ERR.TICKET_EXPIRED);
+      const user = await securityUser(this, tracker, String(row.user_id));
+      if (String(user.token_version) !== String(row.token_version)) return errJson(410, ERR.TICKET_EXPIRED);
+      if (user.totp_enabled && !user.totp_secret_enc) return errJson(409, ERR.TWO_FA_NOT_ENABLED);
+      const sessRes = await this._issueSessionForDevice(tracker, cfg, keys, user, {
+        agreementsAccepted: true,
+        deviceId: String(row.device_id || "000000"),
+        deviceName: String(row.device_name || "Osmium PC"),
+        osVersion: String(row.os_version || "Windows"),
+        ip: clientIp,
+        eventType: "login_ticket",
+        loginMethod: "login_ticket",
+        tokenScope: String(row.token_scope || "client") === "web" ? "web" : "client",
+        deviceSecretHmac: String(row.device_secret_hmac || "")
+      });
+      if (!sessRes.ok) return errJson(sessRes.status, sessRes.code);
+      return okJson(ERR.OK, sessRes.data, 200);
+    },
+
     async _verifyLoginKeyAndIssueSession(tracker, cfg, keys, {
       legacyClient, loginKey, deviceId, deviceName, osVersion, clientIp,
       tokenScope = "client", deviceSecretHmac = "", code, loginKeyHmac = "", inlineAttempt = null
@@ -6547,10 +6659,6 @@ ${footer ? `<p style="margin:34px 0 0;color:#686868;font-size:13px;line-height:1
       const hasCode = code !== void 0;
       const keyHmac = String(loginKeyHmac || "") || await hmacHex(keys.authPepperKey, trimmed);
       let attempt = inlineAttempt;
-      if (hasCode && !attempt) {
-        attempt = this._beginInlineTotpFailure(keyHmac, clientIp);
-        if (!attempt.ok) return { status: 409, body: { ok: false, code: ERR.CONCURRENT_OPERATION } };
-      }
       let outcome = null;
       let attemptToken = "";
       const finish = result => {
@@ -6567,6 +6675,14 @@ ${footer ? `<p style="margin:34px 0 0;color:#686868;font-size:13px;line-height:1
       if (!keyRow || !keyRow.user_id) {
         this._recordLoginKeyFailure(clientIp, now);
         return finish({ status: 401, body: { ok: false, code: ERR.LOGIN_KEY_INVALID } });
+      }
+      if (hasCode && !attempt) {
+        attempt = this._beginInlineTotpFailure(keyHmac, clientIp);
+        if (!attempt.ok) {
+          return finish(attempt.terminal
+            ? { status: 410, body: { ok: false, code: ERR.TWO_FA_EXPIRED } }
+            : { status: 409, body: { ok: false, code: ERR.CONCURRENT_OPERATION } });
+        }
       }
       const user = await this._execD1(
         tracker,
@@ -6602,8 +6718,9 @@ ${footer ? `<p style="margin:34px 0 0;color:#686868;font-size:13px;line-height:1
         const token = toBase64Url(randomBytes(24));
         const expires = sessionNow + TWO_FA_LOGIN_TTL_MS;
         const scope = tokenScope === "web" || isWebOsVersion(osVersion) ? "web" : "client";
-        const priorFailures = hasCode ? Number(attempt?.previousFailures || 0) : 0;
-        await (hasCode ? Promise.resolve() : markKeyUsed());
+        const priorFailures = hasCode
+          ? Number(attempt?.previousFailures || 0)
+          : Number(this._getInlineTotpFailure(keyHmac, clientIp).failures || 0);
         this.ctx.storage.sql.exec("DELETE FROM two_fa_login_sessions WHERE expires_at <= ?", sessionNow);
         this.ctx.storage.sql.exec(
           "INSERT INTO two_fa_login_sessions (login_method, token, user_id, device_id, device_name, os_version, ip, failed_attempts, captcha_required, token_scope, device_secret_hmac, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
@@ -6614,7 +6731,6 @@ ${footer ? `<p style="margin:34px 0 0;color:#686868;font-size:13px;line-height:1
         attemptToken = token;
         if (hasCode) {
           const verified = await this._verifyTwoFaLoginCode(tracker, cfg, keys, token, code, legacyClient, sessionNow);
-          if (verified.status === 200 && verified.body?.code === ERR.OK) await markKeyUsed();
           return finish(verified);
         }
         return finish({ status: 202, body: { ok: true, code: ERR.TWO_FA_REQUIRED,
@@ -6633,7 +6749,11 @@ ${footer ? `<p style="margin:34px 0 0;color:#686868;font-size:13px;line-height:1
       if (!sessRes.ok) {
         return finish({ status: sessRes.status, body: { ok: false, code: sessRes.code } });
       }
-      await markKeyUsed();
+      try {
+        await markKeyUsed();
+      } catch (error) {
+        console.warn("[LoginTicket] login key usage update failed after issued session", diagnosticLabel(error));
+      }
       return finish({
         status: 200,
         body: {
@@ -7942,6 +8062,22 @@ ${footer ? `<p style="margin:34px 0 0;color:#686868;font-size:13px;line-height:1
           const oauthTokenScope = platform === "web" || isWebOsVersion(sessRow.os_version) ? "web" : "client";
           const loginIp = String((oauthTokenScope === "web" ? clientIp : sessRow.ip) || clientIp || "unknown").slice(0, 64);
           const oauthDevSecretHmac = String(sessRow.device_secret_hmac || "");
+          if (Boolean(userRow.totp_enabled) && !userRow.totp_secret_enc) {
+            this.ctx.storage.sql.exec(
+              "UPDATE oauth_login_sessions SET status = 'failed', error_code = ? WHERE state = ?",
+              ERR.TWO_FA_NOT_ENABLED,
+              state
+            );
+            return callbackResult({
+              ok: false,
+              provider: cbProvider,
+              platform,
+              state,
+              intent,
+              clearBindCookie: true,
+              message: "该账号的两步验证配置不完整，请联系管理员后重试"
+            });
+          }
           if (Boolean(userRow.totp_enabled) && userRow.totp_secret_enc) {
             const twoFaToken = toBase64Url(randomBytes(24));
             const twoFaExpiresAt = now + TWO_FA_LOGIN_TTL_MS;
@@ -8209,6 +8345,17 @@ ${footer ? `<p style="margin:34px 0 0;color:#686868;font-size:13px;line-height:1
         }
         return okJson(ERR.OK);
       }
+      if (pathname === "/api/auth/login/ticket" && method === "POST") {
+        this._preFlightCheck(cfg, "auth_ticket:" + clientIp, 30, 15 * 6e4, now);
+        const { parsed } = await readJsonBody(request, 4096);
+        validateAuthBody(parsed, ["ticket", "device_id", "device_name", "os_version", "device_secret"]);
+        const tracker = new D1UsageTracker();
+        try {
+          return await this._redeemLoginTicket(tracker, cfg, keys, parsed, clientIp);
+        } finally {
+          this._recordTracker(tracker, false);
+        }
+      }
       if (pathname === "/api/auth/login" && method === "POST") {
         this._preFlightCheck(cfg, `auth:${clientIp}`, 30, 15 * 6e4, now);
         const {
@@ -8336,10 +8483,11 @@ ${footer ? `<p style="margin:34px 0 0;color:#686868;font-size:13px;line-height:1
         const osVersion = keyTokenScope === "web" ? "Web" : rawKeyOs;
         const keyRawDevSecret = keyTokenScope === "web" ? "" : requireOptionalDeviceSecret(parsed.device_secret);
         const keyDevSecretHmac = keyRawDevSecret ? await hmacHex(keys.authPepperKey, keyRawDevSecret) : "";
-        const inlineKeyHmac = loginCode === void 0 ? "" : await hmacHex(keys.authPepperKey, loginKey);
+        const inlineKeyHmac = await hmacHex(keys.authPepperKey, loginKey);
         const inlineFailure = this._getInlineTotpFailure(inlineKeyHmac, clientIp);
-        const inlineTotpCaptchaRequired = loginCode !== void 0 &&
-          Number(inlineFailure.failures || 0) >= TWO_FA_CAPTCHA_THRESHOLD;
+        if (inlineFailure.pending) return errJson(409, ERR.CONCURRENT_OPERATION);
+        if (Number(inlineFailure.failures || 0) >= 12) return errJson(410, ERR.TWO_FA_EXPIRED);
+        const inlineTotpCaptchaRequired = Number(inlineFailure.failures || 0) >= TWO_FA_CAPTCHA_THRESHOLD;
         const loginKeyCaptchaRequired = this._checkLoginKeyNeedsCaptcha(clientIp, now);
         if (loginKeyCaptchaRequired || inlineTotpCaptchaRequired) {
           return await this._challengeOrExecute(
@@ -8363,8 +8511,6 @@ ${footer ? `<p style="margin:34px 0 0;color:#686868;font-size:13px;line-height:1
             now
           );
         }
-        const inlineAttempt = loginCode === void 0 ? null : this._beginInlineTotpFailure(inlineKeyHmac, clientIp);
-        if (inlineAttempt && !inlineAttempt.ok) return errJson(409, ERR.CONCURRENT_OPERATION);
         const tracker = new D1UsageTracker();
         try {
           const outcome = await this._verifyLoginKeyAndIssueSession(tracker, cfg, keys, {
@@ -8377,8 +8523,7 @@ ${footer ? `<p style="margin:34px 0 0;color:#686868;font-size:13px;line-height:1
             tokenScope: keyTokenScope,
             deviceSecretHmac: keyDevSecretHmac,
             code: loginCode,
-            loginKeyHmac: inlineKeyHmac,
-            inlineAttempt
+            loginKeyHmac: inlineKeyHmac
           }, now);
           return new Response(JSON.stringify(outcome.body), {
             status: outcome.status,
@@ -8912,6 +9057,9 @@ ${footer ? `<p style="margin:34px 0 0;color:#686868;font-size:13px;line-height:1
           const codeHash = await hmacHex(keys.authPepperKey, `${scopeKey}:${code}`);
           const otpCheck = this._verifyAndConsumeOtp(scopeKey, codeHash, now);
           if (!otpCheck.ok) return errJson(otpCheck.status, otpCheck.code);
+          if (Boolean(user.totp_enabled) && !user.totp_secret_enc) {
+            return errJson(409, ERR.TWO_FA_NOT_ENABLED);
+          }
           this.ctx.storage.sql.exec("DELETE FROM recovery_lookup_sessions WHERE token = ?", recoveryToken);
           const effDeviceName = sanitizeDeviceText(rawDevName, tokenScope === "web" ? "Osmium Web" : "Osmium PC", 64);
           const effOsVersion = tokenScope === "web" ? "Web" : sanitizeDeviceText(rawOsVer, "Windows", 64);
@@ -10431,6 +10579,25 @@ ${footer ? `<p style="margin:34px 0 0;color:#686868;font-size:13px;line-height:1
               this._recordTracker(tracker, false);
             }
           });
+        }
+        if (pathname === "/api/account/login-tickets/create" && method === "POST") {
+          const auth = this._authorizeSecurityOp(request, cfg, {
+            rateKey: "acct_login_ticket_create:" + clientIp,
+            rateMax: 20,
+            rateWindowMs: 15 * 6e4,
+            requireUnlocked: true,
+            allowWebScope: true
+          });
+          const { parsed } = await readJsonBody(request, 4096);
+          validateAuthBody(parsed, ["device_id", "device_name", "os_version", "device_secret"]);
+          const tracker = new D1UsageTracker();
+          try {
+            return await this._withAuthorizedWrite(request, auth, async () =>
+              this._createLoginTicket(tracker, keys, auth, parsed, clientIp)
+            );
+          } finally {
+            this._recordTracker(tracker, false);
+          }
         }
         if (pathname === "/api/account/login-keys" && method === "GET") {
           const auth = this._authorizeSecurityOp(request, cfg, {
