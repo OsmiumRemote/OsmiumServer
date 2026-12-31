@@ -6392,6 +6392,46 @@ ${footer ? `<p style="margin:34px 0 0;color:#686868;font-size:13px;line-height:1
       return prev.length >= LOGIN_KEY_FAIL_CAPTCHA_THRESHOLD;
     },
 
+    _inlineTotpFailureKey(keyHmac, clientIp) {
+      const normalizedKey = String(keyHmac || "");
+      const normalizedIp = clientIp && clientIp !== "unknown" ? String(clientIp) : "unknown";
+      return `${normalizedKey}:${normalizedIp}`;
+    },
+
+    _getInlineTotpFailure(keyHmac, clientIp, now = Date.now()) {
+      if (!keyHmac || !this.inlineTotpFailMap) return { failures: 0, expires: 0 };
+      const bucket = this._inlineTotpFailureKey(keyHmac, clientIp);
+      const entry = this.inlineTotpFailMap.get(bucket);
+      if (!entry || Number(entry.expires || 0) <= now) {
+        this.inlineTotpFailMap.delete(bucket);
+        return { failures: 0, expires: 0 };
+      }
+      return entry;
+    },
+
+    _recordInlineTotpFailure(keyHmac, clientIp, now = Date.now()) {
+      if (!keyHmac) return { failures: 0, expires: 0 };
+      if (!this.inlineTotpFailMap) this.inlineTotpFailMap = new Map();
+      if (this.inlineTotpFailMap.size > 4096) {
+        for (const [bucket, entry] of this.inlineTotpFailMap) {
+          if (Number(entry.expires || 0) <= now) this.inlineTotpFailMap.delete(bucket);
+        }
+        evictOldestEntries(this.inlineTotpFailMap, 4096);
+      }
+      const bucket = this._inlineTotpFailureKey(keyHmac, clientIp);
+      const current = this._getInlineTotpFailure(keyHmac, clientIp, now);
+      const entry = {
+        failures: Math.min(12, Number(current.failures || 0) + 1),
+        expires: now + TWO_FA_LOGIN_TTL_MS
+      };
+      this.inlineTotpFailMap.set(bucket, entry);
+      return entry;
+    },
+
+    _clearInlineTotpFailure(keyHmac, clientIp) {
+      this.inlineTotpFailMap?.delete(this._inlineTotpFailureKey(keyHmac, clientIp));
+    },
+
     _recordLoginKeyFailure(clientIp, now = Date.now()) {
       if (!this.loginKeyFailMap) this.loginKeyFailMap = new Map();
       const bucket = clientIp && clientIp !== "unknown" ? clientIp : "unknown";
@@ -6491,8 +6531,9 @@ ${footer ? `<p style="margin:34px 0 0;color:#686868;font-size:13px;line-height:1
         this.loginKeyFailMap.delete(clientIp);
       }
       const hasCode = code !== void 0;
-      if (hasCode && (!user.totp_enabled || !user.totp_secret_enc)) {
-        return { status: 409, body: { ok: false, code: ERR.TWO_FA_NOT_ENABLED } };
+      if (!user.totp_enabled || !user.totp_secret_enc) {
+        this._clearInlineTotpFailure(keyHmac, clientIp);
+        if (hasCode) return { status: 409, body: { ok: false, code: ERR.TWO_FA_NOT_ENABLED } };
       }
       if (user.totp_enabled) {
         const grants = boundedChallenges(this, "passkeySessions", now);
@@ -6500,14 +6541,27 @@ ${footer ? `<p style="margin:34px 0 0;color:#686868;font-size:13px;line-height:1
         const token = toBase64Url(randomBytes(24));
         const expires = now + TWO_FA_LOGIN_TTL_MS;
         const scope = tokenScope === "web" || isWebOsVersion(osVersion) ? "web" : "client";
+        const inlineFailure = this._getInlineTotpFailure(keyHmac, clientIp, now);
+        const priorFailures = Number(inlineFailure.failures || 0);
         this.ctx.storage.sql.exec("DELETE FROM two_fa_login_sessions WHERE expires_at <= ?", now);
         this.ctx.storage.sql.exec(
-          "INSERT INTO two_fa_login_sessions (login_method, token, user_id, device_id, device_name, os_version, ip, failed_attempts, captcha_required, token_scope, device_secret_hmac, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?, ?, ?)",
-          "login_key", token, user.id, deviceId, deviceName, osVersion, clientIp, scope, deviceSecretHmac, now, expires
+          "INSERT INTO two_fa_login_sessions (login_method, token, user_id, device_id, device_name, os_version, ip, failed_attempts, captcha_required, token_scope, device_secret_hmac, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+          "login_key", token, user.id, deviceId, deviceName, osVersion, clientIp, priorFailures,
+          priorFailures >= TWO_FA_CAPTCHA_THRESHOLD ? 1 : 0, scope, deviceSecretHmac, now, expires
         );
         grants.set(token, { owner: user.id, id: keyRow.id, prefix: keyRow.key_prefix, version: user.token_version, expires });
         if (hasCode) {
-          return await this._verifyTwoFaLoginCode(tracker, cfg, keys, token, code, legacyClient, now);
+          const outcome = await this._verifyTwoFaLoginCode(tracker, cfg, keys, token, code, legacyClient, now);
+          if (outcome.body?.code === ERR.TWO_FA_INVALID) {
+            const current = this.ctx.storage.sql.exec(
+              "SELECT failed_attempts FROM two_fa_login_sessions WHERE token = ?", token
+            ).toArray();
+            if (current.length) this._recordInlineTotpFailure(keyHmac, clientIp, now);
+            else this._clearInlineTotpFailure(keyHmac, clientIp);
+          } else if (outcome.body?.code === ERR.OK || outcome.body?.code === ERR.TWO_FA_EXPIRED) {
+            this._clearInlineTotpFailure(keyHmac, clientIp);
+          }
+          return outcome;
         }
         return { status: 202, body: { ok: true, code: ERR.TWO_FA_REQUIRED,
           data: { two_fa_token: token, expires_in: TWO_FA_LOGIN_TTL_MS / 1000 } } };
@@ -8224,7 +8278,11 @@ ${footer ? `<p style="margin:34px 0 0;color:#686868;font-size:13px;line-height:1
         const osVersion = keyTokenScope === "web" ? "Web" : rawKeyOs;
         const keyRawDevSecret = keyTokenScope === "web" ? "" : requireOptionalDeviceSecret(parsed.device_secret);
         const keyDevSecretHmac = keyRawDevSecret ? await hmacHex(keys.authPepperKey, keyRawDevSecret) : "";
-        if (this._checkLoginKeyNeedsCaptcha(clientIp, now)) {
+        const inlineKeyHmac = loginCode === void 0 ? "" : await hmacHex(keys.authPepperKey, loginKey);
+        const inlineFailure = this._getInlineTotpFailure(inlineKeyHmac, clientIp, now);
+        const inlineTotpCaptchaRequired = loginCode !== void 0 &&
+          Number(inlineFailure.failures || 0) >= TWO_FA_CAPTCHA_THRESHOLD;
+        if (this._checkLoginKeyNeedsCaptcha(clientIp, now) || inlineTotpCaptchaRequired) {
           return await this._challengeOrExecute(
             url.origin,
             cfg,

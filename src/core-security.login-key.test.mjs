@@ -5,6 +5,7 @@ import { createCoreSecurity } from "./security/core-security.mjs";
 
 const ERR = Object.freeze({
   OK: 0,
+  CAPTCHA_REQUIRED: 100,
   INVALID_INPUT: 1001,
   INVALID_OTP_FORMAT: 1006,
   FORBIDDEN: 2001,
@@ -160,11 +161,11 @@ function createHarness({ totpEnabled = true } = {}) {
       }
       if (query.startsWith("INSERT INTO two_fa_login_sessions")) {
         const [login_method, token, user_id, device_id, device_name, os_version, ip,
-          token_scope, device_secret_hmac, created_at, expires_at] = args;
+          failed_attempts, captcha_required, token_scope, device_secret_hmac, created_at, expires_at] = args;
         state.sessions.set(String(token), {
           login_method, token: String(token), user_id: String(user_id), device_id: String(device_id),
           device_name: String(device_name), os_version: String(os_version), ip: String(ip),
-          failed_attempts: 0, captcha_required: 0, token_scope, device_secret_hmac,
+          failed_attempts: Number(failed_attempts || 0), captcha_required: Number(captcha_required || 0), token_scope, device_secret_hmac,
           created_at, expires_at
         });
         return { rowsWritten: 1 };
@@ -396,6 +397,79 @@ test("login key plus a valid TOTP completes the existing session flow in one req
   assert.equal(response.status, 200);
   assert.equal((await response.json()).code, ERR.OK);
   assert.equal(state.sessions.size, 0);
+});
+
+test("inline TOTP failures persist across login key requests and reach CAPTCHA and expiration", async () => {
+  const { hub, helpers, keysPromise, state } = createHarness({ totpEnabled: true });
+  const keys = await keysPromise;
+  const secret = "JBSWY3DPEHPK3PXP";
+  state.user.totp_secret_enc = await helpers.encryptField(keys.dataAesKey, secret, state.user.id);
+  const wrongCode = String((Number(totpCode(secret)) + 1) % 1_000_000).padStart(6, "0");
+  const cfg = { ttl: {} };
+  const makeContext = (clientIp = "127.0.0.1") => ({
+    request: new Request("https://api.example/api/auth/login/key", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        login_key: "osmk_123456789012345678901234567890",
+        device_id: "123456",
+        code: wrongCode
+      })
+    }),
+    url: new URL("https://api.example/api/auth/login/key"),
+    pathname: "/api/auth/login/key",
+    method: "POST",
+    clientIp,
+    cfg,
+    keys,
+    now: Date.now(),
+    legacyClient: false
+  });
+  let challengePayload;
+  hub._challengeOrExecute = async (_origin, _cfg, _keys, _action, payload) => {
+    challengePayload = payload;
+    return jsonResponse(202, { ok: true, code: ERR.CAPTCHA_REQUIRED, data: { challenge: true } });
+  };
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    const response = await hub._handleRestrictedHttpApi(makeContext());
+    assert.equal(response.status, 401);
+    assert.equal((await response.json()).code, ERR.TWO_FA_INVALID);
+  }
+  const differentIp = await hub._handleRestrictedHttpApi(makeContext("127.0.0.2"));
+  assert.equal(differentIp.status, 401);
+  assert.equal((await differentIp.json()).code, ERR.TWO_FA_INVALID);
+  const thirdFailure = await hub._handleRestrictedHttpApi(makeContext());
+  assert.equal(thirdFailure.status, 401);
+  const thirdBody = await thirdFailure.json();
+  assert.equal(thirdBody.code, ERR.TWO_FA_INVALID);
+  assert.equal(thirdBody.data.captcha_next, true);
+  const challenge = await hub._handleRestrictedHttpApi(makeContext());
+  assert.equal(challenge.status, 202);
+  assert.equal((await challenge.json()).code, ERR.CAPTCHA_REQUIRED);
+  assert.equal(challengePayload.code, wrongCode);
+
+  hub._challengeOrExecute = async (_origin, challengeCfg, challengeKeys, action, payload) => {
+    const outcome = await hub._verifyLoginKeyAndIssueSession(new TestTracker(), challengeCfg, challengeKeys, {
+      legacyClient: payload.legacyClient,
+      loginKey: payload.loginKey,
+      deviceId: payload.deviceId,
+      deviceName: payload.deviceName,
+      osVersion: payload.osVersion,
+      clientIp: payload.ip,
+      tokenScope: payload.tokenScope,
+      deviceSecretHmac: payload.deviceSecretHmac,
+      code: payload.code
+    });
+    return jsonResponse(outcome.status, outcome.body);
+  };
+  for (let attempt = 4; attempt <= 11; attempt++) {
+    const response = await hub._handleRestrictedHttpApi(makeContext());
+    assert.equal(response.status, 401);
+    assert.equal((await response.json()).code, ERR.TWO_FA_INVALID);
+  }
+  const expired = await hub._handleRestrictedHttpApi(makeContext());
+  assert.equal(expired.status, 410);
+  assert.equal((await expired.json()).code, ERR.TWO_FA_EXPIRED);
 });
 
 async function createTotpSessionHarness() {
