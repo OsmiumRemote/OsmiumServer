@@ -259,9 +259,9 @@ const TABLE_SPECS = Object.freeze({
         cols: [
             "ticket_hash", "user_id", "token_version", "device_id", "device_name",
             "os_version", "device_secret_hmac", "token_scope", "source_device_id",
-            "source_ip", "created_at", "expires_at", "used_at"
+            "source_ip", "created_at", "expires_at", "used_at", "consuming_at"
         ],
-        defaults: { token_scope: "client", device_secret_hmac: "", used_at: 0 },
+        defaults: { token_scope: "client", device_secret_hmac: "", used_at: 0, consuming_at: 0 },
         ttlCol: "expires_at",
         defaultTtlMs: 2 * 60 * 1000
     },
