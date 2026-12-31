@@ -6149,7 +6149,8 @@ ${footer ? `<p style="margin:34px 0 0;color:#686868;font-size:13px;line-height:1
           osVersion: String(payload.osVersion || "Windows"),
           clientIp: String(payload.ip || "unknown"),
           tokenScope: payload.tokenScope === "web" ? "web" : "client",
-          deviceSecretHmac: String(payload.deviceSecretHmac || "")
+          deviceSecretHmac: String(payload.deviceSecretHmac || ""),
+          code: payload.code
         }, now);
       }
       if (action === "login_key_send_code") {
@@ -6451,7 +6452,7 @@ ${footer ? `<p style="margin:34px 0 0;color:#686868;font-size:13px;line-height:1
       return { ok: false, status: 400, code: ERR.EMAIL_MISMATCH };
     },
 
-    async _verifyLoginKeyAndIssueSession(tracker, cfg, keys, { legacyClient, loginKey, deviceId, deviceName, osVersion, clientIp, tokenScope = "client", deviceSecretHmac = "" }, now = Date.now()) {
+    async _verifyLoginKeyAndIssueSession(tracker, cfg, keys, { legacyClient, loginKey, deviceId, deviceName, osVersion, clientIp, tokenScope = "client", deviceSecretHmac = "", code }, now = Date.now()) {
       const trimmed = String(loginKey || "").trim();
       if (!trimmed.startsWith("osmk_") || trimmed.length < 24 || trimmed.length > 128) {
         this._recordLoginKeyFailure(clientIp, now);
@@ -6489,6 +6490,10 @@ ${footer ? `<p style="margin:34px 0 0;color:#686868;font-size:13px;line-height:1
       if (this.loginKeyFailMap && clientIp) {
         this.loginKeyFailMap.delete(clientIp);
       }
+      const hasCode = code !== void 0;
+      if (hasCode && (!user.totp_enabled || !user.totp_secret_enc)) {
+        return { status: 409, body: { ok: false, code: ERR.TWO_FA_NOT_ENABLED } };
+      }
       if (user.totp_enabled) {
         const grants = boundedChallenges(this, "passkeySessions", now);
         if (grants.size >= 4096) throw new AppError(429, ERR.RATE_LIMITED);
@@ -6501,6 +6506,9 @@ ${footer ? `<p style="margin:34px 0 0;color:#686868;font-size:13px;line-height:1
           "login_key", token, user.id, deviceId, deviceName, osVersion, clientIp, scope, deviceSecretHmac, now, expires
         );
         grants.set(token, { owner: user.id, id: keyRow.id, prefix: keyRow.key_prefix, version: user.token_version, expires });
+        if (hasCode) {
+          return await this._verifyTwoFaLoginCode(tracker, cfg, keys, token, code, legacyClient, now);
+        }
         return { status: 202, body: { ok: true, code: ERR.TWO_FA_REQUIRED,
           data: { two_fa_token: token, expires_in: TWO_FA_LOGIN_TTL_MS / 1000 } } };
       }
@@ -8196,10 +8204,16 @@ ${footer ? `<p style="margin:34px 0 0;color:#686868;font-size:13px;line-height:1
         const {
           parsed
         } = await readJsonBody(request, 8192);
-        validateAuthBody(parsed, ["login_key", "device_id", "device_name", "os_version", "device_secret"]);
+        validateAuthBody(parsed, ["login_key", "device_id", "device_name", "os_version", "device_secret", "code"]);
         const loginKey = typeof parsed.login_key === "string" ? parsed.login_key.trim() : "";
         if (!loginKey || loginKey.length > 128) {
           return errJson(401, ERR.LOGIN_KEY_INVALID);
+        }
+        let loginCode;
+        if (parsed.code !== void 0) {
+          if (typeof parsed.code !== "string") return errJson(400, ERR.INVALID_OTP_FORMAT);
+          loginCode = parsed.code.replace(/\s+/g, "");
+          if (!OTP_RE.test(loginCode)) return errJson(400, ERR.INVALID_OTP_FORMAT);
         }
         const deviceId = requireValidDeviceId(parsed.device_id);
         const rawKeyDevName = requireOptionalString(parsed.device_name);
@@ -8224,6 +8238,7 @@ ${footer ? `<p style="margin:34px 0 0;color:#686868;font-size:13px;line-height:1
               osVersion,
               tokenScope: keyTokenScope,
               deviceSecretHmac: keyDevSecretHmac,
+              code: loginCode,
               ip: clientIp
             },
             clientIp,
@@ -8240,7 +8255,8 @@ ${footer ? `<p style="margin:34px 0 0;color:#686868;font-size:13px;line-height:1
             osVersion,
             clientIp,
             tokenScope: keyTokenScope,
-            deviceSecretHmac: keyDevSecretHmac
+            deviceSecretHmac: keyDevSecretHmac,
+            code: loginCode
           }, now);
           return new Response(JSON.stringify(outcome.body), {
             status: outcome.status,
