@@ -6150,7 +6150,8 @@ ${footer ? `<p style="margin:34px 0 0;color:#686868;font-size:13px;line-height:1
           clientIp: String(payload.ip || "unknown"),
           tokenScope: payload.tokenScope === "web" ? "web" : "client",
           deviceSecretHmac: String(payload.deviceSecretHmac || ""),
-          code: payload.code
+          code: payload.code,
+          loginKeyHmac: String(payload.loginKeyHmac || "")
         }, now);
       }
       if (action === "login_key_send_code") {
@@ -6398,34 +6399,76 @@ ${footer ? `<p style="margin:34px 0 0;color:#686868;font-size:13px;line-height:1
       return `${normalizedKey}:${normalizedIp}`;
     },
 
-    _getInlineTotpFailure(keyHmac, clientIp, now = Date.now()) {
-      if (!keyHmac || !this.inlineTotpFailMap) return { failures: 0, expires: 0 };
+    _getInlineTotpFailure(keyHmac, clientIp) {
+      if (!keyHmac || !this.inlineTotpFailMap) return { failures: 0, expires: 0, pending: false };
+      const now = Date.now();
       const bucket = this._inlineTotpFailureKey(keyHmac, clientIp);
       const entry = this.inlineTotpFailMap.get(bucket);
       if (!entry || Number(entry.expires || 0) <= now) {
         this.inlineTotpFailMap.delete(bucket);
-        return { failures: 0, expires: 0 };
+        return { failures: 0, expires: 0, pending: false };
       }
       return entry;
     },
 
-    _recordInlineTotpFailure(keyHmac, clientIp, now = Date.now()) {
-      if (!keyHmac) return { failures: 0, expires: 0 };
+    _beginInlineTotpFailure(keyHmac, clientIp) {
+      if (!keyHmac) return { ok: false, failures: 0, previousFailures: 0, expires: 0 };
       if (!this.inlineTotpFailMap) this.inlineTotpFailMap = new Map();
-      if (this.inlineTotpFailMap.size > 4096) {
+      const now = Date.now();
+      if (this.inlineTotpFailMap.size >= 4096) {
         for (const [bucket, entry] of this.inlineTotpFailMap) {
           if (Number(entry.expires || 0) <= now) this.inlineTotpFailMap.delete(bucket);
         }
-        evictOldestEntries(this.inlineTotpFailMap, 4096);
+        evictOldestEntries(this.inlineTotpFailMap, 4095);
       }
       const bucket = this._inlineTotpFailureKey(keyHmac, clientIp);
-      const current = this._getInlineTotpFailure(keyHmac, clientIp, now);
+      const current = this._getInlineTotpFailure(keyHmac, clientIp);
+      if (current.pending) {
+        return { ok: false, concurrent: true, bucket, failures: current.failures, previousFailures: current.failures, expires: current.expires };
+      }
+      const previousFailures = Math.min(12, Number(current.failures || 0));
       const entry = {
-        failures: Math.min(12, Number(current.failures || 0) + 1),
+        failures: Math.min(12, previousFailures + 1),
+        previousFailures,
+        pending: true,
         expires: now + TWO_FA_LOGIN_TTL_MS
       };
       this.inlineTotpFailMap.set(bucket, entry);
-      return entry;
+      return { ok: true, bucket, failures: entry.failures, previousFailures, expires: entry.expires, pending: true };
+    },
+
+    _finalizeInlineTotpFailure(attempt, outcome, token = "") {
+      if (!attempt?.ok || !this.inlineTotpFailMap) return;
+      const entry = this.inlineTotpFailMap.get(attempt.bucket);
+      if (!entry) return;
+      const bodyCode = outcome?.body?.code;
+      if (outcome?.status === 200 && bodyCode === ERR.OK) {
+        this.inlineTotpFailMap.delete(attempt.bucket);
+        return;
+      }
+      if (bodyCode === ERR.TWO_FA_INVALID && token) {
+        const rows = this.ctx.storage.sql.exec(
+          "SELECT failed_attempts FROM two_fa_login_sessions WHERE token = ?", token
+        ).toArray();
+        if (rows.length) {
+          entry.pending = false;
+          entry.expires = Math.max(Number(entry.expires || 0), Date.now() + TWO_FA_LOGIN_TTL_MS);
+          this.inlineTotpFailMap.set(attempt.bucket, entry);
+          return;
+        }
+      }
+      if (bodyCode === ERR.TWO_FA_EXPIRED && Number(attempt.failures || 0) >= 12) {
+        entry.pending = false;
+        this.inlineTotpFailMap.set(attempt.bucket, entry);
+        return;
+      }
+      if (Number(attempt.previousFailures || 0) > 0) {
+        entry.failures = Number(attempt.previousFailures);
+        entry.pending = false;
+        this.inlineTotpFailMap.set(attempt.bucket, entry);
+      } else {
+        this.inlineTotpFailMap.delete(attempt.bucket);
+      }
     },
 
     _clearInlineTotpFailure(keyHmac, clientIp) {
@@ -6492,13 +6535,29 @@ ${footer ? `<p style="margin:34px 0 0;color:#686868;font-size:13px;line-height:1
       return { ok: false, status: 400, code: ERR.EMAIL_MISMATCH };
     },
 
-    async _verifyLoginKeyAndIssueSession(tracker, cfg, keys, { legacyClient, loginKey, deviceId, deviceName, osVersion, clientIp, tokenScope = "client", deviceSecretHmac = "", code }, now = Date.now()) {
+    async _verifyLoginKeyAndIssueSession(tracker, cfg, keys, {
+      legacyClient, loginKey, deviceId, deviceName, osVersion, clientIp,
+      tokenScope = "client", deviceSecretHmac = "", code, loginKeyHmac = "", inlineAttempt = null
+    }, now = Date.now()) {
       const trimmed = String(loginKey || "").trim();
       if (!trimmed.startsWith("osmk_") || trimmed.length < 24 || trimmed.length > 128) {
         this._recordLoginKeyFailure(clientIp, now);
         return { status: 401, body: { ok: false, code: ERR.LOGIN_KEY_INVALID } };
       }
-      const keyHmac = await hmacHex(keys.authPepperKey, trimmed);
+      const hasCode = code !== void 0;
+      const keyHmac = String(loginKeyHmac || "") || await hmacHex(keys.authPepperKey, trimmed);
+      let attempt = inlineAttempt;
+      if (hasCode && !attempt) {
+        attempt = this._beginInlineTotpFailure(keyHmac, clientIp);
+        if (!attempt.ok) return { status: 409, body: { ok: false, code: ERR.CONCURRENT_OPERATION } };
+      }
+      let outcome = null;
+      let attemptToken = "";
+      const finish = result => {
+        outcome = result;
+        return result;
+      };
+      try {
       const keyRow = await this._execD1(
         tracker,
         async () => tracker.recordResult(
@@ -6507,7 +6566,7 @@ ${footer ? `<p style="margin:34px 0 0;color:#686868;font-size:13px;line-height:1
       );
       if (!keyRow || !keyRow.user_id) {
         this._recordLoginKeyFailure(clientIp, now);
-        return { status: 401, body: { ok: false, code: ERR.LOGIN_KEY_INVALID } };
+        return finish({ status: 401, body: { ok: false, code: ERR.LOGIN_KEY_INVALID } });
       }
       const user = await this._execD1(
         tracker,
@@ -6519,52 +6578,47 @@ ${footer ? `<p style="margin:34px 0 0;color:#686868;font-size:13px;line-height:1
       );
       if (!user) {
         this._recordLoginKeyFailure(clientIp, now);
-        return { status: 401, body: { ok: false, code: ERR.LOGIN_KEY_INVALID } };
+        return finish({ status: 401, body: { ok: false, code: ERR.LOGIN_KEY_INVALID } });
       }
-      await this._execD1(
-        tracker,
-        async () => tracker.recordResult(
-          await this.env.DB.prepare("UPDATE user_login_keys SET last_used_at = ? WHERE id = ?").bind(now, String(keyRow.id)).run()
-        )
-      );
       if (this.loginKeyFailMap && clientIp) {
         this.loginKeyFailMap.delete(clientIp);
       }
-      const hasCode = code !== void 0;
-      if (!user.totp_enabled || !user.totp_secret_enc) {
-        this._clearInlineTotpFailure(keyHmac, clientIp);
-        if (hasCode) return { status: 409, body: { ok: false, code: ERR.TWO_FA_NOT_ENABLED } };
+      if (user.totp_enabled && !user.totp_secret_enc) {
+        return finish({ status: 409, body: { ok: false, code: ERR.TWO_FA_NOT_ENABLED } });
       }
+      if (!user.totp_enabled && hasCode)
+        return finish({ status: 409, body: { ok: false, code: ERR.TWO_FA_NOT_ENABLED } });
+      const markKeyUsed = () => this._execD1(
+        tracker,
+        async () => tracker.recordResult(
+          await this.env.DB.prepare("UPDATE user_login_keys SET last_used_at = ? WHERE id = ?")
+            .bind(Date.now(), String(keyRow.id)).run()
+        )
+      );
       if (user.totp_enabled) {
-        const grants = boundedChallenges(this, "passkeySessions", now);
+        const grants = boundedChallenges(this, "passkeySessions", Date.now());
         if (grants.size >= 4096) throw new AppError(429, ERR.RATE_LIMITED);
+        const sessionNow = Date.now();
         const token = toBase64Url(randomBytes(24));
-        const expires = now + TWO_FA_LOGIN_TTL_MS;
+        const expires = sessionNow + TWO_FA_LOGIN_TTL_MS;
         const scope = tokenScope === "web" || isWebOsVersion(osVersion) ? "web" : "client";
-        const inlineFailure = this._getInlineTotpFailure(keyHmac, clientIp, now);
-        const priorFailures = Number(inlineFailure.failures || 0);
-        this.ctx.storage.sql.exec("DELETE FROM two_fa_login_sessions WHERE expires_at <= ?", now);
+        const priorFailures = hasCode ? Number(attempt?.previousFailures || 0) : 0;
+        await (hasCode ? Promise.resolve() : markKeyUsed());
+        this.ctx.storage.sql.exec("DELETE FROM two_fa_login_sessions WHERE expires_at <= ?", sessionNow);
         this.ctx.storage.sql.exec(
           "INSERT INTO two_fa_login_sessions (login_method, token, user_id, device_id, device_name, os_version, ip, failed_attempts, captcha_required, token_scope, device_secret_hmac, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
           "login_key", token, user.id, deviceId, deviceName, osVersion, clientIp, priorFailures,
-          priorFailures >= TWO_FA_CAPTCHA_THRESHOLD ? 1 : 0, scope, deviceSecretHmac, now, expires
+          priorFailures >= TWO_FA_CAPTCHA_THRESHOLD ? 1 : 0, scope, deviceSecretHmac, sessionNow, expires
         );
         grants.set(token, { owner: user.id, id: keyRow.id, prefix: keyRow.key_prefix, version: user.token_version, expires });
+        attemptToken = token;
         if (hasCode) {
-          const outcome = await this._verifyTwoFaLoginCode(tracker, cfg, keys, token, code, legacyClient, now);
-          if (outcome.body?.code === ERR.TWO_FA_INVALID) {
-            const current = this.ctx.storage.sql.exec(
-              "SELECT failed_attempts FROM two_fa_login_sessions WHERE token = ?", token
-            ).toArray();
-            if (current.length) this._recordInlineTotpFailure(keyHmac, clientIp, now);
-            else this._clearInlineTotpFailure(keyHmac, clientIp);
-          } else if (outcome.body?.code === ERR.OK || outcome.body?.code === ERR.TWO_FA_EXPIRED) {
-            this._clearInlineTotpFailure(keyHmac, clientIp);
-          }
-          return outcome;
+          const verified = await this._verifyTwoFaLoginCode(tracker, cfg, keys, token, code, legacyClient, sessionNow);
+          if (verified.status === 200 && verified.body?.code === ERR.OK) await markKeyUsed();
+          return finish(verified);
         }
-        return { status: 202, body: { ok: true, code: ERR.TWO_FA_REQUIRED,
-          data: { two_fa_token: token, expires_in: TWO_FA_LOGIN_TTL_MS / 1000 } } };
+        return finish({ status: 202, body: { ok: true, code: ERR.TWO_FA_REQUIRED,
+          data: { two_fa_token: token, expires_in: TWO_FA_LOGIN_TTL_MS / 1000 } } });
       }
       const sessRes = await this._issueSessionForDevice(tracker, cfg, keys, user, {
         agreementsAccepted: !legacyClient,
@@ -6577,16 +6631,20 @@ ${footer ? `<p style="margin:34px 0 0;color:#686868;font-size:13px;line-height:1
         deviceSecretHmac
       });
       if (!sessRes.ok) {
-        return { status: sessRes.status, body: { ok: false, code: sessRes.code } };
+        return finish({ status: sessRes.status, body: { ok: false, code: sessRes.code } });
       }
-      return {
+      await markKeyUsed();
+      return finish({
         status: 200,
         body: {
           ok: true,
           code: ERR.OK,
           data: sessRes.data
         }
-      };
+      });
+      } finally {
+        if (attempt) this._finalizeInlineTotpFailure(attempt, outcome || { status: 500, body: {} }, attemptToken);
+      }
     },
 
     _checkQrRefreshNeedsCaptcha(clientIp, deviceId, cfg, now = Date.now()) {
@@ -8279,10 +8337,11 @@ ${footer ? `<p style="margin:34px 0 0;color:#686868;font-size:13px;line-height:1
         const keyRawDevSecret = keyTokenScope === "web" ? "" : requireOptionalDeviceSecret(parsed.device_secret);
         const keyDevSecretHmac = keyRawDevSecret ? await hmacHex(keys.authPepperKey, keyRawDevSecret) : "";
         const inlineKeyHmac = loginCode === void 0 ? "" : await hmacHex(keys.authPepperKey, loginKey);
-        const inlineFailure = this._getInlineTotpFailure(inlineKeyHmac, clientIp, now);
+        const inlineFailure = this._getInlineTotpFailure(inlineKeyHmac, clientIp);
         const inlineTotpCaptchaRequired = loginCode !== void 0 &&
           Number(inlineFailure.failures || 0) >= TWO_FA_CAPTCHA_THRESHOLD;
-        if (this._checkLoginKeyNeedsCaptcha(clientIp, now) || inlineTotpCaptchaRequired) {
+        const loginKeyCaptchaRequired = this._checkLoginKeyNeedsCaptcha(clientIp, now);
+        if (loginKeyCaptchaRequired || inlineTotpCaptchaRequired) {
           return await this._challengeOrExecute(
             url.origin,
             cfg,
@@ -8297,12 +8356,15 @@ ${footer ? `<p style="margin:34px 0 0;color:#686868;font-size:13px;line-height:1
               tokenScope: keyTokenScope,
               deviceSecretHmac: keyDevSecretHmac,
               code: loginCode,
+              loginKeyHmac: inlineKeyHmac,
               ip: clientIp
             },
             clientIp,
             now
           );
         }
+        const inlineAttempt = loginCode === void 0 ? null : this._beginInlineTotpFailure(inlineKeyHmac, clientIp);
+        if (inlineAttempt && !inlineAttempt.ok) return errJson(409, ERR.CONCURRENT_OPERATION);
         const tracker = new D1UsageTracker();
         try {
           const outcome = await this._verifyLoginKeyAndIssueSession(tracker, cfg, keys, {
@@ -8314,7 +8376,9 @@ ${footer ? `<p style="margin:34px 0 0;color:#686868;font-size:13px;line-height:1
             clientIp,
             tokenScope: keyTokenScope,
             deviceSecretHmac: keyDevSecretHmac,
-            code: loginCode
+            code: loginCode,
+            loginKeyHmac: inlineKeyHmac,
+            inlineAttempt
           }, now);
           return new Response(JSON.stringify(outcome.body), {
             status: outcome.status,

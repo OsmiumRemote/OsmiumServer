@@ -305,6 +305,34 @@ test("login key without code keeps the existing TOTP challenge response", async 
   assert.equal(state.sessions.size, 1);
 });
 
+test("login key endpoint fails closed when TOTP is enabled without a secret", async () => {
+  const { hub, keysPromise, state } = createHarness({ totpEnabled: true });
+  const keys = await keysPromise;
+  state.user.totp_secret_enc = null;
+  const response = await hub._handleRestrictedHttpApi({
+    request: new Request("https://api.example/api/auth/login/key", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        login_key: "osmk_123456789012345678901234567890",
+        device_id: "123456"
+      })
+    }),
+    url: new URL("https://api.example/api/auth/login/key"),
+    pathname: "/api/auth/login/key",
+    method: "POST",
+    clientIp: "127.0.0.1",
+    cfg: { ttl: {} },
+    keys,
+    now: Date.now(),
+    legacyClient: false
+  });
+  assert.equal(response.status, 409);
+  assert.equal((await response.json()).code, ERR.TWO_FA_NOT_ENABLED);
+  assert.equal(state.sessions.size, 0);
+  assert.equal(hub.passkeySessions.size, 0);
+});
+
 test("login key with a TOTP code verifies the same login session and returns a session", async () => {
   const { hub, keysPromise, state } = createHarness({ totpEnabled: true });
   const keys = await keysPromise;
@@ -470,6 +498,46 @@ test("inline TOTP failures persist across login key requests and reach CAPTCHA a
   const expired = await hub._handleRestrictedHttpApi(makeContext());
   assert.equal(expired.status, 410);
   assert.equal((await expired.json()).code, ERR.TWO_FA_EXPIRED);
+});
+
+test("inline login key attempts reserve the failure bucket before verification and defer key usage", async () => {
+  const { hub, helpers, keysPromise, state } = createHarness({ totpEnabled: true });
+  const keys = await keysPromise;
+  const secret = "JBSWY3DPEHPK3PXP";
+  state.user.totp_secret_enc = await helpers.encryptField(keys.dataAesKey, secret, state.user.id);
+  const wrongCode = String((Number(totpCode(secret)) + 1) % 1_000_000).padStart(6, "0");
+  const makeContext = () => ({
+    request: new Request("https://api.example/api/auth/login/key", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ login_key: "osmk_123456789012345678901234567890", device_id: "123456", code: wrongCode })
+    }),
+    url: new URL("https://api.example/api/auth/login/key"),
+    pathname: "/api/auth/login/key",
+    method: "POST",
+    clientIp: "127.0.0.1",
+    cfg: { ttl: {} },
+    keys,
+    now: Date.now(),
+    legacyClient: false
+  });
+  let unblock;
+  const blocked = new Promise(resolve => { unblock = resolve; });
+  const verify = hub._verifyTwoFaLoginCode;
+  hub._verifyTwoFaLoginCode = async (...args) => {
+    await blocked;
+    return verify.apply(hub, args);
+  };
+  const first = hub._handleRestrictedHttpApi(makeContext());
+  await Promise.resolve();
+  const concurrent = await hub._handleRestrictedHttpApi(makeContext());
+  assert.equal(concurrent.status, 409);
+  assert.equal((await concurrent.json()).code, ERR.CONCURRENT_OPERATION);
+  unblock();
+  const failed = await first;
+  assert.equal(failed.status, 401);
+  assert.equal((await failed.json()).code, ERR.TWO_FA_INVALID);
+  assert.equal(Number(state.key.last_used_at || 0), 0);
 });
 
 async function createTotpSessionHarness() {
