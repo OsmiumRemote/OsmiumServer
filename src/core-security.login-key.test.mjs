@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { createCoreSecurity } from "./security/core-security.mjs";
+import { consentPaths } from "./legal.mjs";
 
 const ERR = Object.freeze({
   OK: 0,
@@ -376,9 +377,11 @@ test("login key endpoint fails closed when TOTP is enabled without a secret", as
 });
 
 test("login ticket endpoint atomically redeems a device-bound ticket once", async () => {
+  assert.equal(consentPaths.has("/api/account/login-tickets/create"), true);
+  assert.equal(consentPaths.has("/api/auth/login/ticket"), true);
   const { hub, keysPromise, state } = createHarness({ totpEnabled: false });
   const keys = await keysPromise;
-  const auth = { userId: "user-1", deviceId: "123456", scope: "client", lockState: { locked: false } };
+  const auth = { userId: "user-1", deviceId: "000000", scope: "web", lockState: { locked: false } };
   hub._authorizeSecurityOp = () => auth;
   hub._withAuthorizedWrite = (_request, _auth, fn) => fn();
   hub._getUserLockState = () => ({ locked: false });
@@ -386,7 +389,12 @@ test("login ticket endpoint atomically redeems a device-bound ticket once", asyn
     request: new Request("https://api.example/api/account/login-tickets/create", {
       method: "POST",
       headers: { "content-type": "application/json", "X-LToken": "lt_test" },
-      body: JSON.stringify({ device_id: "123456", device_secret: "device-secret-123" })
+      body: JSON.stringify({
+        token_scope: "client",
+        device_id: "123456",
+        os_version: "Windows",
+        device_secret: "device-secret-123"
+      })
     }),
     url: new URL("https://api.example/api/account/login-tickets/create"),
     pathname: "/api/account/login-tickets/create",
@@ -427,6 +435,32 @@ test("login ticket endpoint atomically redeems a device-bound ticket once", asyn
   const replay = await redeem();
   assert.equal(replay.status, 410);
   assert.equal((await replay.json()).code, ERR.TICKET_EXPIRED);
+  const webCreated = await hub._handleRestrictedHttpApi({
+    ...createContext,
+    request: new Request("https://api.example/api/account/login-tickets/create", {
+      method: "POST",
+      headers: { "content-type": "application/json", "X-LToken": "lt_test" },
+      body: JSON.stringify({ token_scope: "web" })
+    })
+  });
+  assert.equal(webCreated.status, 201);
+  const webTicket = (await webCreated.json()).data.ticket;
+  const webRedeemed = await hub._handleRestrictedHttpApi({
+    request: new Request("https://api.example/api/auth/login/ticket", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ ticket: webTicket })
+    }),
+    url: new URL("https://api.example/api/auth/login/ticket"),
+    pathname: "/api/auth/login/ticket",
+    method: "POST",
+    clientIp: "127.0.0.1",
+    cfg: { ttl: {} },
+    keys,
+    now: Date.now(),
+    legacyClient: false
+  });
+  assert.equal(webRedeemed.status, 200);
 });
 
 test("login key with a TOTP code verifies the same login session and returns a session", async () => {

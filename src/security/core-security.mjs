@@ -6563,13 +6563,25 @@ ${footer ? `<p style="margin:34px 0 0;color:#686868;font-size:13px;line-height:1
       const now = Date.now();
       const user = await securityUser(this, tracker, auth.userId);
       if (user.totp_enabled && !user.totp_secret_enc) return errJson(409, ERR.TWO_FA_NOT_ENABLED);
-      const scope = auth.scope === "web" ? "web" : "client";
-      const suppliedDeviceId = parsed.device_id === void 0 ? String(auth.deviceId || "000000") : requireValidDeviceId(parsed.device_id);
+      const requestedScope = typeof parsed.token_scope === "string"
+        ? parsed.token_scope.trim().toLowerCase()
+        : typeof parsed.platform === "string" ? parsed.platform.trim().toLowerCase() : "";
+      if (requestedScope !== "client" && requestedScope !== "web") return errJson(400, ERR.INVALID_INPUT);
+      const scope = requestedScope;
       const rawName = requireOptionalString(parsed.device_name);
       const rawOs = requireOptionalString(parsed.os_version);
       const deviceName = sanitizeDeviceText(rawName, scope === "web" ? "Osmium Web" : "Osmium PC", 64);
-      const osVersion = scope === "web" ? "Web" : sanitizeDeviceText(rawOs, "Windows", 64);
-      const rawSecret = scope === "web" ? "" : requireOptionalDeviceSecret(parsed.device_secret);
+      const osVersion = scope === "web" ? "Web" : sanitizeDeviceText(rawOs, "", 64);
+      if (scope === "client" && (!osVersion || !desktopOs.test(osVersion) || parsed.device_id === void 0)) {
+        return errJson(400, ERR.INVALID_INPUT);
+      }
+      if (scope === "web" && parsed.device_id !== void 0 && String(parsed.device_id) !== "000000") {
+        return errJson(400, ERR.INVALID_INPUT);
+      }
+      const suppliedDeviceId = scope === "web" ? "000000" : requireValidDeviceId(parsed.device_id);
+      const rawSecret = requireOptionalDeviceSecret(parsed.device_secret);
+      if (scope === "client" && !rawSecret) return errJson(400, ERR.INVALID_INPUT);
+      if (scope === "web" && rawSecret) return errJson(400, ERR.INVALID_INPUT);
       const deviceSecretHmac = rawSecret ? await hmacHex(keys.authPepperKey, rawSecret) : "";
       const active = this.ctx.storage.sql.exec(
         "SELECT ticket_hash FROM login_tickets WHERE user_id = ? AND expires_at > ? AND used_at = 0",
@@ -6621,6 +6633,9 @@ ${footer ? `<p style="margin:34px 0 0;color:#686868;font-size:13px;line-height:1
       }
       const rawSecret = requireOptionalDeviceSecret(parsed.device_secret);
       const suppliedSecretHmac = rawSecret ? await hmacHex(keys.authPepperKey, rawSecret) : "";
+      const targetScope = String(row.token_scope || "client") === "web" ? "web" : "client";
+      if (targetScope === "client" && (!row.device_secret_hmac || !rawSecret)) return errJson(403, ERR.FORBIDDEN);
+      if (targetScope === "web" && rawSecret) return errJson(403, ERR.FORBIDDEN);
       if (!timingSafeEqualStr(String(row.device_secret_hmac || ""), suppliedSecretHmac)) return errJson(403, ERR.FORBIDDEN);
       const consumed = this.ctx.storage.sql.exec(
         "UPDATE login_tickets SET used_at = ? WHERE ticket_hash = ? AND used_at = 0 AND expires_at > ?",
@@ -6640,7 +6655,7 @@ ${footer ? `<p style="margin:34px 0 0;color:#686868;font-size:13px;line-height:1
         ip: clientIp,
         eventType: "login_ticket",
         loginMethod: "login_ticket",
-        tokenScope: String(row.token_scope || "client") === "web" ? "web" : "client",
+        tokenScope: targetScope,
         deviceSecretHmac: String(row.device_secret_hmac || "")
       });
       if (!sessRes.ok) return errJson(sessRes.status, sessRes.code);
@@ -10589,7 +10604,7 @@ ${footer ? `<p style="margin:34px 0 0;color:#686868;font-size:13px;line-height:1
             allowWebScope: true
           });
           const { parsed } = await readJsonBody(request, 4096);
-          validateAuthBody(parsed, ["device_id", "device_name", "os_version", "device_secret"]);
+          validateAuthBody(parsed, ["token_scope", "platform", "device_id", "device_name", "os_version", "device_secret"]);
           const tracker = new D1UsageTracker();
           try {
             return await this._withAuthorizedWrite(request, auth, async () =>
