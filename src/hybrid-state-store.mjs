@@ -4,7 +4,7 @@ import { createCipheriv, createDecipheriv, createHmac, randomBytes } from "node:
 const privateTables = new Set([
     "ltoken_sessions", "challenges", "challenge_results", "result_tickets", "otp_codes",
     "active_sessions", "pending_sessions", "qr_login_sessions", "oauth_login_sessions",
-    "totp_setup_sessions", "two_fa_login_sessions", "recovery_lookup_sessions"
+    "totp_setup_sessions", "two_fa_login_sessions", "recovery_lookup_sessions", "login_tickets"
 ]);
 const privateFormat = "state:sealed:v1";
 
@@ -252,6 +252,19 @@ const TABLE_SPECS = Object.freeze({
         },
         ttlCol: "expires_at",
         defaultTtlMs: 10 * 60 * 1000
+    },
+    login_tickets: {
+        backend: "memory",
+        pk: ["ticket_hash"],
+        cols: [
+            "ticket_hash", "user_id", "token_version", "device_id", "device_name",
+            "os_version", "device_secret_hmac", "token_scope", "platform", "state_hash",
+            "source_device_id", "source_scope", "source_binding", "totp_enabled",
+            "created_at", "expires_at", "used_at", "consuming_at"
+        ],
+        defaults: { used_at: 0, consuming_at: 0 },
+        ttlCol: "expires_at",
+        defaultTtlMs: 2 * 60 * 1000
     },
     recovery_lookup_sessions: {
         backend: "redis",
@@ -664,6 +677,10 @@ export class HybridStateStore {
         this._stmtCache = new Map();
         this._pendingWrites = new Set();
         this._writeChains = new Map();
+    }
+
+    sizeOf(tableName) {
+        return this.tables.get(tableName).size;
     }
 
     _getSqliteStmt(sql) {

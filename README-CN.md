@@ -44,3 +44,11 @@ OsmiumServer 是 Osmium 远程桌面生态的服务端,包含:
 
 - [Osmium](https://github.com/OsmiumRemote/Osmium) — Windows / Android / HarmonyOS NEXT 客户端
 - [OsmiumWeb](https://github.com/OsmiumRemote/OsmiumWeb) — 免安装网页客户端
+
+## 短时登录票据
+
+已完成认证的设备可调用 POST /api/account/login-tickets/create 创建短时一次性票据。请求必须显式提供目标 token_scope（client 或 web）；可选 platform 仅作同值别名，缺少 token_scope 或与之冲突都会拒绝。client 目标还必须提供合法 desktop os_version、device_id 和 device_secret，web 目标使用 Web 规则且不提供 device_secret。响应只包含短时 ticket 与过期秒数，不返回长期登录密钥或会话令牌。
+
+客户端使用 POST /api/auth/login/ticket 兑换票据。服务端只保存票据 SHA-256 摘要，兑换会原子消费票据，校验过期时间、设备绑定和账户版本，成功后返回常规会话数据，重放返回 TICKET_EXPIRED。
+
+兼容旧票据记录时，缺失 token_scope 按 client 处理，并继续要求 device_secret，避免旧数据绕过设备绑定；普通密码、Key 和二步验证接口保持原契约。
