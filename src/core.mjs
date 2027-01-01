@@ -1,6 +1,6 @@
 import { readAllowedWebOrigins, readPublicOrigin, readServicePolicy } from "./service-policy.mjs";
 import { minimumClientVersion, publicClientDownloads, publishedDownloads, publishedVersion, releaseDownloadSource, releasePlatforms, routeRelease } from "./release/versions.mjs";
-import { createCoreSecurity } from "./security/core-security.mjs";
+import { createCoreSecurity, supportsLegacyApi } from "./security/core-security.mjs";
 import { serveLegal } from "./legal.mjs";
 import { openLayoutModeration } from "./layout-exchange/moderation.mjs";
 import { REGISTRATION_LIMIT_MESSAGE } from "./registration-quota.mjs";
@@ -4607,6 +4607,22 @@ var OsmiumSignalingHub = class extends DurableObject {
         }
       });
     }
+    if (url.pathname === "/api/network/region") {
+      const headers = { "Cache-Control": "private, no-store, max-age=0" };
+      if (request.method !== "GET") return errJson(405, ERR.INVALID_INPUT, { ...headers, Allow: "GET" });
+      const ip = getClientIp(request);
+      const budget = this._checkIpRate("network-region:" + ip, 60, 60000, now);
+      if (!budget.ok) return errJson(429, ERR.RATE_LIMITED, { ...headers, "Retry-After": String(budget.retryAfterSec) });
+      let location;
+      try {
+        location = await this.env.COMMUNITY_RELAY?.geoIndex?.lookup(ip, 2400, false);
+      } catch {
+        location = undefined;
+      }
+      const known = Boolean(location?.country && location.votes > 0);
+      const region = known ? (location.country === "CN" ? "mainland" : "other") : "unknown";
+      return okJson(ERR.OK, { region, verified: known && location.countryVerified === true }, 200, headers);
+    }
     if (url.pathname === "/api/downloads") return publicDownloadsResponse(request, this.env);
     if (url.pathname === "/api/update") {
       if (request.method !== "GET") {
@@ -4639,7 +4655,7 @@ var OsmiumSignalingHub = class extends DurableObject {
   }
   openSignal(request, upgraded = false) {
     const url = new URL(request.url);
-    const legacySignal = upgraded && url.origin === this.env.OSMIUM_LEGACY_API_ORIGIN;
+    const legacySignal = upgraded && supportsLegacyApi(this.env, url.origin);
     const version = request.headers.get("X-Client-Version");
     if ((!legacySignal || version) && !isSupportedClientVersion(version, this.env.RELEASE_UPDATES?.limits, legacySignal))
       return errJson(426, ERR.VERSION_UNSUPPORTED);
@@ -7467,7 +7483,7 @@ var worker_default = {
         return errJson(405, ERR.INVALID_INPUT, { Allow: "GET" });
       }
       const reqClientVer = (request.headers.get("X-Client-Version") || "").trim();
-      if (!isSupportedClientVersion(reqClientVer, env.RELEASE_UPDATES?.limits, url.origin === env.OSMIUM_LEGACY_API_ORIGIN)) {
+      if (!isSupportedClientVersion(reqClientVer, env.RELEASE_UPDATES?.limits, supportsLegacyApi(env, url.origin))) {
         return errJson(426, ERR.VERSION_UNSUPPORTED);
       }
       if (!env.MESSAGE_CENTER) return errJson(503, ERR.INTERNAL_ERROR);

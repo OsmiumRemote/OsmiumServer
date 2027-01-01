@@ -13,6 +13,23 @@ import { REGISTRATION_LIMIT_MESSAGE } from "../registration-quota.mjs";
 import { passwordMatchesAccount } from "./password-policy.mjs";
 import { openLayoutModeration } from "../layout-exchange/moderation.mjs";
 
+const optimizedOrigin = "https://api.osmium.org.cn";
+const internationalOrigin = "https://api.osmiumremote.org";
+
+function officialApiOrigin(env, origin) {
+  return (origin === optimizedOrigin || origin === internationalOrigin) &&
+    readPublicOrigin(env) === optimizedOrigin &&
+    (!env.OSMIUM_LEGACY_API_ORIGIN || env.OSMIUM_LEGACY_API_ORIGIN === internationalOrigin);
+}
+
+export function supportsLegacyApi(env, origin) {
+  return origin === env.OSMIUM_LEGACY_API_ORIGIN || officialApiOrigin(env, origin);
+}
+
+function loginOrigin(env, origin) {
+  return officialApiOrigin(env, origin) ? optimizedOrigin : origin;
+}
+
 const oauthLabels = new Map([["google", "Google"], ["github", "GitHub"], ["microsoft", "Microsoft"], ["apple", "Apple"], ["qq", "QQ"], ["wechat", "\u5FAE\u4FE1"]]);
 const oauthCallbacks = new Map([...oauthLabels.keys()].map(provider => [`/api/auth/oauth/${provider}/callback`, provider]));
 const microsoftTenant = "9188040d-6c67-4c5b-b112-36a304b66dad";
@@ -1367,7 +1384,7 @@ ${statusIconSvg}
     };
   }
 
-  async function parseAndVerifyQrUrl(qrSignKey, rawUrl, expectedOrigin, nowMs = Date.now()) {
+  async function parseAndVerifyQrUrl(qrSignKey, rawUrl, expectedOrigin, env, nowMs = Date.now()) {
     if (typeof rawUrl !== "string" || rawUrl.length < 24 || rawUrl.length > 1024) {
       return {
         ok: false,
@@ -1385,7 +1402,8 @@ ${statusIconSvg}
         code: ERR.QR_INVALID_SIGNATURE
       };
     }
-    if (parsed.origin !== expectedOrigin || parsed.pathname !== "/qr/login") {
+    if (parsed.username || parsed.password || parsed.hash || parsed.pathname !== "/qr/login" ||
+        loginOrigin(env, parsed.origin) !== loginOrigin(env, expectedOrigin)) {
       return {
         ok: false,
         status: 403,
@@ -6644,10 +6662,10 @@ ${footer ? `<p style="margin:34px 0 0;color:#686868;font-size:13px;line-height:1
         pathname === "/api/auth/oauth/launch" ||
         oauthCallbacks.has(pathname);
       const version = (request.headers.get("X-Client-Version") || "").trim();
-      const legacyOrigin = url.origin === this.env.OSMIUM_LEGACY_API_ORIGIN;
-      if (!isPublicBrowserRoute && !isSupportedClientVersion(version, this.env.RELEASE_UPDATES?.limits, legacyOrigin))
+      const compatible = supportsLegacyApi(this.env, url.origin);
+      if (!isPublicBrowserRoute && !isSupportedClientVersion(version, this.env.RELEASE_UPDATES?.limits, compatible))
         return errJson(426, ERR.VERSION_UNSUPPORTED);
-      const legacyClient = legacyOrigin && pathname.startsWith("/api/auth/") && !isPublicBrowserRoute && isLegacyClientVersion(version);
+      const legacyClient = compatible && pathname.startsWith("/api/auth/") && !isPublicBrowserRoute && isLegacyClientVersion(version);
       if (method === "POST" && consentPaths.has(pathname) && !legacyClient && !acceptedAgreements(request.headers))
         return errJson(428, ERR.AGREEMENTS_REQUIRED);
       return { request, url, pathname, method, clientIp, cfg, keys, now, legacyClient };
@@ -7090,7 +7108,7 @@ ${footer ? `<p style="margin:34px 0 0;color:#686868;font-size:13px;line-height:1
           parsed
         } = await readJsonBody(request, 8192);
         validateAuthBody(parsed, ["qr_url", "channel", "ext_ts", "ext_nonce", "ext_sig"]);
-        const verified = await parseAndVerifyQrUrl(keys.qrSignKey, parsed.qr_url, url.origin, now);
+        const verified = await parseAndVerifyQrUrl(keys.qrSignKey, parsed.qr_url, url.origin, this.env, now);
         if (!verified.ok) return errJson(verified.status, verified.code);
         const rawChannelStr = requireOptionalString(parsed.channel);
         const rawChannel = rawChannelStr.trim() ? rawChannelStr.trim().toLowerCase() : "in_app";
@@ -7309,7 +7327,7 @@ ${footer ? `<p style="margin:34px 0 0;color:#686868;font-size:13px;line-height:1
       if (pathname === "/api/auth/oauth/providers" && method === "GET") {
         this._preFlightCheck(cfg, `oauth_prov:${clientIp}`, 120, 15 * 6e4, now);
         const platform = resolveOAuthPlatform(url.searchParams.get("platform"), "login");
-        const available = configuredOAuthProviders(cfg, url.origin, platform, url.searchParams.get("apple_native") === "1");
+        const available = configuredOAuthProviders(cfg, loginOrigin(this.env, url.origin), platform, url.searchParams.get("apple_native") === "1");
         return okJson(ERR.OK, {
           ...available,
           providers: Object.keys(available).filter(provider => available[provider])
@@ -7331,7 +7349,7 @@ ${footer ? `<p style="margin:34px 0 0;color:#686868;font-size:13px;line-height:1
         const reqOAuthScope = resolveRequestTokenScope(request, rawOAuthOsVer, rawPlatform);
         const platform = reqOAuthScope === "web" ? "web" : rawPlatform;
         const nativeApple = appleNativeSession(provider, platform, parsed.apple_native);
-        const provCfg = getOAuthProviderRuntimeConfig(cfg, provider, url.origin, platform, nativeApple);
+        const provCfg = getOAuthProviderRuntimeConfig(cfg, provider, loginOrigin(this.env, url.origin), platform, nativeApple);
         if (!provCfg.configured) {
           return errJson(503, ERR.OAUTH_NOT_CONFIGURED);
         }
@@ -7444,7 +7462,18 @@ ${footer ? `<p style="margin:34px 0 0;color:#686868;font-size:13px;line-height:1
             clearBindCookie: true
           });
         }
-        const provCfg = getOAuthProviderRuntimeConfig(cfg, provider, url.origin, platform);
+        const callbackOrigin = loginOrigin(this.env, url.origin);
+        if (callbackOrigin !== url.origin) {
+          return new Response(null, {
+            status: 302,
+            headers: {
+              Location: `${callbackOrigin}/api/auth/oauth/launch?state=${encodeURIComponent(state)}&lt=${encodeURIComponent(lt)}`,
+              "Cache-Control": "private, no-store",
+              "Referrer-Policy": "no-referrer"
+            }
+          });
+        }
+        const provCfg = getOAuthProviderRuntimeConfig(cfg, provider, callbackOrigin, platform);
         if (!provCfg.configured) {
           return renderOAuthResultPage({
             ok: false,
@@ -7605,7 +7634,7 @@ ${footer ? `<p style="margin:34px 0 0;color:#686868;font-size:13px;line-height:1
             clearBindCookie: true
           });
         }
-        const provCfg = getOAuthProviderRuntimeConfig(cfg, cbProvider, url.origin, platform, nativeApple);
+        const provCfg = getOAuthProviderRuntimeConfig(cfg, cbProvider, loginOrigin(this.env, url.origin), platform, nativeApple);
         if (!provCfg.configured) {
           this.ctx.storage.sql.exec("UPDATE oauth_login_sessions SET status = 'failed', error_code = ? WHERE state = ?", ERR.OAUTH_NOT_CONFIGURED, state);
           return callbackResult({
@@ -9663,7 +9692,7 @@ ${footer ? `<p style="margin:34px 0 0;color:#686868;font-size:13px;line-height:1
             countDailyOp: false
           });
           const platform = resolveOAuthPlatform(url.searchParams.get("platform"), "bind");
-          const available = configuredOAuthProviders(cfg, url.origin, platform, url.searchParams.get("apple_native") === "1");
+          const available = configuredOAuthProviders(cfg, loginOrigin(this.env, url.origin), platform, url.searchParams.get("apple_native") === "1");
           const tracker = new D1UsageTracker();
           try {
             const res = await this._execD1(
@@ -9713,7 +9742,7 @@ ${footer ? `<p style="margin:34px 0 0;color:#686868;font-size:13px;line-height:1
           }
           const platform = resolveOAuthPlatform(parsed.platform, "bind");
           const nativeApple = appleNativeSession(provider, platform, parsed.apple_native);
-          const provCfg = getOAuthProviderRuntimeConfig(cfg, provider, url.origin, platform, nativeApple);
+          const provCfg = getOAuthProviderRuntimeConfig(cfg, provider, loginOrigin(this.env, url.origin), platform, nativeApple);
           if (!provCfg.configured) {
             return errJson(503, ERR.OAUTH_NOT_CONFIGURED);
           }
