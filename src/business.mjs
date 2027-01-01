@@ -1,5 +1,6 @@
-import { createHash, createHmac, createPublicKey, randomBytes, timingSafeEqual, verify } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { createHash, createHmac, createPrivateKey, createPublicKey, generateKeyPairSync, randomBytes, sign, timingSafeEqual, verify } from "node:crypto";
+import { readFileSync, writeFileSync } from "node:fs";
+import { verificationState } from "./hot/shared.mjs";
 import worker, { OsmiumSignalingHub, sendCommunityOfflineNotice, sendLayoutShareEmail } from "./core.mjs";
 import { CommunityRelay, isPublicIPv4 } from "./community-relay.mjs";
 import { RelayGeoIndex } from "./relay-geo.mjs";
@@ -199,11 +200,145 @@ function viewOf(state, env) {
   });
 }
 
+function serverIdentity(env) {
+  let key, publicKey;
+  const headers = { "Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff" };
+  return (request, url) => {
+    const nonce = url.searchParams.get("nonce");
+    if (request.method !== "GET" || url.protocol !== "https:" || url.searchParams.size !== 1 ||
+        !/^[a-f0-9]{64}$/.test(nonce ?? "")) return new Response(null, { status: 400, headers });
+    try {
+      if (!key) {
+        const file = (env.DOTENV_CONFIG_PATH || ".env") + ".identity.pem";
+        try {
+          key = createPrivateKey(readFileSync(file));
+        } catch (error) {
+          if (error.code !== "ENOENT" || ["https://api.osmium.org.cn", "https://api.osmiumremote.org"].includes(url.origin)) throw error;
+          const pair = generateKeyPairSync("ed25519");
+          writeFileSync(file, pair.privateKey.export({ format: "pem", type: "pkcs8" }), { flag: "wx", mode: 0o600 });
+          key = pair.privateKey;
+        }
+        if (key.asymmetricKeyType !== "ed25519") throw new Error("Invalid identity");
+        publicKey = createPublicKey(key).export({ format: "jwk" }).x;
+      }
+      const issued = Math.floor(Date.now() / 1000);
+      const message = ["Osmium.Server.v1", url.origin, nonce, issued].join("\n");
+      const signature = sign(null, Buffer.from(message), key).toString("base64url");
+      return Response.json({ origin: url.origin, nonce, issued, publicKey, signature }, { headers });
+    } catch {
+      key = null;
+      return new Response(null, { status: 503, headers });
+    }
+  };
+}
+
+function clientProofs(db) {
+  const used = verificationState.deviceProofs ??= new Map();
+  const digest = value => createHash("sha256").update(value).digest("base64url");
+  const lookup = db.prepare("SELECT v FROM system_kv WHERE k=?");
+  const insert = db.prepare("INSERT OR IGNORE INTO system_kv(k,v) VALUES(?,?)");
+  const expire = db.prepare("DELETE FROM system_kv WHERE k GLOB 'device-proof:*' AND json_extract(v,'$.until') <= ?");
+  const name = token => "device-proof:" + digest(token);
+  const bound = token => {
+    if (!token || !/^(st|lt)_/.test(token)) return "";
+    const data = lookup.get(name(token))?.v;
+    return data ? JSON.parse(data).key : "";
+  };
+  const deny = () => Response.json({ ok: false, code: 2001 }, {
+    status: 403, headers: { "Cache-Control": "no-store" }
+  });
+  let nextSweep = 0;
+  function bind(token, key, lifetime) {
+    if (!token || !Number.isSafeInteger(lifetime) || lifetime <= 0) return false;
+    const now = Date.now();
+    if (now >= nextSweep) {
+      expire.run(now);
+      nextSweep = now + 3600000;
+    }
+    const until = now + (lifetime + 300) * 1000;
+    return insert.run(name(token), JSON.stringify({ key, until })).changes === 1 || bound(token) === key;
+  }
+  function verifyProof(proof, method, target, token) {
+    if (typeof proof !== "string" || proof.length > 2048 ||
+        !/^[\w-]+\.[\w-]+\.[\w-]{86}$/.test(proof)) return null;
+    try {
+      const [head, body, signature] = proof.split(".");
+      const header = JSON.parse(Buffer.from(head, "base64url").toString());
+      const claims = JSON.parse(Buffer.from(body, "base64url").toString());
+      const now = Math.floor(Date.now() / 1000);
+      const jwk = header.jwk;
+      if (header.typ !== "dpop+jwt" || header.alg !== "EdDSA" || header.crit || header.b64 !== undefined ||
+          jwk?.kty !== "OKP" || jwk.crv !== "Ed25519" || jwk.d !== undefined ||
+          typeof jwk.x !== "string" || !/^[\w-]{43}$/.test(jwk.x) ||
+          claims.htm !== method || claims.htu !== target ||
+          !Number.isSafeInteger(claims.iat) || Math.abs(now - claims.iat) > 120 ||
+          typeof claims.jti !== "string" || !/^[\w-]{22,64}$/.test(claims.jti) ||
+          claims.ath !== (token ? digest(token) : undefined)) return null;
+      const key = createPublicKey({ format: "jwk", key: { kty: "OKP", crv: "Ed25519", x: jwk.x } });
+      if (key.export({ format: "jwk" }).x !== jwk.x ||
+          !verify(null, Buffer.from(head + "." + body), key, Buffer.from(signature, "base64url"))) return null;
+      for (const [id, deadline] of used) {
+        if (deadline >= now) break;
+        used.delete(id);
+      }
+      const id = jwk.x + ":" + claims.jti;
+      if (used.has(id) || used.size >= 100000) return null;
+      used.set(id, now + 241);
+      return jwk.x;
+    } catch { return null; }
+  }
+  function signal(msg, origin) {
+    const token = typeof msg.ltoken === "string" ? msg.ltoken.trim() : "";
+    if (!token.startsWith("lt_")) return true;
+    if (token.length > 128) return false;
+    const expected = bound(token);
+    if (!expected) return true;
+    return verifyProof(msg.deviceProof, "POST", origin + "/api/signal/" + msg.type, token) === expected;
+  }
+  async function dispatch(request, url, next) {
+    const headers = request.headers;
+    const proof = headers.get("DPoP");
+    const bearer = headers.get("Authorization") ?? "";
+    const session = headers.get("X-SToken")?.trim();
+    const access = headers.get("X-LToken")?.trim();
+    if ((session && access) || (access && url.pathname === "/api/auth/ltoken")) return deny();
+    let token = session || access || (bearer.startsWith("Bearer ") ? bearer.slice(7).trim() : "");
+    if (url.pathname === "/api/auth/ltoken" && request.method === "POST" && !token && request.body) {
+      try {
+        const value = (await request.clone().json())?.stoken;
+        if (typeof value === "string") token = value.trim();
+      } catch { return deny(); }
+    }
+    const expected = bound(token);
+    if (!proof) {
+      if (expected) return deny();
+      return next();
+    }
+    const key = verifyProof(proof, request.method, url.origin + url.pathname, token);
+    if (!key || (expected && expected !== key)) return deny();
+    const response = await next();
+    if (!response.ok || response.status === 204 ||
+        !response.headers.get("content-type")?.includes("application/json")) return response;
+    if (!url.pathname.startsWith("/api/auth/") && !url.pathname.startsWith("/api/challenge/")) return response;
+    const { ok, data: result } = await response.clone().json();
+    const data = result?.session ?? result;
+    if (!ok || typeof data?.ltoken !== "string" || !data.ltoken.startsWith("lt_")) return response;
+    const fresh = typeof data.stoken === "string" && data.stoken.startsWith("st_");
+    if (fresh && !bind(data.stoken, key, data.stoken_expires_in)) return deny();
+    if ((fresh || (expected && token.startsWith("st_"))) &&
+        !bind(data.ltoken, key, data.ltoken_expires_in ?? data.expires_in)) return deny();
+    return response;
+  }
+  return { dispatch, signal };
+}
+
 export function createBusiness(shared, pin) {
   const { db, settings, signaling, relay, portals, access } = shared;
   const env = Object.create(settings);
   env.MAIL_RECEIPTS = mailReceipts(db, env);
   env.INBOUND_MAIL = openInboundMail(db, env);
+  env.SERVER_IDENTITY = serverIdentity(env);
+  env.CLIENT_PROOFS = clientProofs(db);
   const hub = viewOf(signaling, env);
   env.PIN_SESSION = pin;
   env.SIGNALING_HUB = { idFromName: name => String(name || "global"), get: () => hub };
@@ -272,7 +407,7 @@ export function createBusiness(shared, pin) {
       const path = new URL(request.url).pathname;
       if (path === inboundPath) return env.INBOUND_MAIL?.report(request) ?? new Response(null, { status: 404 });
       if (path === deliveryReportPath && env.MAIL_RECEIPTS) return env.MAIL_RECEIPTS.report(request);
-      return worker.fetch(request, env, context);
+      return env.CLIENT_PROOFS.dispatch(request, new URL(request.url), () => worker.fetch(request, env, context));
     },
     refresh: () => { hub.configureRouting(env); release?.refresh(); }
   };

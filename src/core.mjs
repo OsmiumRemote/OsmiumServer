@@ -4591,6 +4591,11 @@ var OsmiumSignalingHub = class extends DurableObject {
   async fetch(request) {
     const now = Date.now();
     const url = new URL(request.url);
+    if (url.pathname === "/api/auth/server-identity" && this.env.SERVER_IDENTITY) {
+      const budget = this._checkIpRate("server-identity:" + getClientIp(request), 300, 60_000, now);
+      if (!budget.ok) return errJson(429, ERR.RATE_LIMITED, { "Retry-After": String(budget.retryAfterSec) });
+      return this.env.SERVER_IDENTITY(request, url);
+    }
     if (url.pathname === "/api/network/ping") {
       const headers = { "Cache-Control": "private, no-store, max-age=0" };
       if (request.method !== "GET") return errJson(405, ERR.INVALID_INPUT, { ...headers, Allow: "GET" });
@@ -4758,6 +4763,11 @@ var OsmiumSignalingHub = class extends DurableObject {
       heartbeatOffline: false,
       offlineAt: 0
     };
+    if (this.env.CLIENT_PROOFS && !this.env.CLIENT_PROOFS.signal(msg, meta.wsOrigin)) {
+      this._sendError(ws, ERR.FORBIDDEN);
+      return;
+    }
+    delete msg.deviceProof;
     const deviceId = meta.deviceId;
     if (deviceId) {
       const offlineEntry = this.offlineDevices.get(deviceId);
