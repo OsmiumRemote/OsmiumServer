@@ -66,8 +66,8 @@ function loadRelayUpdate(path, targeted = false) {
       return { targets: new Set(targets), release };
     }
     return release;
-  } catch {
-    console.error("[community-relay] Release unavailable");
+  } catch (error) {
+    console.error("[community-relay] Release unavailable", error);
     return null;
   }
 }
@@ -428,7 +428,7 @@ export class CommunityRelay {
           relay.routingDecisions = { compared: 0, different: 0, applied: 0 };
         }
       }
-    } catch { console.error("[community-relay] Maintenance failed"); }
+    } catch (error) { console.error("[community-relay] Maintenance failed", error); }
   }
 
   setRoutingIpv4(ws, value) {
@@ -1385,8 +1385,8 @@ export class CommunityRelay {
         route.deliver(route);
         return;
       }
-    } catch {
-      console.error("[community-relay] Route allocation failed");
+    } catch (error) {
+      console.error("[community-relay] Route allocation failed", error);
       if (this.routes.get(route.id) === route) this.finishUnavailable(route);
       return;
     }
@@ -1613,8 +1613,8 @@ export class CommunityRelay {
     clearInterval(this.timer);
     try {
       this.flushTelemetry(this.clock(), true);
-    } catch {
-      console.error("[community-relay] Final telemetry write failed");
+    } catch (error) {
+      console.error("[community-relay] Final telemetry write failed", error);
     }
     for (const ws of new Set([...this.pendingNodes.values(), ...Array.from(this.nodes.values(), state => state.ws)])) this.closeControlSocket(ws, 1012);
     return Promise.all([new Promise(resolve => this.wss.close(resolve)), this.lifecycle.noticeJob]);

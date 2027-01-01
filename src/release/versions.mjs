@@ -315,7 +315,7 @@ function installerOffers(store, signer, windows, routes) {
 export function openReleaseVersions(store, env) {
   let signer;
   try { signer = installerSigner(env); }
-  catch { console.error("[Release] Windows installer signing unavailable"); }
+  catch (error) { console.error("[Release] Windows installer signing unavailable", error); }
   const read = value => {
     try { return JSON.parse(value || "{}") ?? {}; } catch { return {}; }
   };
@@ -352,7 +352,7 @@ export function openReleaseVersions(store, env) {
     const windows = current.manifests.windows.value;
     let installerFor;
     try { installerFor = installerOffers(store, signer, windows, current.routes.value); }
-    catch { console.error("[Release] Windows installer metadata unavailable"); }
+    catch (error) { console.error("[Release] Windows installer metadata unavailable", error); }
     const updates = {
       chunkUpdates: windows?.chunkUpdates === true,
       manifests: Object.fromEntries(releasePlatforms.map(platform => [platform, current.manifests[platform].value])),

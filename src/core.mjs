@@ -809,7 +809,8 @@ function publicListResponse(request, body) {
     return new Response(request.method === "HEAD" ? null : json, {
       headers: { ...API_SECURITY_HEADERS, ...publicListHeaders }
     });
-  } catch {
+  } catch (error) {
+    console.error("[OsmiumServer] Public list response failed", error);
     return errJson(503, ERR.INTERNAL_ERROR, publicListHeaders);
   }
 }
@@ -883,7 +884,8 @@ function updateManifestResponse(request, url, config, updates) {
       } : {}),
       downloads
     }, 200, { Vary: "X-Client-Version" });
-  } catch {
+  } catch (error) {
+    console.error("[OsmiumServer] Update manifest response failed", error);
     return errJson(503, ERR.INTERNAL_ERROR);
   }
 }

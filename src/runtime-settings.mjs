@@ -166,7 +166,8 @@ export function createRuntimeSettings(env, { file = env.DOTENV_CONFIG_PATH || ".
       pendingRestart = blocked;
       if (entries.length) version++;
       return record(200, keys);
-    } catch {
+    } catch (error) {
+      console.error("[RuntimeSettings] Failed to update runtime settings", error);
       return record(400, keys);
     } finally {
       busy = false;
@@ -195,7 +196,8 @@ export function createRuntimeSettings(env, { file = env.DOTENV_CONFIG_PATH || ".
       const entries = Object.entries(saved)
         .filter(([key, value]) => (allowed.has(key) || liveKeys.has(key)) && value !== prior[key]);
       return await commit(entries, text);
-    } catch {
+    } catch (error) {
+      console.error("[RuntimeSettings] Failed to update release storage settings", error);
       return record(400, []);
     }
   }

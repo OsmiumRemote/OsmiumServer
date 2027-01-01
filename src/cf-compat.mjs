@@ -65,8 +65,8 @@ export class NodeWebSocketAdapter {
                 this._inboxBytes -= bytes;
                 try {
                     await hub.webSocketMessage(this, text);
-                } catch {
-                    console.error("[OsmiumServer] Signaling message failed");
+                } catch (error) {
+                    console.error("[OsmiumServer] Signaling message failed", error);
                 }
             }
         } finally {
@@ -81,9 +81,13 @@ export class NodeWebSocketAdapter {
         this._clearQueues();
         ctx._removeSocket(this);
         if (isError) {
-            Promise.resolve(hub.webSocketError(this)).catch(() => {});
+            Promise.resolve(hub.webSocketError(this)).catch((error) => {
+                console.error("[OsmiumServer] Signaling webSocketError handler failed", error);
+            });
         } else {
-            Promise.resolve(hub.webSocketClose(this, code, String(reason || ""))).catch(() => {});
+            Promise.resolve(hub.webSocketClose(this, code, String(reason || ""))).catch((error) => {
+                console.error("[OsmiumServer] Signaling webSocketClose handler failed", error);
+            });
         }
     }
 

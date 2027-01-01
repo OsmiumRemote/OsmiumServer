@@ -113,7 +113,7 @@ export function windowsPackagePath(metadata, id) {
 export function openWindowsUpdates(store, env) {
   let signer;
   try { signer = signingKey(env); }
-  catch { console.error("[Release] Windows release signing key could not be loaded"); }
+  catch (error) { console.error("[Release] Windows release signing key could not be loaded", error); }
   const working = new Set();
   const renewed = new Map();
 
