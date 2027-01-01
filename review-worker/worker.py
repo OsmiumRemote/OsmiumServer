@@ -187,8 +187,14 @@ def prepare(data, kind="avatar"):
             raise ValueError("Invalid size")
         pixels = ImageOps.exif_transpose(source).convert("RGBA")
         pixels.thumbnail((512, 512), Image.Resampling.LANCZOS)
+        has_alpha = pixels.getchannel("A").getextrema()[0] < 255
         flat = Image.new("RGB", pixels.size, "white")
         flat.paste(pixels, mask=pixels.getchannel("A"))
+    if kind == "avatar" and has_alpha:
+        stream = io.BytesIO()
+        pixels.save(stream, format="PNG", optimize=True)
+        if stream.tell() <= 65536:
+            return flat, encode(stream.getvalue(), "png")
     formats = [("PNG", 100)] if icon else [("PNG", 100), ("JPEG", 93), ("JPEG", 85), ("JPEG", 74), ("JPEG", 58)]
     for fmt, quality in formats:
         stream = io.BytesIO()
