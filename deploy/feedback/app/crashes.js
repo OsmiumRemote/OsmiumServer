@@ -1,27 +1,27 @@
 'use strict';
 
-(() => {
+OsmiumUI.ready.then(() => {
     const get = id => document.getElementById(id);
     const csrf = document.querySelector('meta[name="csrf-token"]').content;
     const dialog = get('detail');
-    const fmt = new Intl.NumberFormat('zh-CN');
-    const full = new Intl.DateTimeFormat('zh-CN',{dateStyle:'medium',timeStyle:'medium'});
-    const axis = new Intl.DateTimeFormat('zh-CN',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'});
-    const clock = new Intl.DateTimeFormat('zh-CN',{hour:'2-digit',minute:'2-digit',second:'2-digit'});
+    const fmt = new Intl.NumberFormat(OsmiumUI.locale);
+    const full = new Intl.DateTimeFormat(OsmiumUI.locale,{dateStyle:'medium',timeStyle:'medium'});
+    const axis = new Intl.DateTimeFormat(OsmiumUI.locale,{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'});
+    const clock = new Intl.DateTimeFormat(OsmiumUI.locale,{hour:'2-digit',minute:'2-digit',second:'2-digit'});
     const platform = {windows:'Windows',macos:'macOS',ios:'iOS',android:'Android',linux:'Linux',harmony:'HarmonyOS',web:'Web'};
     const methods = {
-        login:'邮箱密码',login_key:'登录密钥',passkey:'硬件密钥',login_2fa:'两步验证（首个方式未知）',
-        qr_login:'扫码登录',qr_login_external:'外部扫码登录',oauth_google:'Google',oauth_github:'GitHub',
-        oauth_microsoft:'Microsoft',oauth_apple:'Apple',oauth_qq:'QQ',oauth_wechat:'微信',register:'注册登录',
-        recovery_login:'保密邮箱验证码',unknown:'未知'
+        login:OsmiumUI.text('crashes1'),login_key:OsmiumUI.text('crashes2'),passkey:OsmiumUI.text('crashes3'),login_2fa:OsmiumUI.text('crashes4'),
+        qr_login:OsmiumUI.text('crashes5'),qr_login_external:OsmiumUI.text('crashes6'),oauth_google:'Google',oauth_github:'GitHub',
+        oauth_microsoft:'Microsoft',oauth_apple:'Apple',oauth_qq:'QQ',oauth_wechat:OsmiumUI.text('crashes7'),register:OsmiumUI.text('crashes8'),
+        recovery_login:OsmiumUI.text('crashes9'),unknown:OsmiumUI.text('crashes10')
     };
-    const status = {open:'待处理',resolved:'已解决',ignored:'已忽略',regression:'再次发生'};
+    const status = {open:OsmiumUI.text('markupcrashes5'),resolved:OsmiumUI.text('app16'),ignored:OsmiumUI.text('markupcrashes6'),regression:OsmiumUI.text('crashes11')};
     const loginLabel = (method, second) => (methods[method] || methods.unknown) +
-        (second && method!=='login_2fa' ? ' + 两步验证' : '');
+        (second && method!=='login_2fa' ? ' ' + OsmiumUI.text('crashes12') : '');
     const evidence = item => item.users > 1 && item.devices > 1
-        ? '多账户多设备' : (item.devices > 1 ? '同一账户多设备' : '仅一台设备');
-    const stages = {startup:'应用启动',winui:'WinUI',dotnet:'.NET',service:'后台服务',task:'异步任务',native:'原生代码',
-        flutter:'Flutter',platform:'Dart运行时',jvm:'Android JVM',browser:'浏览器',promise:'Promise'};
+        ? OsmiumUI.text('crashes13') : (item.devices > 1 ? OsmiumUI.text('crashes14') : OsmiumUI.text('crashes15'));
+    const stages = {startup:OsmiumUI.text('crashes16'),winui:'WinUI',dotnet:'.NET',service:OsmiumUI.text('crashes17'),task:OsmiumUI.text('crashes18'),native:OsmiumUI.text('crashes19'),
+        flutter:'Flutter',platform:OsmiumUI.text('crashes20'),jvm:'Android JVM',browser:OsmiumUI.text('crashes21'),promise:'Promise'};
     const state = {state:'open',days:7,platform:'',level:'',release:'',q:'',sort:'last',page:1};
     let generation = 0;
     let lastQuery;
@@ -50,13 +50,13 @@
         if (bytes < 1048576) return (bytes/1024).toFixed(1)+' KiB';
         return (bytes/1048576).toFixed(1)+' MiB';
     };
-    const locationNames = {local:'本地',pending:'本地，待转存',archived:'存储服务器'};
+    const locationNames = {local:OsmiumUI.text('crashes22'),pending:OsmiumUI.text('crashes23'),archived:OsmiumUI.text('crashes24')};
     const relative = t => {
         const seconds = Math.max(0,Math.floor(Date.now()/1000)-t);
-        if (seconds < 60) return '刚刚';
-        if (seconds < 3600) return Math.floor(seconds/60)+'分钟前';
-        if (seconds < 86400) return Math.floor(seconds/3600)+'小时前';
-        return Math.floor(seconds/86400)+'天前';
+        if (seconds < 60) return OsmiumUI.text('crashes25');
+        if (seconds < 3600) return OsmiumUI.text('crashes26', Math.floor(seconds/60));
+        if (seconds < 86400) return OsmiumUI.text('crashes27', Math.floor(seconds/3600));
+        return OsmiumUI.text('crashes28', Math.floor(seconds/86400));
     };
 
     function purge() {
@@ -78,7 +78,7 @@
         signal?.addEventListener('abort',abort,{once:true});
         const timeout=setTimeout(abort,15000);
         try {
-            const response = await fetch('/feedback/crashes/'+path,{
+            const response = await OsmiumUI.request('/feedback/crashes/'+path,{
                 method:'POST', credentials:'same-origin', mode:'same-origin', redirect:'error', cache:'no-store',
                 headers:{'X-CSRF-Token':csrf,'X-Feedback-Request':'1','Content-Type':'application/json'},
                 body:JSON.stringify(body),signal:controller.signal
@@ -148,14 +148,14 @@
     }
 
     const filters = get('filters');
-    picker(filters,'days','时间范围',[[1,'最近24小时'],[7,'最近7天'],[14,'最近14天'],[30,'最近30天']]);
-    picker(filters,'platform','平台',[['','全部平台'],...Object.entries(platform)]);
-    const releaseMenu = picker(filters,'release','版本',[['','全部版本']]);
-    picker(filters,'level','级别',[['','全部级别'],['fatal','崩溃'],['error','异常']]);
-    picker(get('sort'),'sort','排序',[['last','最近发生'],['events','事件数最多'],['users','影响账户最多'],['new','首次出现']]);
+    picker(filters,'days',OsmiumUI.text('crashes29'),[[1,OsmiumUI.text('crashes30')],[7,OsmiumUI.text('crashes31')],[14,OsmiumUI.text('crashes32')],[30,OsmiumUI.text('crashes33')]]);
+    picker(filters,'platform',OsmiumUI.text('markupcrashes21'),[['',OsmiumUI.text('app113')],...Object.entries(platform)]);
+    const releaseMenu = picker(filters,'release',OsmiumUI.text('crashes34'),[['',OsmiumUI.text('crashes35')]]);
+    picker(filters,'level',OsmiumUI.text('crashes36'),[['',OsmiumUI.text('crashes37')],['fatal',OsmiumUI.text('markupcrashes17')],['error',OsmiumUI.text('markupcrashes16')]]);
+    picker(get('sort'),'sort',OsmiumUI.text('crashes38'),[['last',OsmiumUI.text('markupcrashes24')],['events',OsmiumUI.text('crashes39')],['users',OsmiumUI.text('crashes40')],['new',OsmiumUI.text('crashes41')]]);
 
     function chart(data) {
-        const metrics = [['issues','错误分组'],['events','事件总数'],['fatal','崩溃次数'],['users','影响账户'],['devices','影响设备']];
+        const metrics = [['issues',OsmiumUI.text('markupcrashes19')],['events',OsmiumUI.text('crashes42')],['fatal',OsmiumUI.text('crashes43')],['users',OsmiumUI.text('crashes44')],['devices',OsmiumUI.text('crashes45')]];
         get('totals').replaceChildren(...metrics.map(([key,label]) => {
             const block = el('div','metric');
             block.append(span(label),el('strong','',fmt.format(data.summary[key])));
@@ -173,8 +173,7 @@
                 const events = Math.max(0,sample?.events || 0);
                 const fatal = Math.min(events,Math.max(0,sample?.fatal || 0));
                 const start = data.start+i*data.interval;
-                const label = axis.format(start*1000)+' - '+axis.format(Math.min(start+data.interval-1,data.until)*1000)+
-                    '　异常 '+fmt.format(events-fatal)+'　崩溃 '+fmt.format(fatal);
+                const label = OsmiumUI.text('crashes46', axis.format(start*1000), axis.format(Math.min(start+data.interval-1,data.until)*1000), fmt.format(events-fatal), fmt.format(fatal));
                 const bar = svg('svg');
                 bar.setAttribute('viewBox','0 0 32 110');
                 bar.setAttribute('preserveAspectRatio','none');
@@ -195,7 +194,7 @@
                 }
                 bars.push(bar);
             }
-        } else bars.push(el('div','empty','这段时间没有符合条件的事件'));
+        } else bars.push(el('div','empty',OsmiumUI.text('crashes47')));
         get('scale').replaceChildren(...(peak ? [ceiling,ceiling/2,0].map(n=>span(fmt.format(n))) : []));
         get('chart').replaceChildren(...bars);
         const middle = Math.floor((data.start+data.until)/2);
@@ -207,16 +206,16 @@
         const title = span('','kind');
         const label = el('b','',item.type);
         label.title = item.type;
-        title.append(item.fatal ? span('崩溃','chip fatal') : span('异常','chip'),label);
+        title.append(item.fatal ? span(OsmiumUI.text('markupcrashes17'),'chip fatal') : span(OsmiumUI.text('markupcrashes16'),'chip'),label);
         const sub = span('','sub');
         sub.append(span(item.release),span(stages[item.stage] || item.stage),span('#'+item.fingerprint.slice(0,8)),
             span(evidence(item),item.users > 1 && item.devices > 1 ? 'chip resolved' : ''));
-        if (item.regressions && item.state==='open') sub.append(span('再次发生','chip regression'));
+        if (item.regressions && item.state==='open') sub.append(span(OsmiumUI.text('crashes11'),'chip regression'));
         if (!state.state) sub.append(span(status[item.state],'chip '+item.state));
         const box = span('');
         box.append(title,sub);
         b.append(box,span(platform[item.platform]));
-        for (const [value,unit] of [[item.events,'事件'],[item.users,'账户'],[item.devices,'设备']]) {
+        for (const [value,unit] of [[item.events,OsmiumUI.text('app145')],[item.users,OsmiumUI.text('markupcrashes22')],[item.devices,OsmiumUI.text('markupcrashes23')]]) {
             const col = span(fmt.format(value));
             col.dataset.unit=unit;
             col.title=unit+' '+fmt.format(value);
@@ -251,32 +250,32 @@
             chart(data);
             const storage=data.storage;
             get('storage').hidden=false;
-            get('storage').replaceChildren(el('b','','全部报告'),
-                span('本地 '+fmt.format(storage.total-storage.archived)+'条 / '+sizes(storage.localBytes)),
-                span('存储服务器 '+fmt.format(storage.archived)+'条 / '+sizes(storage.remoteBytes)),
-                span('待转存 '+fmt.format(storage.pending)+'条',storage.retrying ? 'danger' : ''),
-                span('满'+storage.days+'天或达到'+storage.threshold/1024+' KiB自动转存','policy'));
+            get('storage').replaceChildren(el('b','',OsmiumUI.text('crashes48')),
+                span(OsmiumUI.text('crashes49', fmt.format(storage.total-storage.archived), sizes(storage.localBytes))),
+                span(OsmiumUI.text('crashes50', fmt.format(storage.archived), sizes(storage.remoteBytes))),
+                span(OsmiumUI.text('crashes51', fmt.format(storage.pending)),storage.retrying ? 'danger' : ''),
+                span(OsmiumUI.text('crashes52', storage.days, storage.threshold/1024),'policy'));
             const versions = [...new Set([...data.releases,state.release].filter(Boolean))];
             if (versions.join()!==releaseOptions) {
                 releaseOptions=versions.join();
-                releaseMenu([['','全部版本'],...versions.map(v=>[v,v])]);
+                releaseMenu([['',OsmiumUI.text('crashes35')],...versions.map(v=>[v,v])]);
             }
-            get('list-title').textContent=(status[query.state] || '全部错误')+' ('+fmt.format(data.summary.issues)+')';
+            get('list-title').textContent=(status[query.state] || OsmiumUI.text('markupcrashes7'))+' ('+fmt.format(data.summary.issues)+')';
             if (data.items.length) get('rows').replaceChildren(...data.items.map(row));
             else {
                 const empty=el('div','empty');
-                empty.append(el('h3','','没有匹配的错误'),el('p','','可以尝试其他平台、版本或时间范围'));
+                empty.append(el('h3','',OsmiumUI.text('crashes53')),el('p','',OsmiumUI.text('crashes54')));
                 get('rows').replaceChildren(empty);
             }
-            get('pages').textContent='第'+data.page+'页，共'+data.pages+'页';
+            get('pages').textContent=OsmiumUI.text('crashes55', data.page, data.pages);
             get('prev').disabled=data.page<=1;
             get('next').disabled=data.page>=data.pages;
-            get('updated').textContent=clock.format(data.until*1000)+'更新';
+            get('updated').textContent=OsmiumUI.text('crashes56', clock.format(data.until*1000));
             get('alert').hidden=true;
         } catch (error) {
             if (serial!==generation || stopped) return;
             get('alert').hidden=false;
-            get('alert').textContent='加载失败，请稍后刷新。';
+            get('alert').textContent=OsmiumUI.text('crashes57');
         } finally {
             if (serial===generation) {
                 get('refresh').disabled=false;
@@ -309,40 +308,40 @@
         if (text && text !== '[redacted]') {
             const lines = text.split(/\r?\n/).map(line=>line.trim()).filter(Boolean);
             const repeated = event.stage === 'winui' && lines.length > 1 && lines.every(line=>line===lines[0]);
-            section(panel,native ? 'Windows故障记录' : '异常原文',el('pre','exception-message',repeated ? lines[0] : event.message));
+            section(panel,native ? OsmiumUI.text('crashes58') : OsmiumUI.text('crashes59'),el('pre','exception-message',repeated ? lines[0] : event.message));
             return;
         }
         const summary = el('div','fault-summary');
-        const hint = text ? '原文包含敏感信息，已隐藏。' : '客户端未附带异常原文，以下为该事件已记录的信息。';
+        const hint = text ? OsmiumUI.text('crashes60') : OsmiumUI.text('crashes61');
         summary.append(el('p','muted',hint));
         const details = [];
-        if (event.code) details.push(['错误代码',event.code]);
-        if (stowed) details.push(['异常类型','WinRT暂存异常']);
-        if (event.frames?.length) details.push([native ? '故障模块与偏移' : '首个栈帧',event.frames[0],true]);
-        if (!details.length) details.push(['异常类型',event.type,true]);
+        if (event.code) details.push([OsmiumUI.text('crashes62'),event.code]);
+        if (stowed) details.push([OsmiumUI.text('crashes63'),OsmiumUI.text('crashes64')]);
+        if (event.frames?.length) details.push([native ? OsmiumUI.text('crashes65') : OsmiumUI.text('crashes66'),event.frames[0],true]);
+        if (!details.length) details.push([OsmiumUI.text('crashes63'),event.type,true]);
         summary.append(attributes(details));
-        section(panel,'故障摘要',summary);
+        section(panel,OsmiumUI.text('crashes67'),summary);
     }
 
     function elapsed(ms) {
-        if (ms < 1000) return ms+'毫秒';
-        if (ms < 60000) return fmt.format(Math.round(ms/10)/100)+'秒';
+        if (ms < 1000) return OsmiumUI.text('crashes68', ms);
+        if (ms < 60000) return OsmiumUI.text('app147', fmt.format(Math.round(ms/10)/100));
         const min = Math.floor(ms/60000);
-        return (min >= 60 ? Math.floor(min/60)+'小时' : '') + min%60+'分'+Math.floor(ms/1000)%60+'秒';
+        return OsmiumUI.text('crashes70', min >= 60 ? OsmiumUI.text('crashes69', Math.floor(min/60)) : '', min%60, Math.floor(ms/1000)%60);
     }
 
     function traceDetails(panel,event) {
         const info = event.diagnostics;
-        const sources = {exception:'原始异常',inner:'内部异常',runtime:'运行时回调',error:'错误对象',native:'系统故障模块'};
+        const sources = {exception:OsmiumUI.text('crashes71'),inner:OsmiumUI.text('crashes72'),runtime:OsmiumUI.text('crashes73'),error:OsmiumUI.text('crashes74'),native:OsmiumUI.text('crashes75')};
         const fields = [];
-        if (info?.build) fields.push(['构建提交',info.build]);
-        if (info?.runtime) fields.push(['运行时',(event.platform==='windows' ? '.NET ' : 'Dart ')+info.runtime]);
-        if (Number.isSafeInteger(info?.uptimeMs)) fields.push(['已运行',elapsed(info.uptimeMs)]);
-        if (info && sources[info.stackSource]) fields.push(['调用信息来源',sources[info.stackSource]]);
-        if (info?.target) fields.push(['异常目标方法',info.target,true]);
-        if (info?.resource) fields.push(['异常指向的程序文件',info.resource,true]);
-        if (info?.missing?.length) fields.push(['未找到或不可读取的程序资源',info.missing.join('、'),true]);
-        if (fields.length) section(panel,'诊断信息',attributes(fields));
+        if (info?.build) fields.push([OsmiumUI.text('crashes76'),info.build]);
+        if (info?.runtime) fields.push([OsmiumUI.text('crashes77'),(event.platform==='windows' ? '.NET ' : 'Dart ')+info.runtime]);
+        if (Number.isSafeInteger(info?.uptimeMs)) fields.push([OsmiumUI.text('crashes78'),elapsed(info.uptimeMs)]);
+        if (info && sources[info.stackSource]) fields.push([OsmiumUI.text('crashes79'),sources[info.stackSource]]);
+        if (info?.target) fields.push([OsmiumUI.text('crashes80'),info.target,true]);
+        if (info?.resource) fields.push([OsmiumUI.text('crashes81'),info.resource,true]);
+        if (info?.missing?.length) fields.push([OsmiumUI.text('crashes82'),new Intl.ListFormat(OsmiumUI.locale).format(info.missing),true]);
+        if (fields.length) section(panel,OsmiumUI.text('crashes83'),attributes(fields));
         if (event.frames.length) {
             const trace=el('ol','stack');
             event.frames.forEach((frame,i)=>{
@@ -351,18 +350,18 @@
                 const line=file ? (offset < 0 ? frame+' - '+file : frame.slice(0,offset)+' - '+file+frame.slice(offset)) : frame;
                 trace.append(el('li','',line));
             });
-            section(panel,info?.stackSource==='native' ? '故障模块与偏移' : '调用栈',trace);
+            section(panel,info?.stackSource==='native' ? OsmiumUI.text('crashes65') : OsmiumUI.text('crashes84'),trace);
         } else {
-            const reason = info?.stackSource==='unparsed' ? '运行时返回了调用信息，但没有可安全解析的栈帧。'
-                : info?.stackSource==='none' ? '运行时未提供原始调用栈。' : '此报告没有记录可用的调用栈。';
-            section(panel,'调用栈',el('p','muted',reason));
+            const reason = info?.stackSource==='unparsed' ? OsmiumUI.text('crashes85')
+                : info?.stackSource==='none' ? OsmiumUI.text('crashes86') : OsmiumUI.text('crashes87');
+            section(panel,OsmiumUI.text('crashes84'),el('p','muted',reason));
         }
         if (info?.trail?.length) {
             const steps=el('ol','stack');
             for (const step of info.trail.slice().reverse()) {
-                steps.append(el('li','',step.name+' - '+(step.ago ? '发生前'+elapsed(step.ago) : '发生时')));
+                steps.append(el('li','',step.name+' - '+(step.ago ? OsmiumUI.text('crashes88', elapsed(step.ago)) : OsmiumUI.text('crashes89'))));
             }
-            section(panel,'最近操作',steps);
+            section(panel,OsmiumUI.text('crashes90'),steps);
         }
     }
 
@@ -371,43 +370,43 @@
         const panel=get('sample');
         const head=el('div','sample-head');
         const nav=el('div','tools');
-        const newer=button('较新',()=>show(fingerprint,offset-1));
-        const older=button('较早',()=>show(fingerprint,offset+1));
+        const newer=button(OsmiumUI.text('crashes91'),()=>show(fingerprint,offset-1));
+        const older=button(OsmiumUI.text('crashes92'),()=>show(fingerprint,offset+1));
         newer.disabled=!offset;
         older.disabled=offset+1>=summary.events;
         nav.append(newer,span((offset+1)+' / '+summary.events,'muted'),older);
         head.append(span(status[event.state],'chip '+event.state),nav);
         panel.replaceChildren(head,el('h2','',event.type),el('p','muted',
-            platform[event.platform]+' '+event.release+'　'+date(event.at)+'　'+(event.level==='fatal'?'崩溃':'异常')));
+            platform[event.platform]+' '+event.release+'　'+date(event.at)+'　'+(event.level==='fatal'?OsmiumUI.text('markupcrashes17'):OsmiumUI.text('markupcrashes16'))));
         exceptionDetails(panel,event);
         traceDetails(panel,event);
-        if (event.causes.length) section(panel,'内部异常',el('pre','',event.causes.join('\n')));
+        if (event.causes.length) section(panel,OsmiumUI.text('crashes72'),el('pre','',event.causes.join('\n')));
         const login=loginLabel(event.login,event.secondFactor);
-        section(panel,'上报会话',attributes([
-            ['账户UID',event.uid,true],
-            ['发生时的登录方式',loginLabel(event.atLogin?.method,event.atLogin?.secondFactor)],
-            ['上报时的登录方式',login],['上报时间',date(event.received)],['发生时间',date(event.at)],
-            ['提交客户端版本',event.sender],['报告正文',locationNames[event.storage]+' / '+sizes(event.size)],
-            ['事件标识',event.id,true]
+        section(panel,OsmiumUI.text('crashes93'),attributes([
+            [OsmiumUI.text('crashes94'),event.uid,true],
+            [OsmiumUI.text('crashes95'),loginLabel(event.atLogin?.method,event.atLogin?.secondFactor)],
+            [OsmiumUI.text('crashes96'),login],[OsmiumUI.text('crashes97'),date(event.received)],[OsmiumUI.text('crashes98'),date(event.at)],
+            [OsmiumUI.text('crashes99'),event.sender],[OsmiumUI.text('crashes100'),locationNames[event.storage]+' / '+sizes(event.size)],
+            [OsmiumUI.text('crashes101'),event.id,true]
         ]));
-        section(panel,'运行环境',attributes([
-            ['阶段',stages[event.stage] || event.stage],['错误代码',event.code || '无'],
-            ['操作系统',platform[event.platform]+' '+event.os],['体系结构',event.arch==='unknown'?'未知':event.arch],
-            ['进程内存',event.memory ? fmt.format(event.memory)+' MiB' : '未知'],['错误指纹',fingerprint]
+        section(panel,OsmiumUI.text('crashes102'),attributes([
+            [OsmiumUI.text('crashes103'),stages[event.stage] || event.stage],[OsmiumUI.text('crashes62'),event.code || OsmiumUI.text('crashes104')],
+            [OsmiumUI.text('crashes105'),platform[event.platform]+' '+event.os],[OsmiumUI.text('crashes106'),event.arch==='unknown'?OsmiumUI.text('crashes10'):event.arch],
+            [OsmiumUI.text('crashes107'),event.memory ? fmt.format(event.memory)+' MiB' : OsmiumUI.text('crashes10')],[OsmiumUI.text('crashes108'),fingerprint]
         ]));
         const versions=el('div','version-list');
         for (const v of data.versions) {
             const line=el('div','version-line');
-            line.append(el('code','',v.release),span(fmt.format(v.events)+'次 / '+fmt.format(v.users)+'个账户'));
+            line.append(el('code','',v.release),span(OsmiumUI.text('crashes109', fmt.format(v.events), fmt.format(v.users))));
             versions.append(line);
         }
-        section(panel,'当前筛选范围',attributes([
-            ['首次发生',date(summary.firstSeen)],['最近发生',date(summary.lastSeen)],
-            ['事件',fmt.format(summary.events)+'次，其中崩溃'+fmt.format(summary.fatal)+'次'],
-            ['影响范围',fmt.format(summary.users)+'个账户 / '+fmt.format(summary.devices)+'台设备'],
-            ['来源分布',evidence(summary),true]
+        section(panel,OsmiumUI.text('crashes110'),attributes([
+            [OsmiumUI.text('crashes111'),date(summary.firstSeen)],[OsmiumUI.text('markupcrashes24'),date(summary.lastSeen)],
+            [OsmiumUI.text('app145'),OsmiumUI.text('crashes112', fmt.format(summary.events), fmt.format(summary.fatal))],
+            [OsmiumUI.text('crashes113'),OsmiumUI.text('crashes114', fmt.format(summary.users), fmt.format(summary.devices))],
+            [OsmiumUI.text('crashes115'),evidence(summary),true]
         ]));
-        section(panel,'主要版本',versions);
+        section(panel,OsmiumUI.text('crashes116'),versions);
         if (data.changes.length) {
             const audit=el('div','audit');
             for (const action of data.changes) {
@@ -415,15 +414,15 @@
                 item.append(span(status[action.state]),date(action.at));
                 audit.append(item);
             }
-            section(panel,'状态历史',audit);
+            section(panel,OsmiumUI.text('crashes117'),audit);
         }
-        panel.append(el('p','note','登录方式来自主站最近的同设备记录。异常内容由客户端提供，多来源可辅助判断影响范围。'));
+        panel.append(el('p','note',OsmiumUI.text('crashes118')));
         const actions=get('actions');
         actions.replaceChildren();
-        for (const [key,label] of [['ignored','忽略'],['open','重新打开'],['resolved','标记为已解决']]) {
+        for (const [key,label] of [['ignored',OsmiumUI.text('crashes119')],['open',OsmiumUI.text('crashes120')],['resolved',OsmiumUI.text('crashes121')]]) {
             if (event.state!==key) actions.append(button(label,()=>update(fingerprint,event.rev,key),key==='ignored'?'':'primary'));
         }
-        get('result').textContent='状态更改对整组生效';
+        get('result').textContent=OsmiumUI.text('crashes122');
         panel.scrollTop=0;
     }
 
@@ -443,7 +442,7 @@
             if (!controller.signal.aborted && dialog.open) renderSample(data);
         } catch (error) {
             if (!controller.signal.aborted && !stopped) sample.replaceChildren(el('p','muted',
-                error.message==='archive' ? '报告暂时无法读取或未通过完整性校验，请稍后重试。' : '无法读取事件，请返回列表刷新后再试。'));
+                error.message==='archive' ? OsmiumUI.text('crashes123') : OsmiumUI.text('crashes124')));
         } finally {
             if (detailRequest===controller) sample.setAttribute('aria-busy','false');
         }
@@ -452,7 +451,7 @@
     async function update(fingerprint,rev,target) {
         if (saving || stopped) return;
         saving=true;
-        get('result').textContent='正在保存';
+        get('result').textContent=OsmiumUI.text('crashes125');
         for (const b of get('actions').children) b.disabled=true;
         try {
             await request('status',{fingerprint,state:target,rev});
@@ -460,7 +459,7 @@
             refresh();
         } catch (error) {
             if (stopped) return;
-            get('result').textContent=error.message==='conflict'?'状态已变化，请刷新后重试':'保存失败，请稍后重试';
+            get('result').textContent=error.message==='conflict'?OsmiumUI.text('crashes126'):OsmiumUI.text('crashes127');
             for (const b of get('actions').children) b.disabled=false;
             if (error.message==='conflict') refresh();
         } finally {
@@ -508,4 +507,4 @@
             refresh(false,true);
     },60000);
     refresh();
-})();
+});

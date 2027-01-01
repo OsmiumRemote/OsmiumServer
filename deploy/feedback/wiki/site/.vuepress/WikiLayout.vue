@@ -1,4 +1,5 @@
 <script setup>
+import { uiLabel, localizeNavigation } from './language.js';
 import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue';
 import { useRoute } from 'vuepress/client';
 import { api } from './client-api.js';
@@ -14,6 +15,8 @@ const directory = reactive({ items: [], sections: [], page: 0, loading: true, mo
 const groups = computed(() => groupDocuments(directory.items, directory.sections, true));
 const sessionError = ref('');
 const current = ref();
+const ready = ref(false);
+let disposeNavigation;
 let footerObserver;
 let directoryRequest = 0;
 
@@ -41,6 +44,9 @@ async function loadDirectory(reset = false) {
 }
 
 onMounted(async () => {
+    await OsmiumUI.ready;
+    ready.value = true;
+    disposeNavigation = localizeNavigation();
     const footer = document.querySelector('.vp-footer-wrapper');
     if (footer) {
         const measure = () => document.documentElement.style.setProperty('--wiki-footer-height', footer.offsetHeight + 'px');
@@ -59,6 +65,7 @@ onMounted(async () => {
 
 onBeforeUnmount(() => {
     directoryRequest++;
+    disposeNavigation?.();
     footerObserver?.disconnect();
     document.documentElement.style.removeProperty('--wiki-footer-height');
 });
@@ -66,12 +73,12 @@ onBeforeUnmount(() => {
 
 <template>
   <div class="wiki" :class="{ 'wiki-wide': view && !['home', 'article'].includes(view) }">
-    <WikiNavigation :session="session" :view="view" :slug="slug" :groups="groups" :directory="directory"
+    <WikiNavigation v-if="ready" :session="session" :view="view" :slug="slug" :groups="groups" :directory="directory"
       :current="current?.slug === slug ? current : null" @load="loadDirectory" />
     <WikiPage v-if="session" :key="$route.fullPath.split('#')[0]" :session="session" :session-error="sessionError"
       :view="view" :slug="slug" :directory="directory" :groups="groups" @opened="current = $event"
       @load="loadDirectory()" @reload="loadDirectory(true)" />
-    <div v-else class="wiki-content" aria-label="正在加载文档" aria-busy="true">
+    <div v-else class="wiki-content" :aria-label="ready ? uiLabel('WikiLayout1') : undefined" aria-busy="true">
       <div class="wiki-placeholder"><i v-for="i in 7" :key="i"></i></div>
     </div>
   </div>

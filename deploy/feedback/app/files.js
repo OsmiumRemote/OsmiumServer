@@ -15,8 +15,7 @@ export function guardFileLinks(root, confirmAction) {
         try { name = decodeURIComponent(name); } catch {}
         if (!risky.test(name) && !(link.classList.contains('sync-attachment') && risky.test(link.textContent.trim()))) return;
         event.preventDefault();
-        if (await confirmAction('此链接可能下载程序', '文件来自' + url.hostname + '。' + name.slice(0, 180) +
-            '可能更改系统或访问个人数据。请先核实来源和数字签名。', '继续访问')) {
+        if (await confirmAction(OsmiumUI.text('files1'), OsmiumUI.text('files2', url.hostname, name.slice(0, 180)), OsmiumUI.text('files3'))) {
             window.open(url.href, '_blank', 'noopener,noreferrer');
         }
     };
@@ -38,7 +37,7 @@ function fileRow(file, action) {
     name.title = file.name;
     const type = el('span', 'file-type', tag);
     type.setAttribute('aria-hidden', 'true');
-    const info = el('div', 'file-info', name, el('small', '', sizeText(file.size), file.risky ? ' - 可能运行程序' : ''));
+    const info = el('div', 'file-info', name, el('small', '', sizeText(file.size), file.risky ? ' ' + OsmiumUI.text('files4') : ''));
     const row = el('div', 'file-row', type, info, action);
     if (file.risky) row.classList.add('file-risk');
     return row;
@@ -48,10 +47,10 @@ export function fileEditor(form, notice) {
     const entries = [];
     const input = el('input');
     Object.assign(input, { type: 'file', hidden: true, multiple: true });
-    const choose = el('button', 'choose-image', '添加文件');
+    const choose = el('button', 'choose-image', OsmiumUI.text('files5'));
     choose.type = 'button';
     const rows = el('div', 'file-rows');
-    const hint = el('small', 'hint', '最多3个，每个不超过30MB。登录后可下载。');
+    const hint = el('small', 'hint', OsmiumUI.text('files6'));
     const root = el('div', 'file-editor', el('div', 'line', choose, input, hint), rows);
     let locked = false;
     function render() {
@@ -68,27 +67,27 @@ export function fileEditor(form, notice) {
         input.value = '';
         for (const file of selected) {
             if (entries.length >= maxFiles) {
-                notice('每次最多添加3个文件。');
+                notice(OsmiumUI.text('files7'));
                 break;
             }
             if (!file.size || file.size > maxBytes) {
-                notice('请选择非空文件，单文件不能超过30MB。');
+                notice(OsmiumUI.text('files8'));
                 continue;
             }
             if (images.test(file.name) || file.type.startsWith('image/')) {
-                notice('图片请使用“添加图片”上传。');
+                notice(OsmiumUI.text('files9'));
                 continue;
             }
             if (entries.some(item => item.file.name === file.name && item.file.size === file.size &&
                 item.file.lastModified === file.lastModified)) continue;
-            const remove = el('button', 'ghost', '移除');
+            const remove = el('button', 'ghost', OsmiumUI.text('files10'));
             remove.type = 'button';
-            remove.setAttribute('aria-label', '移除' + file.name);
+            remove.setAttribute('aria-label', OsmiumUI.text('files11', file.name));
             const row = fileRow(file, remove);
             const progress = el('progress', 'file-progress');
             progress.hidden = true;
             progress.max = file.size;
-            progress.setAttribute('aria-label', '上传' + file.name);
+            progress.setAttribute('aria-label', OsmiumUI.text('files12', file.name));
             row.append(progress);
             const entry = { file, row, remove, progress };
             remove.onclick = () => {
@@ -115,7 +114,7 @@ export function fileEditor(form, notice) {
                     progress.hidden = false;
                     for (let start = 0, index = 0; start < file.size; start += info.partBytes, index++) {
                         const end = Math.min(start + info.partBytes, file.size);
-                        send.textContent = '上传文件 ' + (ids.length + 1) + '/' + entries.length + ' - ' +
+                        send.textContent = OsmiumUI.text('files13') + ' ' + (ids.length + 1) + '/' + entries.length + ' - ' +
                             Math.floor(start * 100 / file.size) + '%';
                         const part = await request('files/part/' + info.id + '/' + index, file.slice(start, end));
                         if (part.received !== index + 1 || part.complete !== (end === file.size)) throw new Error('fileExpired');
@@ -188,7 +187,7 @@ async function save(file, ticket) {
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 125000);
     try {
-        const response = await fetch(path, { credentials: 'same-origin', redirect: 'error', cache: 'no-store', signal: controller.signal });
+        const response = await OsmiumUI.request(path, { credentials: 'same-origin', redirect: 'error', cache: 'no-store', signal: controller.signal });
         if (!response.ok) throw new Error((await response.json()).error || 'unavailable');
         if (!response.headers.get('Content-Type')?.startsWith('application/octet-stream')) throw new Error('unavailable');
         const blob = await response.blob();
@@ -205,26 +204,26 @@ export function downloads(files, options) {
     const list = el('div', 'file-rows');
     for (const file of files) {
         if (!options.loggedIn) {
-            list.append(fileRow(file, options.loginButton('登录下载')));
+            list.append(fileRow(file, options.loginButton(OsmiumUI.text('files14'))));
             continue;
         }
-        const action = el('button', 'ghost', '下载');
+        const action = el('button', 'ghost', OsmiumUI.text('files15'));
         action.type = 'button';
-        action.setAttribute('aria-label', '下载' + file.name);
+        action.setAttribute('aria-label', OsmiumUI.text('files16', file.name));
         action.onclick = async () => {
             if (action.disabled) return;
             action.disabled = true;
             try {
-                if (file.risky && !await options.confirmAction('此文件可能运行程序',
-                    file.name + '（' + sizeText(file.size) + '）来自社区用户。运行它可能更改系统或访问个人数据。请先核实来源和数字签名。', '仍要下载')) return;
-                action.textContent = '下载中…';
+                if (file.risky && !await options.confirmAction(OsmiumUI.text('files17'),
+                    OsmiumUI.text('files18', file.name, sizeText(file.size)), OsmiumUI.text('files19'))) return;
+                action.textContent = OsmiumUI.text('files20');
                 const result = await options.request('files/ticket', { id: file.id, confirmed: file.risky === true });
                 await save(file, result.ticket);
             } catch (error) {
                 options.failure(error);
             } finally {
                 action.disabled = false;
-                action.textContent = '下载';
+                action.textContent = OsmiumUI.text('files15');
             }
         };
         list.append(fileRow(file, action));

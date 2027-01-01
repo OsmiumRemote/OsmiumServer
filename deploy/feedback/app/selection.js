@@ -13,9 +13,9 @@ export function replyMarkdown(form,editor,selectReply,notice,send) {
     const input = form.elements.content;
     const preview = el('div','reply-preview');
     preview.hidden=true;
-    const edit = action('编辑',() => set(false));
-    const view = action('预览',() => set(true));
-    const controls = el('div','md-switch',edit,view,el('small','','支持Markdown'));
+    const edit = action(OsmiumUI.text('selection1'),() => set(false));
+    const view = action(OsmiumUI.text('app153'),() => set(true));
+    const controls = el('div','md-switch',edit,view,el('small','',OsmiumUI.text('selection2')));
     editor.before(controls);
     editor.after(preview);
     function set(show) {
@@ -23,18 +23,18 @@ export function replyMarkdown(form,editor,selectReply,notice,send) {
         view.setAttribute('aria-pressed',String(show));
         editor.hidden=show;
         preview.hidden=!show;
-        if (show) preview.replaceChildren(input.value.trim() ? githubBody(input.value,{}) : el('p','hint','输入回复后即可预览。'));
+        if (show) preview.replaceChildren(input.value.trim() ? githubBody(input.value,{}) : el('p','hint',OsmiumUI.text('selection3')));
         else preview.replaceChildren();
     }
     set(false);
     input.addEventListener('input',() => { if (!preview.hidden) set(false); });
     form.addEventListener('submit',() => set(false),true);
     return (value,reply) => {
-        if (send.disabled) return notice('正在提交，请稍后再引用。');
+        if (send.disabled) return notice(OsmiumUI.text('selection4'));
         const escaped = value.replace(/\r\n?/g,'\n').replace(/([\\\x60*_{}[\]()<>~|])/g,'\\$1');
         const quote = escaped.split('\n').map(line => '> ' + line).join('\n');
         const next = [input.value,quote].filter(Boolean).join('\n\n') + '\n\n';
-        if (next.length>input.maxLength) return notice('引用后超过回复字数上限，请缩短选中的内容。');
+        if (next.length>input.maxLength) return notice(OsmiumUI.text('selection5'));
         set(false);
         input.value = next;
         input.dispatchEvent(new Event('input',{bubbles:true}));
@@ -46,7 +46,7 @@ export function replyMarkdown(form,editor,selectReply,notice,send) {
 export function bindSelection(scope,{ findReply, insertQuote, notice, picker }) {
     const popup=el('div','feedback-selection');
     popup.setAttribute('role','menu');
-    popup.setAttribute('aria-label','选中文本操作');
+    popup.setAttribute('aria-label',OsmiumUI.text('selection6'));
     popup.hidden=true;
     document.body.append(popup);
     let selected;
@@ -74,9 +74,9 @@ export function bindSelection(scope,{ findReply, insertQuote, notice, picker }) 
         const host=region.closest('.reply-content,.panel');
         if (!host) return;
         scope.querySelector('.fragment-translation')?.remove();
-        const close=action('关闭',() => box.remove());
+        const close=action(OsmiumUI.text('markupcrashes30'),() => box.remove());
         const buttons=el('div','line');
-        const box=el('div','fragment-translation',el('div','heading',el('strong','','翻译所选片段'),close),el('blockquote','',text),buttons);
+        const box=el('div','fragment-translation',el('div','heading',el('strong','',OsmiumUI.text('selection7')),close),el('blockquote','',text),buttons);
         const toggle=translator(buttons,box,[el('span','',text)],picker);
         buttons.hidden=true;
         region.after(box);
@@ -84,14 +84,14 @@ export function bindSelection(scope,{ findReply, insertQuote, notice, picker }) 
         if (box.getBoundingClientRect().top>innerHeight-170) box.scrollIntoView({block:'center'});
     }
     const choices = [
-        action('翻译片段',() => use(translate)),
-        action('引用回复',() => use(({text,reply}) => {
+        action(OsmiumUI.text('selection8'),() => use(translate)),
+        action(OsmiumUI.text('selection9'),() => use(({text,reply}) => {
             if (insertQuote) insertQuote(text,reply);
-            else notice('登录反馈社区后即可引用回复。');
+            else notice(OsmiumUI.text('selection10'));
         })),
-        action('复制文本',() => use(async ({text}) => {
-            try { await navigator.clipboard.writeText(text); notice('已复制。'); }
-            catch { notice('复制失败，请使用系统复制功能。'); }
+        action(OsmiumUI.text('selection11'),() => use(async ({text}) => {
+            try { await navigator.clipboard.writeText(text); notice(OsmiumUI.text('selection12')); }
+            catch { notice(OsmiumUI.text('selection13')); }
         }))
     ];
     function use(run) {

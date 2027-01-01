@@ -1,4 +1,5 @@
 <script setup>
+import { uiLabel } from './language.js';
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue';
 import WikiIcon from './WikiIcon.vue';
 import { highlight } from './syntax.js';
@@ -25,12 +26,12 @@ async function copy() {
     try {
         await navigator.clipboard.writeText(props.source);
         if (!element.isConnected) return;
-        status.value = '已复制';
+        status.value = uiLabel('WikiCode4');
     } catch {
         if (!element.isConnected) return;
         const selection = window.getSelection();
         selection?.selectAllChildren(element);
-        status.value = selection?.toString() ? '已选中，请手动复制' : '请手动复制';
+        status.value = selection?.toString() ? uiLabel('WikiCode7') : uiLabel('WikiCode8');
     }
     clearTimeout(reset);
     reset = setTimeout(() => { status.value = ''; }, 2400);
@@ -40,7 +41,7 @@ onMounted(() => {
     watch([() => props.source, () => props.language], ([source, name], _, cleanup) => {
         clearTimeout(reset);
         const language = name.toLowerCase();
-        label.value = /^(?:text|txt|plain|plaintext|none)?$/.test(language) ? '纯文本' : name;
+        label.value = /^(?:text|txt|plain|plaintext|none)?$/.test(language) ? uiLabel('WikiCode9') : name;
         status.value = '';
         runs.value = null;
         let observer, cancel, disposed = false;
@@ -72,12 +73,12 @@ onBeforeUnmount(() => clearTimeout(reset));
   <figure class="wiki-code" :class="{ 'is-wrapped': wrapped }">
     <figcaption>
       <span class="wiki-code-name"><WikiIcon name="code" />{{ label }}</span>
-      <button type="button" aria-label="自动换行" :title="wrapped ? '取消自动换行' : '自动换行'"
+      <button type="button" :aria-label="uiLabel('WikiCode1')" :title="wrapped ? uiLabel('WikiCode2') : uiLabel('WikiCode1')"
         :aria-pressed="wrapped" @click="wrapped = !wrapped"><WikiIcon name="wrap" /></button>
-      <button type="button" class="wiki-copy" title="复制代码" aria-label="复制代码" :disabled="!source" @click="copy">
-        <WikiIcon :name="status === '已复制' ? 'check' : 'copy'" /><span aria-live="polite">{{ status || '复制' }}</span>
+      <button type="button" class="wiki-copy" :title="uiLabel('WikiCode3')" :aria-label="uiLabel('WikiCode3')" :disabled="!source" @click="copy">
+        <WikiIcon :name="status === uiLabel('WikiCode4') ? 'check' : 'copy'" /><span aria-live="polite">{{ status || uiLabel('WikiCode5') }}</span>
       </button>
     </figcaption>
-    <pre tabindex="0" :aria-label="label + '代码'"><span v-if="numbers" class="wiki-line-numbers" aria-hidden="true">{{ numbers }}</span><code ref="code"><template v-if="runs"><span v-for="(run, i) in runs" :key="i" :style="{ '--token-day': run.day, '--token-night': run.night }">{{ run.text }}</span></template><template v-else>{{ source }}</template></code></pre>
+    <pre tabindex="0" :aria-label="uiLabel('WikiCode6', label)"><span v-if="numbers" class="wiki-line-numbers" aria-hidden="true">{{ numbers }}</span><code ref="code"><template v-if="runs"><span v-for="(run, i) in runs" :key="i" :style="{ '--token-day': run.day, '--token-night': run.night }">{{ run.text }}</span></template><template v-else>{{ source }}</template></code></pre>
   </figure>
 </template>

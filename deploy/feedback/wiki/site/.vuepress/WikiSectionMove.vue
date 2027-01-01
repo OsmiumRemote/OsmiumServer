@@ -1,4 +1,5 @@
 <script setup>
+import { uiLabel } from './language.js';
 import { computed, onBeforeUnmount, ref } from 'vue';
 import { useRouter } from 'vuepress/client';
 import { api, verify } from './client-api.js';
@@ -48,24 +49,24 @@ onBeforeUnmount(() => {
 
 <template>
   <section class="wiki-section-page wiki-section-move">
-    <h1>移动到分区</h1>
-    <p class="wiki-muted">仅调整文档在目录中的位置，正文、链接和版本历史保持不变。</p>
+    <h1>{{ uiLabel('WikiNavigation18') }}</h1>
+    <p class="wiki-muted">{{ uiLabel('WikiSectionMove1') }}</p>
     <div class="wiki-section-panel">
       <div class="wiki-section-source">
         <span v-if="source"><WikiIcon :name="source.icon" />{{ source.title }}</span>
         <WikiIcon name="chevron" /><strong>{{ article.title }}</strong>
       </div>
-      <WikiSectionPicker v-model="target" label="目标分区" :sections="choices" :disabled="busy" />
-      <p v-if="error || !source" class="wiki-error" role="alert">{{ error || '目录已变化，请刷新后再试。' }}</p>
+      <WikiSectionPicker v-model="target" :label="uiLabel('WikiSectionMove2')" :sections="choices" :disabled="busy" />
+      <p v-if="error || !source" class="wiki-error" role="alert">{{ error || uiLabel('WikiSectionMove3') }}</p>
       <div class="wiki-actions">
         <button class="wiki-primary" type="button" :disabled="busy || !target || !source" @click="move">
-          {{ busy ? '正在移动…' : '确认移动' }}
+          {{ busy ? uiLabel('WikiSectionMove4') : uiLabel('WikiSectionMove5') }}
         </button>
-        <RouterLink :to="docRoute(article.slug)">返回文档</RouterLink>
+        <RouterLink :to="docRoute(article.slug)">{{ uiLabel('WikiSectionMove6') }}</RouterLink>
       </div>
     </div>
-    <dialog ref="captcha" class="wiki-dialog" aria-label="安全验证">
-      <div class="wiki-tools"><strong>安全验证</strong><button type="button" @click="captcha.close()">取消</button></div>
+    <dialog ref="captcha" class="wiki-dialog" :aria-label="uiLabel('WikiEditor33')">
+      <div class="wiki-tools"><strong>{{ uiLabel('WikiEditor33') }}</strong><button type="button" @click="captcha.close()">{{ uiLabel('WikiEditor34') }}</button></div>
     </dialog>
   </section>
 </template>

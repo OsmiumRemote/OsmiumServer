@@ -1,3 +1,4 @@
+import { uiLabel } from './language.js';
 import MarkdownIt from 'markdown-it';
 import createDOMPurify from 'dompurify';
 import cjk from 'markdown-it-cjk-friendly';
@@ -17,7 +18,7 @@ const relative = /^(?:\.\/)?([a-z0-9]+(?:-[a-z0-9]+)*)\.md(?:#(.*))?$/u;
 const generatedId = /^(?:section-[\p{L}\p{N}_-]{1,108}|fn(?:ref)?[0-9]+(?::[0-9]+)?)$/u;
 const internalLink = /^\/docs\/\?doc=[a-z0-9-]{1,64}(?:#[\w%-]+)?$/;
 const allowedClass = /^(?:footnotes?(?:-sep|-list|-item|-ref|-backref)?|md-(?:table|checked|unchecked|left|right|center|note|tip|important|warning|caution)|language-[a-z0-9_+#.-]{1,32})$/i;
-const alerts = new Map([['NOTE', '说明'], ['TIP', '提示'], ['IMPORTANT', '重要'], ['WARNING', '警告'], ['CAUTION', '注意']]);
+const alerts = new Map([['NOTE', 'markdown1'], ['TIP', 'markdown2'], ['IMPORTANT', 'markdown3'], ['WARNING', 'markdown4'], ['CAUTION', 'markdown5']]);
 const anchor = text => Array.from(text.toLowerCase().replace(/[^\p{L}\p{N}_-]+/gu, '-')).slice(0, 96).join('');
 const fragment = value => {
     if (!value) return '';
@@ -77,7 +78,7 @@ parser.core.ruler.after('inline', 'wiki-blocks', state => {
             if (!alert || !inline.content.startsWith(first.content)) continue;
             const type = alert[1].toUpperCase();
             block.attrSet('class', 'md-' + type.toLowerCase());
-            first.content = alerts.get(type);
+            first.content = uiLabel(alerts.get(type));
             inline.children.splice(0, 1, new Token('strong_open', 'strong', 1), first, new Token('strong_close', 'strong', -1));
             if (inline.children[3]?.type === 'softbreak') inline.children[3] = new Token('hardbreak', 'br', 0);
         }
@@ -135,12 +136,15 @@ function toNode(node) {
         });
     }
     const attrs = Object.fromEntries(Array.from(node.attributes, attr => [attr.name, attr.value]));
+    if (node.localName === 'li' && (attrs.class === 'md-checked' || attrs.class === 'md-unchecked')) {
+        attrs['data-check-state'] = uiLabel(attrs.class === 'md-checked' ? 'checked' : 'unchecked');
+    }
     return h(node.localName, attrs, Array.from(node.childNodes, toNode));
 }
 
 function render(value, trackLines) {
     if (!purifier || !value) return '';
-    if (new TextEncoder().encode(value).length > 32768) return '文档内容超过32KiB，请缩短后预览。';
+    if (new TextEncoder().encode(value).length > 32768) return uiLabel('markdown6');
     const fragment = purifier.sanitize(parser.render(value, { anchors: new Map(), trackLines }), {
         ALLOWED_TAGS: ['p','h1','h2','h3','h4','h5','h6','blockquote','ul','ol','li','strong','em','s','img',
             'div','table','thead','tbody','tr','th','td','pre','code','a','br','hr','section','dl','dt','dd','sup','sub','mark','ins'],

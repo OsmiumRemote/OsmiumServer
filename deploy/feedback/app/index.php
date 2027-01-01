@@ -22,6 +22,53 @@ function respond(array $value, int $status = 200, ?FeedbackCache $cache = null):
     sendJson($json, $status);
 }
 
+function feedbackScriptNotice(): string
+{
+    $labels = [
+        'de-DE' => 'Aktivieren Sie JavaScript, um die Feedback-Community zu nutzen.',
+        'en-US' => 'Enable JavaScript to use the feedback community.',
+        'es-ES' => 'Activa JavaScript para participar en la comunidad.',
+        'es-MX' => 'Habilita JavaScript para usar la comunidad de comentarios.',
+        'fr-FR' => 'Activez JavaScript pour accéder au forum.',
+        'hi-IN' => 'फ़ीडबैक समुदाय का इस्तेमाल करने के लिए JavaScript चालू करें।',
+        'id-ID' => 'Aktifkan JavaScript untuk menggunakan forum masukan.',
+        'it-IT' => 'Attiva JavaScript per usare il forum.',
+        'ja-JP' => 'フィードバックコミュニティを利用するにはJavaScriptを有効にしてください。',
+        'ko-KR' => '피드백 커뮤니티를 이용하려면 JavaScript를 켜세요.',
+        'pt-BR' => 'Ative o JavaScript para usar a comunidade de feedback.',
+        'ru-RU' => 'Чтобы пользоваться форумом, включите JavaScript.',
+        'zh-CN' => '请开启JavaScript后使用反馈社区。',
+        'zh-HK' => '請啟用JavaScript以使用意見反饋社群。',
+        'zh-TW' => '請啟用JavaScript以使用意見回饋社群。'
+    ];
+    $best = 'zh-CN';
+    $quality = 0;
+    $header = substr($_SERVER['HTTP_ACCEPT_LANGUAGE'] ?? '', 0, 1024);
+    foreach (explode(',', $header) as $item) {
+        if (!preg_match('/^\s*([a-z]{2})(?:-[A-Z]{4})?(?:-([a-z]{2}|419))?\s*(?:;\s*q=(0(?:\.\d{1,3})?|1(?:\.0{1,3})?))?\s*$/iD', $item, $match)) continue;
+        $weight = (float)($match[3] ?? 1);
+        if ($weight <= $quality) continue;
+        $language = strtolower($match[1]);
+        $region = strtoupper($match[2] ?? '');
+        $tag = match ($language) {
+            'zh' => stripos($item, 'Hans') !== false ? 'zh-CN' : (in_array($region, ['HK','MO'], true)
+                ? 'zh-HK' : ($region === 'TW' || stripos($item, 'Hant') !== false ? 'zh-TW' : 'zh-CN')),
+            'es' => in_array($region, ['419','AR','BO','BZ','CL','CO','CR','CU','DO','EC','GT','HN','MX','NI','PA','PE','PR','PY','SV','US','UY','VE'], true) ? 'es-MX' : 'es-ES',
+            default => $language.'-'.$region
+        };
+        if (!isset($labels[$tag])) {
+            foreach ($labels as $key => $_) {
+                if (str_starts_with($key, $language.'-')) { $tag = $key; break; }
+            }
+        }
+        if (isset($labels[$tag])) {
+            $best = $tag;
+            $quality = $weight;
+        }
+    }
+    return htmlspecialchars($labels[$best], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
+}
+
 header('Cache-Control: private, no-store, max-age=0');
 header('Referrer-Policy: no-referrer');
 header('X-Content-Type-Options: nosniff');
@@ -34,6 +81,11 @@ $uploads = $translations ? ' https://github.com/user-attachments/ https://github
 header("Content-Security-Policy: default-src 'none'; frame-ancestors 'none'; style-src 'self'; script-src 'self'; font-src 'self'; connect-src 'self'".$translations."; img-src 'self' data: blob:".$uploads."; frame-src 'self'; base-uri 'none'; form-action 'self'; object-src 'none'");
 
 if (in_array($method, ['HEAD','GET'], true)) {
+    if ($path === '/osmium-ui.js' || preg_match('~^/osmium-ui/(?:de-DE|en-US|es-ES|es-MX|fr-FR|hi-IN|id-ID|it-IT|ja-JP|ko-KR|pt-BR|ru-RU|zh-CN|zh-HK|zh-TW)\.js$~D', $path)) {
+        header('Content-Type: text/javascript; charset=utf-8');
+        readfile(__DIR__.$path);
+        exit;
+    }
     if ($path === '/client') {
         header("Content-Security-Policy: default-src 'none'; frame-ancestors 'none'; script-src 'self'; style-src 'self'; font-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'");
         header('Content-Type: text/html; charset=utf-8');
@@ -89,7 +141,8 @@ if (in_array($method, ['HEAD','GET'], true)) {
     if (preg_match('~^/(?:new|suggest|featured|mine|following|mentions|moderation|d/[1-9][0-9]{0,11})?$~D', $path)) {
         header('Content-Type: text/html; charset=utf-8');
         require_once __DIR__.'/skeleton.php';
-        echo str_replace(['WALLPAPER_ID', 'PAGE_SKELETON'], [bin2hex(random_bytes(8)), feedbackSkeleton($path)],
+        echo str_replace(['WALLPAPER_ID', 'PAGE_SKELETON', 'ENABLE_FORUM_SCRIPT'],
+            [bin2hex(random_bytes(8)), feedbackSkeleton($path), feedbackScriptNotice()],
             file_get_contents(__DIR__.'/index.html'));
         exit;
     }

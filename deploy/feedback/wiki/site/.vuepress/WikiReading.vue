@@ -1,4 +1,5 @@
 <script setup>
+import { uiLabel } from './language.js';
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef } from 'vue';
 import { useRoute } from 'vuepress/client';
 import { api, login, verify } from './client-api.js';
@@ -141,49 +142,49 @@ onBeforeUnmount(() => {
     <WikiMarkdown :source="source" track-lines />
   </div>
   <button v-if="touch" class="wiki-touch-note wiki-primary" type="button" @pointerdown.prevent @click="suggest(touch)">
-    <WikiIcon name="note" />提出修改意见
+    <WikiIcon name="note" />{{ uiLabel('WikiReading1') }}
   </button>
-  <WikiContextMenu ref="context" label="选中文字的操作">
-    <button type="button" role="menuitem" tabindex="-1" @click="suggest(passage)"><WikiIcon name="note" />提出修改意见</button>
-    <button type="button" role="menuitem" tabindex="-1" @click="copy"><WikiIcon name="copy" />复制所选文字</button>
+  <WikiContextMenu ref="context" :label="uiLabel('WikiReading2')">
+    <button type="button" role="menuitem" tabindex="-1" @click="suggest(passage)"><WikiIcon name="note" />{{ uiLabel('WikiReading1') }}</button>
+    <button type="button" role="menuitem" tabindex="-1" @click="copy"><WikiIcon name="copy" />{{ uiLabel('WikiReading3') }}</button>
   </WikiContextMenu>
   <dialog ref="dialog" class="wiki-dialog wiki-note-dialog" aria-labelledby="wiki-note-title"
     @cancel="busy && $event.preventDefault()">
     <template v-if="passage">
-      <h2 id="wiki-note-title">{{ submitted ? '意见已提交' : '提出修改意见' }}</h2>
+      <h2 id="wiki-note-title">{{ submitted ? uiLabel('WikiReading4') : uiLabel('WikiReading1') }}</h2>
       <template v-if="submitted">
-        <p>管理员将审核这条意见，你可以在“我的修改意见”中查看进度。</p>
+        <p>{{ uiLabel('WikiReading5') }}</p>
         <div class="wiki-actions">
-          <RouterLink :to="{ path: '/', query: { view: 'notes' } }">我的修改意见</RouterLink>
-          <button type="button" class="wiki-primary" @click="dialog.close()">继续阅读</button>
+          <RouterLink :to="{ path: '/', query: { view: 'notes' } }">{{ uiLabel('WikiNavigation25') }}</RouterLink>
+          <button type="button" class="wiki-primary" @click="dialog.close()">{{ uiLabel('WikiReading6') }}</button>
         </div>
       </template>
       <template v-else>
         <small>{{ article.title }} - {{ lineLabel(passage.first, passage.last) }}</small>
         <blockquote class="wiki-quote">{{ passage.quote.slice(0, 601) }}</blockquote>
-        <p v-if="!current">这是历史版本，请回到最新版本选择需要修改的文字。</p>
-        <p v-else-if="oversized" class="wiki-error">选区最多600个字符、60行，请缩短后重新选择。</p>
-        <p v-else-if="!session.user">登录Osmium后，请重新选择文字并提交意见。</p>
+        <p v-if="!current">{{ uiLabel('WikiReading7') }}</p>
+        <p v-else-if="oversized" class="wiki-error">{{ uiLabel('WikiReading8') }}</p>
+        <p v-else-if="!session.user">{{ uiLabel('WikiReading9') }}</p>
         <template v-else>
-          <label class="wiki-field">修改意见
-            <textarea v-model="message" rows="5" :disabled="busy" maxlength="1200" placeholder="哪里不够准确？你希望怎样修改？"></textarea>
+          <label class="wiki-field">{{ uiLabel('WikiReading10') }}
+            <textarea v-model="message" rows="5" :disabled="busy" maxlength="1200" :placeholder="uiLabel('WikiReading11')"></textarea>
           </label>
           <small class="wiki-note-count">{{ size }} / 1200</small>
-          <p class="wiki-muted">意见先交给管理员，不会直接改动正文。审核后可能供编写者参考，或作为公开评论同步到GitHub。请勿填写个人信息或密钥。</p>
+          <p class="wiki-muted">{{ uiLabel('WikiReading12') }}</p>
         </template>
         <p v-if="note" class="wiki-error" role="alert">{{ note }}</p>
         <div class="wiki-actions">
-          <button type="button" :disabled="busy" @click="dialog.close()">取消</button>
-          <RouterLink v-if="!current" :to="{ path: '/', query: { doc: article.slug } }">查看最新版</RouterLink>
-          <button v-else-if="!session.user" type="button" class="wiki-primary" @click="login">登录Osmium</button>
+          <button type="button" :disabled="busy" @click="dialog.close()">{{ uiLabel('WikiEditor34') }}</button>
+          <RouterLink v-if="!current" :to="{ path: '/', query: { doc: article.slug } }">{{ uiLabel('WikiReading13') }}</RouterLink>
+          <button v-else-if="!session.user" type="button" class="wiki-primary" @click="login">{{ uiLabel('WikiAccount5') }}</button>
           <button v-else-if="!oversized" type="button" class="wiki-primary" :disabled="busy || !valid" @click="send">
-            {{ busy ? '正在提交…' : '提交意见' }}
+            {{ busy ? uiLabel('WikiReading14') : uiLabel('WikiReading15') }}
           </button>
         </div>
       </template>
     </template>
   </dialog>
-  <dialog ref="captcha" class="wiki-dialog" aria-label="安全验证">
-    <div class="wiki-tools"><strong>安全验证</strong><button type="button" @click="captcha.close()">取消</button></div>
+  <dialog ref="captcha" class="wiki-dialog" :aria-label="uiLabel('WikiEditor33')">
+    <div class="wiki-tools"><strong>{{ uiLabel('WikiEditor33') }}</strong><button type="button" @click="captcha.close()">{{ uiLabel('WikiEditor34') }}</button></div>
   </dialog>
 </template>

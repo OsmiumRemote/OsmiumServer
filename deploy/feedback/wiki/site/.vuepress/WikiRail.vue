@@ -1,4 +1,5 @@
 <script setup>
+import { uiLabel } from './language.js';
 import { onBeforeUnmount, onMounted, ref } from 'vue';
 import WikiIcon from './WikiIcon.vue';
 
@@ -142,7 +143,7 @@ defineExpose({ open, close });
       <div class="wiki-panel-body" @click="$event.target.closest('a') && close()">
         <div class="wiki-panel-head">
           <strong>{{ label }}</strong>
-          <button v-if="compact" aria-label="关闭目录" @click="close"><WikiIcon name="close" /></button>
+          <button v-if="compact" :aria-label="uiLabel('WikiRail1')" @click="close"><WikiIcon name="close" /></button>
         </div>
         <slot />
       </div>

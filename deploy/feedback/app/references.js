@@ -9,7 +9,8 @@ export function markedText(text, names) {
         if (!slug.test(match[1])) continue;
         const name = Object.hasOwn(names ?? {}, match[1]) ? names[match[1]] : match[1];
         const entry = link('/docs/?doc=' + match[1], name, 'doc-ref');
-        entry.title = '打开文档 - ' + name;
+        entry.dataset.documentLabel = OsmiumUI.text('markupindex2');
+        entry.title = OsmiumUI.text('references1', name);
         fragment.append(text.slice(offset, match.index), entry);
         offset = match.index + match[0].length;
     }
@@ -22,16 +23,16 @@ export function referencePicker(form, request) {
     let target = fields.at(-1);
     if (!target) return;
     for (const field of fields) field.addEventListener('focus', () => { target = field; });
-    const insert = el('button', 'choose-image', '引用文档');
+    const insert = el('button', 'choose-image', OsmiumUI.text('references2'));
     insert.type = 'button';
-    const close = el('button', 'ghost', '取消');
+    const close = el('button', 'ghost', OsmiumUI.text('app186'));
     close.type = 'button';
     const search = el('input');
-    Object.assign(search, { type: 'search', placeholder: '查找文档', maxLength: 64 });
-    search.setAttribute('aria-label', '查找文档');
+    Object.assign(search, { type: 'search', placeholder: OsmiumUI.text('references3'), maxLength: 64 });
+    search.setAttribute('aria-label', OsmiumUI.text('references3'));
     const entries = el('div', 'reference-results');
-    const popup = el('dialog', 'reference-picker', el('div', 'heading', el('h2', '', '引用文档'), close), search, entries);
-    popup.setAttribute('aria-label', '引用文档');
+    const popup = el('dialog', 'reference-picker', el('div', 'heading', el('h2', '', OsmiumUI.text('references2')), close), search, entries);
+    popup.setAttribute('aria-label', OsmiumUI.text('references2'));
     document.body.append(popup);
     let timer, generation = 0;
     function list(page = 1, delay = 0) {
@@ -44,14 +45,14 @@ export function referencePicker(form, request) {
                 const { items, more } = await request('docs?' + new URLSearchParams({ q: search.value.trim(), page }));
                 if (generation !== version) return;
                 const choices = [];
-                if (!items.length) choices.push(el('p', 'hint', '没有找到符合条件的文档。'));
+                if (!items.length) choices.push(el('p', 'hint', OsmiumUI.text('references4')));
                 for (const item of items) {
                     const mark = '[[doc:' + item.slug + ']]';
                     const option = el('button', 'ref-choice', el('strong', '', item.title), el('small', '', mark));
                     option.type = 'button';
                     option.onclick = () => {
                         if (target.value.length - (target.selectionEnd - target.selectionStart) + mark.length > target.maxLength) {
-                            entries.prepend(el('p', 'hint', '当前文本框长度不足，请缩短内容。'));
+                            entries.prepend(el('p', 'hint', OsmiumUI.text('references5')));
                             return;
                         }
                         target.setRangeText(mark, target.selectionStart, target.selectionEnd, 'end');
@@ -65,7 +66,7 @@ export function referencePicker(form, request) {
                     const pages = el('div', 'line');
                     for (const next of [page - 1, page + 1]) {
                         if (!next || (next > page && !more)) continue;
-                        const button = el('button', '', next < page ? '上一页' : '下一页');
+                        const button = el('button', '', next < page ? OsmiumUI.text('markupcrashes25') : OsmiumUI.text('markupcrashes26'));
                         button.type = 'button';
                         button.onclick = () => list(next);
                         pages.append(button);
@@ -75,7 +76,7 @@ export function referencePicker(form, request) {
                 reveal(entries, ...choices);
                 entries.scrollTop = 0;
             } catch {
-                if (generation === version) reveal(entries, el('p', 'hint', '文档暂时无法加载，请重试。'));
+                if (generation === version) reveal(entries, el('p', 'hint', OsmiumUI.text('references6')));
             }
         }, delay);
     }

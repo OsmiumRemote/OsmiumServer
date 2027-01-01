@@ -4,12 +4,14 @@ import { githubCards, imageGallery } from './media.js';
 import { githubReceipts, githubBody, githubAuthor, githubMessageLink } from './tracking.js';
 import { translator } from './translate.js';
 
+await OsmiumUI.ready;
+
 const reactions = [
-    ['like','👍','赞同'], ['dislike','👎','不赞同'], ['laugh','😄','开心'],
-    ['celebrate','🎉','庆祝'], ['confused','😕','困惑'], ['heart','❤️','喜欢'],
-    ['rocket','🚀','加油'], ['eyes','👀','关注'], ['clown','🤡','小丑']
+    ['like','👍',OsmiumUI.text('replies1')], ['dislike','👎',OsmiumUI.text('replies2')], ['laugh','😄',OsmiumUI.text('replies3')],
+    ['celebrate','🎉',OsmiumUI.text('replies4')], ['confused','😕',OsmiumUI.text('replies5')], ['heart','❤️',OsmiumUI.text('replies6')],
+    ['rocket','🚀',OsmiumUI.text('replies7')], ['eyes','👀',OsmiumUI.text('replies8')], ['clown','🤡',OsmiumUI.text('replies9')]
 ];
-const relative = new Intl.RelativeTimeFormat('zh-CN');
+const relative = new Intl.RelativeTimeFormat(OsmiumUI.locale);
 const periods = [[31536000,'year'],[2592000,'month'],[86400,'day'],[3600,'hour'],[60,'minute']];
 let picker;
 
@@ -17,10 +19,10 @@ function postedAt(timestamp) {
     const ago = Math.max(0, Date.now() / 1000 - timestamp);
     const period = periods.find(([size]) => ago >= size);
     const date = new Date(timestamp * 1000);
-    const label = period ? relative.format(-Math.floor(ago / period[0]), period[1]) : '刚刚';
+    const label = period ? relative.format(-Math.floor(ago / period[0]), period[1]) : OsmiumUI.text('crashes25');
     const node = el('time', '', label);
     node.dateTime = date.toISOString();
-    node.title = date.toLocaleString('zh-CN');
+    node.title = date.toLocaleString(OsmiumUI.locale);
     return node;
 }
 
@@ -59,7 +61,7 @@ function smile() {
 export function reactionBar(reply, options) {
     const root = el('div', 'reactions');
     root.setAttribute('role', 'group');
-    root.setAttribute('aria-label', '表情回应');
+    root.setAttribute('aria-label', OsmiumUI.text('replies10'));
     const counts = el('div', 'reaction-counts');
     root.append(counts);
     let items = reply.reactions || [];
@@ -90,7 +92,7 @@ export function reactionBar(reply, options) {
         const local = item?.count || 0;
         const github = reply.githubReactions?.[kind] || 0;
         if (showCount) node.append(String(local + github));
-        const summary = github ? '，本站' + local + '，GitHub' + github : local ? '，本站' + local : '';
+        const summary = github ? OsmiumUI.text('replies11', local, github) : local ? OsmiumUI.text('replies12', local) : '';
         node.title = text + summary;
         node.dataset.kind = kind;
         node.setAttribute('aria-label', node.title);
@@ -112,7 +114,7 @@ export function reactionBar(reply, options) {
     }
     if (options.react) {
         trigger.type = 'button';
-        trigger.title = '添加表情回应';
+        trigger.title = OsmiumUI.text('replies13');
         trigger.setAttribute('aria-label', trigger.title);
         trigger.setAttribute('aria-expanded', 'false');
         choices.id = 'reactions-' + (reply.source ? 'github-' : 'post-') + reply.id;
@@ -148,17 +150,17 @@ export function replyTree(view, options) {
         const name = remote ? githubAuthor(profile,reply.name) : el('strong', 'reply-name', reply.name);
         const header = el('div', 'reply-header', name, contributor(view.contributors, reply.authorId),
             remote ? githubMessageLink(reply) : null,
-            reply.admin ? el('span', 'badge', '管理员') : null, reply.supplement ? el('span', 'badge', '作者补充') : null,
+            reply.admin ? el('span', 'badge', OsmiumUI.text('app217')) : null, reply.supplement ? el('span', 'badge', OsmiumUI.text('replies14')) : null,
             postedAt(reply.time));
         if (reply.parent) {
-            const context = link(jump(reply.parent.id), '回复 ' + reply.parent.name, 'reply-context');
+            const context = link(jump(reply.parent.id), OsmiumUI.text('app245', reply.parent.name), 'reply-context');
             if (parent) {
                 context.classList.add('same-page');
                 context.href = '#post-' + reply.parent.id;
             }
             header.append(context);
         }
-        if (origin && !parent) header.append(link(jump(origin.parentId,true),'回复 ' + origin.author,'reply-context'));
+        if (origin && !parent) header.append(link(jump(origin.parentId,true),OsmiumUI.text('app245', origin.author),'reply-context'));
         const body = githubBody(reply.content,remote ? null : view.documents);
         body.classList.add('reply-text');
         body.dataset.readable='reply';
@@ -166,7 +168,7 @@ export function replyTree(view, options) {
         body.dataset.entry = String(reply.id);
         const actions = el('div', 'reply-actions');
         if (remote || reply.githubSync?.length) actions.title=reply.kind==='line' || reply.kind==='review' ?
-            '代码审核和行内评论的表情仅在本站显示。' : '支持同步的表情由社区机器人合并发送至GitHub。';
+            OsmiumUI.text('replies15') : OsmiumUI.text('replies16');
         if (options.react || reply.reactions?.length || Object.keys(reply.githubReactions || {}).length) {
             actions.append(reactionBar(reply, options));
         }
@@ -182,7 +184,7 @@ export function replyTree(view, options) {
         translator(actions,content,[body],options.picker);
         const branch = el('div', 'reply-branch', item);
         branch.dataset.depth = Math.min(depth, 3);
-        if (reply.later) branch.append(link(jump(reply.later.id), '查看后续' + reply.later.count + '条回复', 'reply-later'));
+        if (reply.later) branch.append(link(jump(reply.later.id), OsmiumUI.text('replies17', reply.later.count), 'reply-later'));
         if (parent) {
             if (!parent.children) {
                 parent.children = el('div', 'reply-children');

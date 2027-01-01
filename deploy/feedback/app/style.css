@@ -49,7 +49,18 @@ header {position:sticky;top:0;z-index:4;flex:none;background:var(--glass);box-sh
 [data-theme=dark] .moon,:root:not([data-theme=dark]) .sun {display:none}
 .bar,main,footer {width:min(1160px,calc(100% - 56px));margin:0 auto}
 .bar,.brand,nav,#account,.heading,.line,.row,.actions,.details,.pages,.avatarline,.tags,.split,.tools {display:flex;align-items:center;gap:12px}
-.bar {min-height:72px;gap:48px}
+.bar {min-height:72px;gap:12px 20px;flex-wrap:wrap}
+.bar .account-tools {flex-wrap:wrap}
+.bar nav {min-width:0;overflow-x:auto;gap:clamp(12px,1.4vw,22px)}
+.bar .brand {white-space:normal;overflow-wrap:anywhere}
+@media(max-width:1180px) {
+    .bar {padding-top:10px}
+    .bar nav {order:3;width:100%;height:44px;justify-content:safe space-between}
+}
+@media(max-width:680px) {
+    .bar .account-tools {margin-left:0}
+    .bar .osmium-language {max-width:min(13rem,38vw)}
+}
 .brand {gap:9px;white-space:nowrap;font-size:17px;font-weight:700}
 .brand span:first-of-type {font-size:21px;letter-spacing:-.6px}
 .brand img {object-fit:contain}
@@ -310,7 +321,7 @@ input[type=checkbox] {width:18px;min-height:18px;accent-color:var(--blue);flex:n
 .link-preview:empty,.photos:empty {display:none}
 .github-cards {display:grid;gap:10px;min-width:0;grid-template-columns:minmax(0,1fr)}
 .doc-ref {background:var(--wash);color:var(--blue);border-radius:8px;padding:1px 6px;box-decoration-break:clone}
-.doc-ref:before {content:"文档";margin-right:5px;font-size:.82em;color:var(--muted)}
+.doc-ref:before {content:attr(data-document-label);margin-right:5px;font-size:.82em;color:var(--muted)}
 .doc-ref:hover {text-decoration:underline}
 .reference-picker {max-width:min(485px,94vw);border-radius:23px}
 .reference-picker .heading {margin-bottom:10px}

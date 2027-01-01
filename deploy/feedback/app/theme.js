@@ -21,7 +21,7 @@
         const theme = preference || (system.matches ? 'dark' : 'light');
         root.dataset.theme = theme;
         if (toggle) {
-            toggle.title = theme === 'dark' ? '切换浅色主题' : '切换深色主题';
+            toggle.title = theme === 'dark' ? OsmiumUI.text('theme1') : OsmiumUI.text('theme2');
             toggle.setAttribute('aria-label', toggle.title);
         }
     }
@@ -71,10 +71,10 @@
         apply();
     });
 
-    document.addEventListener('DOMContentLoaded', () => {
+    OsmiumUI.ready.then(() => {
         toggle = document.getElementById('theme');
         if (!toggle) return;
         toggle.addEventListener('click', switchTheme);
         apply();
-    }, { once: true });
+    });
 })();

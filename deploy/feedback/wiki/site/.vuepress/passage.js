@@ -1,3 +1,4 @@
+import { uiLabel } from './language.js';
 function boundary(container, offset, end) {
     const child = container.nodeType === Node.ELEMENT_NODE ? container.childNodes[offset - Number(end)] : null;
     const node = child || container;
@@ -31,7 +32,7 @@ export function selectedPassage(root, markdown) {
 }
 
 export function lineLabel(first, last) {
-    return first === last ? '第' + first + '行' : '第' + first + '-' + last + '行';
+    return first === last ? uiLabel('passage1', first) : uiLabel('passage2', first, last);
 }
 
 export function editorRange(source, original, location) {

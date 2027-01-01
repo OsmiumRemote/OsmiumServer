@@ -1,4 +1,5 @@
 <script setup>
+import { uiLabel } from './language.js';
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import { api } from './client-api.js';
 import WikiIcon from './WikiIcon.vue';
@@ -52,20 +53,20 @@ onMounted(() => {
 <template>
   <aside class="wiki-related">
     <section class="wiki-citation" aria-labelledby="wiki-references">
-      <h2 id="wiki-references"><WikiIcon name="link" />引用这篇文档</h2>
+      <h2 id="wiki-references"><WikiIcon name="link" />{{ uiLabel('WikiPeople1') }}</h2>
       <div class="wiki-citation-bar">
         <code id="reference-text" ref="reference">[[doc:<span>{{ slug }}</span>]]</code>
         <button type="button" class="wiki-citation-copy" :class="{ copied: copyState === 'copied' }"
-          :aria-label="copyState === 'copied' ? '已复制' : '复制引用'" title="复制引用" @click="copy">
+          :aria-label="copyState === 'copied' ? uiLabel('WikiCode4') : uiLabel('WikiPeople2')" :title="uiLabel('WikiPeople2')" @click="copy">
           <WikiIcon :name="copyState === 'copied' ? 'check' : 'copy'" />
-          <span aria-live="polite">{{ copyState === 'copied' ? '已复制' : '复制引用' }}</span>
+          <span aria-live="polite">{{ copyState === 'copied' ? uiLabel('WikiCode4') : uiLabel('WikiPeople2') }}</span>
         </button>
       </div>
-      <p v-if="copyState === 'manual'" class="wiki-muted" role="status">请手动复制上方的引用代码。</p>
-      <WikiReveal :pending="references.loading && !references.page" :lines="1" label="正在加载相关反馈">
+      <p v-if="copyState === 'manual'" class="wiki-muted" role="status">{{ uiLabel('WikiPeople3') }}</p>
+      <WikiReveal :pending="references.loading && !references.page" :lines="1" :label="uiLabel('WikiPeople4')">
         <div class="wiki-citation-info">
-          <span><WikiIcon name="community" />{{ references.items.length || references.error ? '相关反馈' : '暂无相关反馈' }}</span>
-          <a :href="'/new?doc=' + slug">在反馈中引用<WikiIcon name="arrow" /></a>
+          <span><WikiIcon name="community" />{{ references.items.length || references.error ? uiLabel('WikiPeople5') : uiLabel('WikiPeople6') }}</span>
+          <a :href="'/new?doc=' + slug">{{ uiLabel('WikiPeople7') }}<WikiIcon name="arrow" /></a>
         </div>
         <a v-for="row in references.items" :key="row.post" class="wiki-reference"
           :href="'/d/' + row.topic + '?post=' + row.post">
@@ -73,12 +74,12 @@ onMounted(() => {
         </a>
         <button v-if="references.more || references.error" class="wiki-reference-more" :disabled="references.loading"
           @click="load(references,'references')">
-          {{ references.error ? '加载失败，点击重试' : references.loading ? '加载中…' : '更多相关反馈' }}
+          {{ references.error ? uiLabel('WikiPeople8') : references.loading ? uiLabel('WikiNavigation14') : uiLabel('WikiPeople9') }}
         </button>
       </WikiReveal>
     </section>
-    <h2 id="wiki-credits">文档编写者</h2>
-    <WikiReveal :pending="credits.loading && !credits.page" :lines="1" label="正在加载编写者">
+    <h2 id="wiki-credits">{{ uiLabel('WikiPeople10') }}</h2>
+    <WikiReveal :pending="credits.loading && !credits.page" :lines="1" :label="uiLabel('WikiPeople11')">
       <div class="wiki-authors">
         <component :is="person.url ? 'a' : 'span'" v-for="person in credits.items"
           :key="person.source + ':' + person.name + ':' + person.avatar" :href="person.url"
@@ -87,13 +88,13 @@ onMounted(() => {
             loading="lazy" class="wiki-avatar" @load="$event.target.classList.add('ready')" @error="$event.target.hidden=true">
           <strong>{{ person.name }}</strong>
           <small v-if="person.source === 'github'">GitHub</small>
-          <small v-else-if="person.contributor">贡献者</small>
+          <small v-else-if="person.contributor">{{ uiLabel('WikiPeople12') }}</small>
         </component>
       </div>
       <button v-if="credits.more || credits.error" :disabled="credits.loading" @click="load(credits,'credits')">
-        {{ credits.error ? '重试' : credits.loading ? '加载中…' : '更多编写者' }}
+        {{ credits.error ? uiLabel('WikiNotes8') : credits.loading ? uiLabel('WikiNavigation14') : uiLabel('WikiPeople13') }}
       </button>
-      <p v-else-if="!credits.items.length" class="wiki-muted">暂无公开署名。</p>
+      <p v-else-if="!credits.items.length" class="wiki-muted">{{ uiLabel('WikiPeople14') }}</p>
     </WikiReveal>
   </aside>
 </template>

@@ -50,12 +50,12 @@ export function pager(view, picker, kind, change) {
     const { page, pageSize:size, totalPages:pages, total } = view;
     const root = el('div','community-pager');
     root.setAttribute('role','navigation');
-    root.setAttribute('aria-label',kind==='thread' ? '留言与回复分页' : '列表分页');
-    const summary = el('div','page-summary',el('span','','共' + total + '条'),
-        el('span','page-current','第' + page + '页 / 共' + pages + '页'));
+    root.setAttribute('aria-label',kind==='thread' ? OsmiumUI.text('pagination1') : OsmiumUI.text('pagination2'));
+    const summary = el('div','page-summary',el('span','',OsmiumUI.text('pagination3', total)),
+        el('span','page-current',OsmiumUI.text('pagination4', page, pages)));
     const max = kind==='thread' ? 50 : 100;
-    const options = Object.fromEntries([...new Set([5,10,15,20,25,30,50,100,size])].filter(n => n<=max).map(n => [n,n+'条/页']));
-    const count = picker('pageSize',options,String(size),null,'每页显示条数');
+    const options = Object.fromEntries([...new Set([5,10,15,20,25,30,50,100,size])].filter(n => n<=max).map(n => [n,OsmiumUI.text('pagination5', n)]));
+    const count = picker('pageSize',options,String(size),null,OsmiumUI.text('pagination6'));
     const navigate = async (target,nextSize = size) => {
         if (root.hasAttribute('aria-busy') || (target===page && nextSize===size)) return;
         root.setAttribute('aria-busy','true');
@@ -69,7 +69,7 @@ export function pager(view, picker, kind, change) {
     };
     summary.append(count.root);
     const controls = el('div','page-numbers');
-    controls.append(button('‹','上一页',false,page>1 && (() => navigate(page-1))));
+    controls.append(button('‹',OsmiumUI.text('markupcrashes25'),false,page>1 && (() => navigate(page-1))));
     const start = Math.max(1,Math.min(page-1,pages-2));
     const numbers = [...new Set([1,start,start+1,start+2,pages])].filter(n => n<=pages).sort((a,b) => a-b);
     let last = 0;
@@ -79,17 +79,17 @@ export function pager(view, picker, kind, change) {
             skip.setAttribute('aria-hidden','true');
             controls.append(skip);
         }
-        controls.append(button(String(n),'第'+n+'页',n===page,() => navigate(n)));
+        controls.append(button(String(n),OsmiumUI.text('pagination7', n),n===page,() => navigate(n)));
         last=n;
     }
-    controls.append(button('›','下一页',false,page<pages && (() => navigate(page+1))));
+    controls.append(button('›',OsmiumUI.text('markupcrashes26'),false,page<pages && (() => navigate(page+1))));
     const input = el('input','page-position');
     Object.assign(input,{ type:'text', inputMode:'numeric', enterKeyHint:'go', autocomplete:'off',
         maxLength:Math.max(3,String(pages).length),value:String(page),disabled:pages<=1 });
-    input.setAttribute('aria-label','跳转页码，1至'+pages);
+    input.setAttribute('aria-label',OsmiumUI.text('pagination8', pages));
     input.onfocus = () => input.select();
     input.oninput = () => { input.value = input.value.replace(/[^\d]/g,''); };
-    const go = el('button','page-submit','跳转');
+    const go = el('button','page-submit',OsmiumUI.text('pagination9'));
     go.type = 'submit';
     go.disabled = pages<=1;
     const jump = el('form','page-jump',input,go);

@@ -1,4 +1,5 @@
 <script setup>
+import { uiLabel, uiLocale } from './language.js';
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue';
 import { api, verify } from './client-api.js';
 import { newDocumentRoute } from './directory.js';
@@ -12,9 +13,9 @@ const emit = defineEmits(['reload']);
 const admin = props.session.user.admin;
 const role = props.session.user.sectionRole;
 const allowed = admin || role === 'contributor';
-const heading = props.review ? '审核分区' : admin ? '新建分区' : '申请新建分区';
-const statusNames = { pending: '待审核', approved: '已创建', rejected: '已退回', cancelled: '已撤回' };
-const actions = { approve: '批准并创建', reject: '退回申请', cancel: '撤回申请' };
+const heading = props.review ? uiLabel('WikiNavigation27') : admin ? uiLabel('WikiNavigation22') : uiLabel('WikiNavigation23');
+const statusNames = { pending: uiLabel('WikiEditor37'), approved: uiLabel('WikiSections33'), rejected: uiLabel('WikiNotes39'), cancelled: uiLabel('WikiEditor43') };
+const actions = { approve: uiLabel('WikiSections29'), reject: uiLabel('WikiSections34'), cancel: uiLabel('WikiEditor29') };
 const title = ref('');
 const icon = ref('');
 const summary = ref('');
@@ -39,7 +40,7 @@ const validName = computed(() => /^[\p{L}\p{N}][\p{L}\p{N}\p{M}\p{Zs}_+#&.\/()�
 const canonical = value => value.normalize('NFKC').replace(/\s+/gu, '').toLowerCase();
 const duplicate = computed(() => name.value && props.sections.some(item => canonical(item.title) === canonical(name.value)));
 const valid = computed(() => validName.value && !duplicate.value && Object.hasOwn(icons.value, icon.value));
-const date = seconds => new Date(seconds * 1000).toLocaleString('zh-CN', { dateStyle: 'medium', timeStyle: 'short' });
+const date = seconds => new Date(seconds * 1000).toLocaleString(uiLocale(), { dateStyle: 'medium', timeStyle: 'short' });
 let disposed = false;
 
 async function load(number = 1, filter = scope.value) {
@@ -50,7 +51,8 @@ async function load(number = 1, filter = scope.value) {
         const data = await api('docs/sections?' + new URLSearchParams({ scope: filter, page: number }));
         if (disposed) return;
         if (number > 1 && !data.items.length) return await load(number - 1, filter);
-        icons.value = data.icons;
+        icons.value = Object.fromEntries(Object.entries(data.icons).map(([key, name]) =>
+            [key, uiLabel('icon_' + key) || name]));
         items.value = data.items;
         more.value = data.more;
         page.value = number;
@@ -76,9 +78,9 @@ async function submit() {
         if (disposed) return;
         title.value = icon.value = summary.value = '';
         if (result.status === 'approved') {
-            notice.value = '已创建“' + request.title + '”，可以在此分区新建文档。';
+            notice.value = uiLabel('WikiSections35', request.title);
         } else {
-            notice.value = '“' + request.title + '”已提交，等待管理员审核。';
+            notice.value = uiLabel('WikiSections36', request.title);
         }
         await load();
         if (result.status === 'approved' && listError.value) emit('reload');
@@ -109,7 +111,7 @@ async function decide() {
         if (disposed) return;
         confirmation.value.close();
         if (action === 'approve' && scope.value === 'pending') emit('reload');
-        notice.value = '“' + item.title + '”' + ({ approve: '已创建。', reject: '已退回。', cancel: '已撤回。' })[action];
+        notice.value = '“' + item.title + '”' + ({ approve: uiLabel('WikiSections37'), reject: uiLabel('WikiSections38'), cancel: uiLabel('WikiSections39') })[action];
         await load(page.value);
     } catch (cause) {
         reviewError.value = cause.message;
@@ -131,32 +133,32 @@ onBeforeUnmount(() => {
     <div class="wiki-section-header">
       <h1>{{ heading }}</h1>
       <RouterLink v-if="admin" :to="{ path: '/', query: { view: review ? 'sections' : 'section-review' } }">
-        <WikiIcon :name="review ? 'section' : 'review'" />{{ review ? '新建分区' : '审核分区' }}
+        <WikiIcon :name="review ? 'section' : 'review'" />{{ review ? uiLabel('WikiNavigation22') : uiLabel('WikiNavigation27') }}
       </RouterLink>
     </div>
-    <p v-if="review" class="wiki-muted">通过后，分区将显示在文档目录和概览中。</p>
+    <p v-if="review" class="wiki-muted">{{ uiLabel('WikiSections1') }}</p>
     <p v-else-if="allowed" class="wiki-muted">
-      {{ admin ? '创建后立即公开。可以在新分区编写文档，或从侧栏移动已有文档。' : '为相关文档建议一个分区，由管理员审核后公开。' }}
+      {{ admin ? uiLabel('WikiSections2') : uiLabel('WikiSections3') }}
     </p>
-    <p v-else-if="role === 'unavailable'" class="wiki-error" role="alert">暂时无法确认贡献者身份，请稍后刷新页面。</p>
-    <p v-else class="wiki-muted">已绑定GitHub的Osmium项目贡献者可以申请新建分区。</p>
-    <WikiReveal v-if="!review && allowed" :pending="loading && !Object.keys(icons).length" :lines="5" label="正在加载分区图标">
+    <p v-else-if="role === 'unavailable'" class="wiki-error" role="alert">{{ uiLabel('WikiSections4') }}</p>
+    <p v-else class="wiki-muted">{{ uiLabel('WikiSections5') }}</p>
+    <WikiReveal v-if="!review && allowed" :pending="loading && !Object.keys(icons).length" :lines="5" :label="uiLabel('WikiSections6')">
       <form v-if="Object.keys(icons).length" class="wiki-section-panel wiki-section-form" @submit.prevent="submit">
         <div class="wiki-section-top">
           <label class="wiki-field">
-            <span>分区名称 <small>{{ Array.from(name).length }} / 24</small></span>
-            <input v-model="title" type="text" autocomplete="off" maxlength="24" placeholder="例如网络与连接" required
+            <span>{{ uiLabel('WikiSections7') }} <small>{{ Array.from(name).length }} / 24</small></span>
+            <input v-model="title" type="text" autocomplete="off" maxlength="24" :placeholder="uiLabel('WikiSections8')" required
               :disabled="busy" :aria-invalid="Boolean(name && (!validName || duplicate))">
           </label>
           <div class="wiki-section-example">
-            <span>目录预览</span>
-            <div><WikiIcon :name="icon || 'more'" /><strong>{{ name || '分区名称' }}</strong><WikiIcon name="chevron" /></div>
+            <span>{{ uiLabel('WikiSections9') }}</span>
+            <div><WikiIcon :name="icon || 'more'" /><strong>{{ name || uiLabel('WikiSections7') }}</strong><WikiIcon name="chevron" /></div>
           </div>
         </div>
-        <p v-if="duplicate" class="wiki-error" role="alert">已有同名分区，请更换名称。</p>
-        <p v-else-if="name && !validName" class="wiki-error" role="alert">请以文字或数字开头，避免使用特殊符号。</p>
+        <p v-if="duplicate" class="wiki-error" role="alert">{{ uiLabel('WikiSections10') }}</p>
+        <p v-else-if="name && !validName" class="wiki-error" role="alert">{{ uiLabel('WikiSections11') }}</p>
         <fieldset class="wiki-section-icons" :disabled="busy">
-          <legend>分区图标 <small>{{ icon ? '已选' + icons[icon] : '必选' }}</small></legend>
+          <legend>{{ uiLabel('WikiSections12') }} <small>{{ icon ? uiLabel('WikiSections13', icons[icon]) : uiLabel('WikiSections14') }}</small></legend>
           <div class="wiki-icon-grid">
             <label v-for="(label, key) in icons" :key="key" :title="label">
               <input v-model="icon" type="radio" name="section-icon" :value="key" :aria-label="label" required>
@@ -165,58 +167,58 @@ onBeforeUnmount(() => {
           </div>
         </fieldset>
         <label class="wiki-field">
-          <span>{{ admin ? '创建说明' : '申请说明' }} <small>选填</small></span>
-          <input v-model="summary" maxlength="160" autocomplete="off" :disabled="busy" placeholder="简要说明准备收录哪些文档">
+          <span>{{ admin ? uiLabel('WikiSections15') : uiLabel('WikiSections16') }} <small>{{ uiLabel('WikiSections17') }}</small></span>
+          <input v-model="summary" maxlength="160" autocomplete="off" :disabled="busy" :placeholder="uiLabel('WikiSections18')">
         </label>
         <p v-if="error" class="wiki-error" role="alert">{{ error }}</p>
         <div class="wiki-actions">
           <button type="submit" class="wiki-primary" :disabled="!valid || busy || loading">
-            <WikiIcon name="section" />{{ busy ? '处理中…' : admin ? '创建分区' : '提交申请' }}
+            <WikiIcon name="section" />{{ busy ? uiLabel('WikiSections19') : admin ? uiLabel('WikiSections20') : uiLabel('WikiSections21') }}
           </button>
         </div>
       </form>
     </WikiReveal>
     <p v-if="notice" role="status" class="wiki-section-notice"><WikiIcon name="check" />{{ notice }}</p>
     <div class="wiki-section-header wiki-section-subhead">
-      <div v-if="review" class="wiki-section-tabs" role="group" aria-label="审核状态">
-        <button v-for="(text, key) in { pending: '待审核', history: '审核记录' }" :key="key"
+      <div v-if="review" class="wiki-section-tabs" role="group" :aria-label="uiLabel('WikiSections22')">
+        <button v-for="(text, key) in { pending: uiLabel('WikiEditor37'), history: uiLabel('WikiSections23') }" :key="key"
           :aria-pressed="scope === key" :disabled="busy || loading" @click="load(1, key)">{{ text }}</button>
       </div>
-      <h2 v-else>{{ admin ? '我的创建记录' : '我的分区申请' }}</h2>
-      <button type="button" :disabled="loading || busy" @click="load(page)">刷新</button>
+      <h2 v-else>{{ admin ? uiLabel('WikiSections24') : uiLabel('WikiSections25') }}</h2>
+      <button type="button" :disabled="loading || busy" @click="load(page)">{{ uiLabel('WikiNotes32') }}</button>
     </div>
-    <WikiReveal :pending="loading" :lines="3" label="正在加载分区申请">
+    <WikiReveal :pending="loading" :lines="3" :label="uiLabel('WikiSections26')">
       <p v-if="listError" class="wiki-error" role="alert">{{ listError }}</p>
-      <p v-else-if="!items.length" class="wiki-muted">{{ scope === 'pending' ? '没有待审核的分区申请。' : '暂无记录。' }}</p>
+      <p v-else-if="!items.length" class="wiki-muted">{{ scope === 'pending' ? uiLabel('WikiSections27') : uiLabel('WikiPage27') }}</p>
       <template v-else>
         <article v-for="item in items" :key="item.id" class="wiki-section-panel wiki-section-request">
           <div class="wiki-section-header">
             <strong><WikiIcon :name="item.icon" />{{ item.title }}</strong>
             <span :data-status="item.status" class="wiki-section-state">{{ statusNames[item.status] }}</span>
           </div>
-          <small>{{ item.author ? item.author + ' - ' : '' }}{{ date(item.created) }} - {{ icons[item.icon] }}图标</small>
+          <small>{{ item.author ? item.author + ' - ' : '' }}{{ date(item.created) }} - {{ uiLabel('WikiSections28') }} - {{ icons[item.icon] }}</small>
           <p v-if="item.summary">{{ item.summary }}</p>
-          <p v-if="item.reason" class="wiki-note-reason">退回原因 - {{ item.reason }}</p>
+          <p v-if="item.reason" class="wiki-note-reason">{{ uiLabel('WikiNotes13') }} {{ item.reason === '管理员已直接创建同名分区。' ? uiLabel('duplicateReason') : item.reason }}</p>
           <div v-if="item.status === 'pending'" class="wiki-actions">
             <template v-if="review">
-              <button class="wiki-primary" @click="ask(item, 'approve')">批准并创建</button>
-              <button @click="ask(item, 'reject')">退回</button>
+              <button class="wiki-primary" @click="ask(item, 'approve')">{{ uiLabel('WikiSections29') }}</button>
+              <button @click="ask(item, 'reject')">{{ uiLabel('WikiEditor28') }}</button>
             </template>
-            <button v-else @click="ask(item, 'cancel')">撤回申请</button>
+            <button v-else @click="ask(item, 'cancel')">{{ uiLabel('WikiEditor29') }}</button>
           </div>
           <RouterLink v-if="item.status === 'approved'" :to="newDocumentRoute(item.id)">
-            <WikiIcon name="create" />在此分区新建文档
+            <WikiIcon name="create" />{{ uiLabel('WikiNavigation9') }}
           </RouterLink>
         </article>
         <div v-if="page > 1 || more" class="wiki-actions">
-          <button v-if="page > 1" :disabled="busy" @click="load(page - 1)">上一页</button>
-          <span>第{{ page }}页</span>
-          <button v-if="more" :disabled="busy" @click="load(page + 1)">下一页</button>
+          <button v-if="page > 1" :disabled="busy" @click="load(page - 1)">{{ uiLabel('WikiNotes28') }}</button>
+          <span>{{ uiLabel('pagination7', page) }}</span>
+          <button v-if="more" :disabled="busy" @click="load(page + 1)">{{ uiLabel('WikiNotes31') }}</button>
         </div>
       </template>
     </WikiReveal>
-    <dialog ref="captcha" class="wiki-dialog" aria-label="安全验证">
-      <div class="wiki-tools"><strong>安全验证</strong><button type="button" @click="captcha.close()">取消</button></div>
+    <dialog ref="captcha" class="wiki-dialog" :aria-label="uiLabel('WikiEditor33')">
+      <div class="wiki-tools"><strong>{{ uiLabel('WikiEditor33') }}</strong><button type="button" @click="captcha.close()">{{ uiLabel('WikiEditor34') }}</button></div>
     </dialog>
     <dialog ref="confirmation" class="wiki-dialog wiki-note-dialog" aria-labelledby="section-decision"
       @cancel="busy && $event.preventDefault()">
@@ -224,14 +226,14 @@ onBeforeUnmount(() => {
         <h2 id="section-decision">{{ actions[decision] }}</h2>
         <div class="wiki-section-source"><span><WikiIcon :name="selected.icon" />{{ selected.title }}</span></div>
         <p v-if="selected.summary">{{ selected.summary }}</p>
-        <p v-if="decision === 'approve'" class="wiki-muted">此分区及所选图标将对所有读者公开。</p>
-        <p v-else-if="decision === 'cancel'" class="wiki-muted">撤回后，管理员将不再审核这条申请。</p>
-        <label v-else class="wiki-field">退回原因<input v-model="reason" maxlength="160" :disabled="busy" placeholder="申请人可以查看此原因"></label>
+        <p v-if="decision === 'approve'" class="wiki-muted">{{ uiLabel('WikiSections30') }}</p>
+        <p v-else-if="decision === 'cancel'" class="wiki-muted">{{ uiLabel('WikiSections31') }}</p>
+        <label v-else class="wiki-field">{{ uiLabel('WikiEditor35') }}<input v-model="reason" maxlength="160" :disabled="busy" :placeholder="uiLabel('WikiSections32')"></label>
         <p v-if="reviewError" class="wiki-error" role="alert">{{ reviewError }}</p>
         <div class="wiki-actions">
-          <button autofocus :disabled="busy" @click="confirmation.close()">取消</button>
+          <button autofocus :disabled="busy" @click="confirmation.close()">{{ uiLabel('WikiEditor34') }}</button>
           <button class="wiki-primary" :disabled="busy || (decision === 'reject' && reason.trim().length < 2)" @click="decide">
-            {{ busy ? '处理中…' : actions[decision] }}
+            {{ busy ? uiLabel('WikiSections19') : actions[decision] }}
           </button>
         </div>
       </template>

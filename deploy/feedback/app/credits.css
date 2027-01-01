@@ -1,5 +1,17 @@
 .cloud-credit,.cloud-credit .provider {display:inline-flex;align-items:center;justify-content:center;white-space:nowrap;line-height:1.5}
-.cloud-credit {gap:.32em;font-size:inherit;color:inherit}
+.cloud-credit {gap:.32em;font-size:inherit;color:inherit;flex-wrap:wrap;white-space:normal}
+.osmium-language {
+    border:1px solid var(--rule,var(--line));
+    color:var(--ink);
+    background:var(--paper,var(--card));
+    border-radius:12px;
+    min-height:34px;
+    padding:4px 8px;
+    max-width:min(14rem,23vw);
+    font:inherit;
+    font-size:13px;
+    cursor:pointer;
+}
 .cloud-credit .provider {gap:.26em;color:inherit}
 .cloud-credit .lambda-mark {font:700 1.1em/1 "Segoe UI",Arial,sans-serif}
 .cloud-credit img {display:block;width:1.52em;height:auto;padding:0;margin:0;border:0;box-shadow:none;border-radius:0}

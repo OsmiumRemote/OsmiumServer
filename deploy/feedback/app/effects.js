@@ -1,3 +1,4 @@
+await OsmiumUI.ready;
 export function bindEffects(toggle) {
     const motion = matchMedia('(prefers-reduced-motion: reduce)');
     const pointer = matchMedia('(any-hover: hover) and (any-pointer: fine)');
@@ -16,7 +17,7 @@ export function bindEffects(toggle) {
 
     function indicate(enabled) {
         toggle.setAttribute('aria-pressed', String(enabled));
-        toggle.title = enabled ? '关闭鼠标特效' : '开启鼠标特效';
+        toggle.title = enabled ? OsmiumUI.text('effects1') : OsmiumUI.text('effects2');
     }
 
     function stop() {
@@ -53,7 +54,7 @@ export function bindEffects(toggle) {
             if (request !== revision) return;
             stop();
             indicate(false);
-            toggle.title = '特效加载失败，点击重试';
+            toggle.title = OsmiumUI.text('effects3');
         }
     }
 

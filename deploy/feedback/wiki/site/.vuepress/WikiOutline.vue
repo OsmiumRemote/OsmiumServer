@@ -1,4 +1,5 @@
 <script setup>
+import { uiLabel } from './language.js';
 import { nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import WikiRail from './WikiRail.vue';
 
@@ -76,7 +77,7 @@ onMounted(() => {
     headings = [...props.content.querySelectorAll('h2[id],h3[id],h4[id]')];
     entries.value = headings.map(node => ({
         id: node.id,
-        title: node.textContent.trim() || node.querySelector('img')?.alt || '章节',
+        title: node.textContent.trim() || node.querySelector('img')?.alt || uiLabel('WikiOutline3'),
         level: node.tagName.toLowerCase()
     }));
     const target = anchorTarget();
@@ -102,8 +103,8 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <WikiRail v-if="entries.length" side="right" label="本页目录">
-    <nav ref="list" class="wiki-outline" aria-label="本页章节">
+  <WikiRail v-if="entries.length" side="right" :label="uiLabel('WikiOutline1')">
+    <nav ref="list" class="wiki-outline" :aria-label="uiLabel('WikiOutline2')">
       <span ref="indicator" class="wiki-indicator" aria-hidden="true"></span>
       <a v-for="item in entries" :key="item.id" :href="'#' + encodeURIComponent(item.id)" :class="item.level"
         :aria-current="active === item.id ? 'location' : null"><span>{{ item.title }}</span></a>
