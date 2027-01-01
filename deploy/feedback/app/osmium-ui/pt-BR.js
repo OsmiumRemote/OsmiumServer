@@ -439,6 +439,8 @@
     "files8": "Escolha arquivos que não estejam vazios, de até 30 MB cada.",
     "files9": "Use “Adicionar imagem” para enviar imagens.",
     "follow": "Usar idioma do navegador",
+    "imageOnly": "Imagem",
+    "fileOnly": "Anexo",
     "githubMd1": "Anexo do GitHub",
     "githubMd10": "Ver anexo do GitHub",
     "githubMd2": "Copiar código",

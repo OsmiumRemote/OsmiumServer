@@ -439,6 +439,8 @@
     "files8": "请选择非空文件，单文件不能超过30MB。",
     "files9": "图片请使用“添加图片”上传。",
     "follow": "跟随浏览器",
+    "imageOnly": "图片",
+    "fileOnly": "附件",
     "githubMd1": "GitHub附件",
     "githubMd10": "查看GitHub附件",
     "githubMd2": "复制代码",

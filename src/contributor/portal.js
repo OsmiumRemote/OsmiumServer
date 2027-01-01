@@ -88,6 +88,10 @@ function drawSessions(t) {
   ]);
 }
 
+function networkLabel(value) {
+  return !value || value === "未知" ? OsmiumUI.text('unknownNetwork') : value;
+}
+
 function drawOverview(stats) {
   const t = stats.totals;
   drawMetrics(get("totals"), [
@@ -100,7 +104,7 @@ function drawOverview(stats) {
   ]);
   drawSessions(t);
   table(get("public-nodes"), [OsmiumUI.text('portal56'), OsmiumUI.text('portal57'), OsmiumUI.text('portal58'), OsmiumUI.text('portal59'), OsmiumUI.text('portal60'), OsmiumUI.text('observations7'), OsmiumUI.text('observations8'), OsmiumUI.text('observations9'), OsmiumUI.text('portal61'), OsmiumUI.text('observations11'), OsmiumUI.text('observations13')],
-    stats.publicNodes.map(n => [make("span", n.name ?? n.label, "global-node-name"), n.region, n.isp, tiers[n.tier] ?? "—", relayRevisionLabel(n),
+    stats.publicNodes.map(n => [make("span", n.name ?? n.label, "global-node-name"), networkLabel(n.region), networkLabel(n.isp), tiers[n.tier] ?? "—", relayRevisionLabel(n),
       make("span", connectionLabel[n.connection], n.connection === "online" ? "mark online" : "mark"),
       routeLabel(n), forwardingLabel(n), n.activeUsers, size(n.inBps, "bit/s"), size(n.outBps, "bit/s")]));
 }
@@ -118,7 +122,7 @@ function drawConnections(stats) {
   ]);
   for (const type of ["regions", "networks"]) {
     table(get(type), [type === "regions" ? OsmiumUI.text('portal57') : OsmiumUI.text('portal58'), OsmiumUI.text('portal70'), OsmiumUI.text('portal71'), OsmiumUI.text('portal68')],
-      stats[type].map(n => [n.name, number.format(n.succeeded), number.format(n.failed), number.format(n.unassigned)]));
+      stats[type].map(n => [networkLabel(n.name), number.format(n.succeeded), number.format(n.failed), number.format(n.unassigned)]));
   }
 }
 
@@ -130,7 +134,7 @@ function drawNodes(nodes, sessions) {
     const card = make("article", undefined, "node"), action = make("button", OsmiumUI.text('portal72'), "danger");
     const status = [connectionLabel[n.connection], routeLabel(n), tiers[n.tier]].filter(Boolean).join(" / ");
     card.append(make("h3", n.name), make("p", status, n.connection === "online" ? "good" : "muted"),
-      make("p", OsmiumUI.text('portal73', n.hostname ?? n.ip, n.ddns ? "（DDNS）" : "", n.managementPort, n.userPort)),
+      make("p", OsmiumUI.text('portal73', n.hostname ?? n.ip, n.ddns ? " (DDNS)" : "", n.managementPort, n.userPort)),
       make("p", OsmiumUI.text('portal74', n.activeUsers, n.dailyUsers, n.monthlyUsers)),
       make("p", OsmiumUI.text('portal75', size(n.inBps, "bit/s"), size(n.outBps, "bit/s"))),
       make("p", OsmiumUI.text('portal76', percent(n.cpuPercent), percent(n.memoryPercent))),
@@ -141,7 +145,7 @@ function drawNodes(nodes, sessions) {
     if (n.speed.length) {
       const samples = make("ul");
       for (const s of n.speed) samples.append(make("li",
-        `${s.region} / ${s.isp} - ${Math.round(s.latencyMs)} ms - ${s.mbps.toFixed(1)} Mbit/s`));
+        `${networkLabel(s.region)} / ${networkLabel(s.isp)} - ${Math.round(s.latencyMs)} ms - ${s.mbps.toFixed(1)} Mbit/s`));
       card.append(samples);
     }
     action.addEventListener("click", () => {

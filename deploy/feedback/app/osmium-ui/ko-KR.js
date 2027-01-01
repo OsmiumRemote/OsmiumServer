@@ -439,6 +439,8 @@
     "files8": "내용이 있는 30MB 이하의 파일을 선택하세요.",
     "files9": "이미지는 ‘이미지 추가’로 업로드하세요.",
     "follow": "브라우저 설정 따르기",
+    "imageOnly": "이미지",
+    "fileOnly": "첨부 파일",
     "githubMd1": "GitHub 첨부 파일",
     "githubMd10": "GitHub 첨부 파일 보기",
     "githubMd2": "코드 복사",

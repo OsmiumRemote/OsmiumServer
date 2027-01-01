@@ -439,6 +439,8 @@
     "files8": "Wählen Sie nicht leere Dateien mit höchstens 30 MB pro Datei.",
     "files9": "Für Bilder verwenden Sie „Bild hinzufügen“.",
     "follow": "Wie im Browser",
+    "imageOnly": "Bild",
+    "fileOnly": "Anhang",
     "githubMd1": "GitHub-Anhang",
     "githubMd10": "GitHub-Anhang anzeigen",
     "githubMd2": "Code kopieren",

@@ -439,6 +439,8 @@
     "files8": "Sélectionnez des fichiers non vides de 30 Mo maximum chacun.",
     "files9": "Pour les images, utilisez « Ajouter une image ».",
     "follow": "Selon le navigateur",
+    "imageOnly": "Image",
+    "fileOnly": "Pièce jointe",
     "githubMd1": "Pièce jointe GitHub",
     "githubMd10": "Voir la pièce jointe GitHub",
     "githubMd2": "Copier le code",

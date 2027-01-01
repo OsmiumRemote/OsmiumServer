@@ -161,7 +161,9 @@ export function replyTree(view, options) {
             header.append(context);
         }
         if (origin && !parent) header.append(link(jump(origin.parentId,true),OsmiumUI.text('app245', origin.author),'reply-context'));
-        const body = githubBody(reply.content,remote ? null : view.documents);
+        const message = !remote && reply.content === '[附件]' && reply.files?.length ? OsmiumUI.text('fileOnly')
+            : !remote && reply.content === '[图片]' && reply.images?.length ? OsmiumUI.text('imageOnly') : reply.content;
+        const body = githubBody(message,remote ? null : view.documents);
         body.classList.add('reply-text');
         body.dataset.readable='reply';
         body.dataset.origin = remote ? 'github' : 'post';

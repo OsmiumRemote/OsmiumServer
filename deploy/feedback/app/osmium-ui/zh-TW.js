@@ -439,6 +439,8 @@
     "files8": "請選擇非空白檔案，每個檔案不得超過30MB。",
     "files9": "圖片請使用「新增圖片」上傳。",
     "follow": "跟隨瀏覽器",
+    "imageOnly": "圖片",
+    "fileOnly": "附件",
     "githubMd1": "GitHub附件",
     "githubMd10": "檢視GitHub附件",
     "githubMd2": "複製程式碼",

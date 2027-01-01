@@ -98,7 +98,8 @@ function previewUpload(link,url) {
     const likelyImage=/\.(?:gif|png|jpe?g|webp|avif|bmp)$/i.test(url.pathname);
     if (!likelyImage && !link.classList.contains('github-image-link') && !/^\/user-attachments\/assets\/[0-9a-f-]{36}$/i.test(url.pathname)) return;
     const image=el('img');
-    const label=link.textContent.replace(/^GitHub附件\s*-\s*/,'') || OsmiumUI.text('githubMd6');
+    const prefix=OsmiumUI.text('githubMd1') + ' - ';
+    const label=(link.textContent.startsWith(prefix) ? link.textContent.slice(prefix.length) : link.textContent) || OsmiumUI.text('githubMd6');
     const open=el('button','markdown-picture skeleton',image);
     open.type='button';
     open.setAttribute('aria-label',OsmiumUI.text('githubMd7', label));

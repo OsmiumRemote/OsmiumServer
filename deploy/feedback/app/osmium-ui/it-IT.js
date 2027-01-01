@@ -439,6 +439,8 @@
     "files8": "Scegli file non vuoti di massimo 30 MB ciascuno.",
     "files9": "Per le immagini usa «Aggiungi immagine».",
     "follow": "Come nel browser",
+    "imageOnly": "Immagine",
+    "fileOnly": "Allegato",
     "githubMd1": "Allegato GitHub",
     "githubMd10": "Vedi allegato GitHub",
     "githubMd2": "Copia codice",

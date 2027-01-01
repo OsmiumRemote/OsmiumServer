@@ -439,6 +439,8 @@
     "files8": "Pilih file yang tidak kosong, masing-masing maksimal 30 MB.",
     "files9": "Gunakan “Tambahkan gambar” untuk mengunggah gambar.",
     "follow": "Ikuti bahasa browser",
+    "imageOnly": "Gambar",
+    "fileOnly": "Lampiran",
     "githubMd1": "Lampiran GitHub",
     "githubMd10": "Lihat lampiran GitHub",
     "githubMd2": "Salin kode",

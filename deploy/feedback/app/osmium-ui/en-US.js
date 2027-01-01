@@ -439,6 +439,8 @@
     "files8": "Choose nonempty files no larger than 30 MB each.",
     "files9": "Use “Add image” for images.",
     "follow": "Use browser language",
+    "imageOnly": "Image",
+    "fileOnly": "Attachment",
     "githubMd1": "GitHub attachment",
     "githubMd10": "View GitHub attachment",
     "githubMd2": "Copy code",

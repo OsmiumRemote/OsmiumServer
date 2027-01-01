@@ -439,6 +439,8 @@
     "files8": "Elige archivos que no estén vacíos y que no superen los 30 MB cada uno.",
     "files9": "Usa “Agregar imagen” para subir imágenes.",
     "follow": "Usar el idioma del navegador",
+    "imageOnly": "Imagen",
+    "fileOnly": "Adjunto",
     "githubMd1": "Archivo adjunto de GitHub",
     "githubMd10": "Ver archivo adjunto de GitHub",
     "githubMd2": "Copiar código",
