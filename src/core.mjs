@@ -4590,8 +4590,18 @@ var OsmiumSignalingHub = class extends DurableObject {
 
   async fetch(request) {
     const now = Date.now();
-    this._pruneTimedOutDevices(now);
     const url = new URL(request.url);
+    if (url.pathname === "/api/network/ping") {
+      const headers = { "Cache-Control": "private, no-store, max-age=0" };
+      if (request.method !== "GET") return errJson(405, ERR.INVALID_INPUT, { ...headers, Allow: "GET" });
+      const probe = url.searchParams.get("probe");
+      if (url.searchParams.size !== 1 || !probe || !/^[a-f0-9]{32}$/.test(probe))
+        return errJson(400, ERR.INVALID_INPUT, headers);
+      const budget = this._checkIpRate("network-ping:" + getClientIp(request), 600, 60_000, now);
+      if (!budget.ok) return errJson(429, ERR.RATE_LIMITED, { ...headers, "Retry-After": String(budget.retryAfterSec) });
+      return okJson(ERR.OK, { probe, origin: url.origin }, 200, headers);
+    }
+    this._pruneTimedOutDevices(now);
     if (url.pathname === "/health") {
       this._purgeExpiredCooldowns(now);
       this._purgeExpiredPendingSessions(now);
