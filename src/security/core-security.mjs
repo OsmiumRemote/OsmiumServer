@@ -277,6 +277,15 @@ export function createCoreSecurity(dependencies) {
 
   const phoneOs = /^(?:ios|android|harmonyos|ohos)(?:$|\s)/i;
   const desktopOs = /^(?:(?:Microsoft )?Windows|macOS|Linux)(?:$|\s)/i;
+  const validTicketState = state => typeof state === "string" && /^[A-Za-z0-9_-]{22,128}$/.test(state);
+  const ticketDigest = value => createHash("sha256").update(value).digest("hex");
+  function ticketPlatform(os) {
+    if (typeof os !== "string" || os.length > 256 || /[\u0000-\u001f\u007f]/.test(os)) return "";
+    if (os === "Web") return "web";
+    if (!desktopOs.test(os) && !phoneOs.test(os)) return "";
+    const name = os.replace(/^Microsoft /i, "").split(/\s/, 1)[0].toLowerCase();
+    return name === "ohos" || name === "harmonyos" ? "harmony" : name;
+  }
   const phoneLifetime = 120000;
   const passkeyPrefix = "Passkey";
   const passkeyOrigin = "https://web.osmium.org.cn";
@@ -584,6 +593,9 @@ export function createCoreSecurity(dependencies) {
     });
     if (!result.ok) return { status: result.status, body: { ok: false, code: result.code } };
     if (sess.login_method === "login_key" && sess.login_key_id) {
+      hub.ipRateMap.delete("login-key-factor:" + user.id);
+      hub.loginKeyFailMap?.delete(sess.ip);
+      if (sess.login_key_hmac) hub._clearInlineTotpFailure(sess.login_key_hmac);
       try {
         await hub._execD1(
           tracker,
@@ -788,7 +800,10 @@ export function createCoreSecurity(dependencies) {
         .bind(grant.id, user.id, grant.prefix ?? passkeyPrefix).first()
     ));
     if (!row) throw new AppError(410, ERR.TWO_FA_EXPIRED);
-    if (session.login_method === "login_key") session.login_key_id = String(grant.id);
+    if (session.login_method === "login_key") {
+      session.login_key_id = String(grant.id);
+      session.login_key_hmac = grant.keyHmac;
+    }
   }
 
   async function passkeyRows(hub, tracker, keys, id) {
@@ -2736,9 +2751,10 @@ ${footer ? `<p style="margin:34px 0 0;color:#686868;font-size:13px;line-height:1
 
   var LOGIN_KEY_MAX_COUNT = 10;
 
-  var LOGIN_TICKET_TTL_MS = 2 * 60 * 1e3;
+  const LOGIN_TICKET_TTL_MS = 120000;
 
-  var LOGIN_TICKET_MAX_ACTIVE = 8;
+  const LOGIN_TICKET_MAX_ACTIVE = 8;
+  const LOGIN_TICKET_CAPACITY = 8192;
 
   var TWO_FA_CAPTCHA_THRESHOLD = 3;
 
@@ -4308,6 +4324,7 @@ ${footer ? `<p style="margin:34px 0 0;color:#686868;font-size:13px;line-height:1
         this.userDeviceLtokenMap.delete(key);
       }
       this.ctx.storage.sql.exec("DELETE FROM ltoken_sessions WHERE user_id = ? AND device_id = ?", userId, deviceId);
+      this.ctx.storage.sql.exec("DELETE FROM login_tickets WHERE user_id = ? AND source_device_id = ?", userId, deviceId);
       this.ctx.storage.sql.exec("DELETE FROM oauth_login_sessions WHERE bind_user_id = ? AND device_id = ?", userId, deviceId);
       this.ctx.storage.sql.exec("DELETE FROM qr_login_sessions WHERE mobile_user_id = ? AND mobile_device_id = ? AND status NOT IN ('confirmed', 'consumed')", userId, deviceId);
     },
@@ -4321,6 +4338,7 @@ ${footer ? `<p style="margin:34px 0 0;color:#686868;font-size:13px;line-height:1
         }
       }
       this.ctx.storage.sql.exec("DELETE FROM ltoken_sessions WHERE user_id = ?", userId);
+      this.ctx.storage.sql.exec("DELETE FROM login_tickets WHERE user_id = ?", userId);
       this.ctx.storage.sql.exec("DELETE FROM oauth_login_sessions WHERE bind_user_id = ?", userId);
       this.ctx.storage.sql.exec("DELETE FROM two_fa_login_sessions WHERE user_id = ?", userId);
       this.ctx.storage.sql.exec("DELETE FROM totp_setup_sessions WHERE user_id = ?", userId);
@@ -4708,6 +4726,7 @@ ${footer ? `<p style="margin:34px 0 0;color:#686868;font-size:13px;line-height:1
         this.ctx.storage.sql.exec("DELETE FROM totp_setup_sessions WHERE expires_at <= ?", now);
         this.ctx.storage.sql.exec("DELETE FROM two_fa_login_sessions WHERE expires_at <= ?", now);
         this.ctx.storage.sql.exec("DELETE FROM recovery_lookup_sessions WHERE expires_at <= ?", now);
+        this.ctx.storage.sql.exec("DELETE FROM login_tickets WHERE expires_at <= ?", now);
       } catch {
       }
       if (this.pendingQuickLaunchReqs && this.pendingQuickLaunchReqs.size > 0) {
@@ -5108,6 +5127,7 @@ ${footer ? `<p style="margin:34px 0 0;color:#686868;font-size:13px;line-height:1
       registration = eventType === "register",
       tokenScope = "client",
       deviceSecretHmac = "",
+      allowDeviceReassign = true,
       authorize
     }) {
       const nowMs = Date.now();
@@ -5122,7 +5142,7 @@ ${footer ? `<p style="margin:34px 0 0;color:#686868;font-size:13px;line-height:1
           requestedDeviceId: normDevId,
           secretHmac: String(deviceSecretHmac || ""),
           ownerUserId: String(userRow.id),
-          allowReassign: Boolean(deviceSecretHmac),
+          allowReassign: allowDeviceReassign && Boolean(deviceSecretHmac),
           rateIp: String(ip || ""),
           now: nowMs
         });
@@ -6164,7 +6184,6 @@ ${footer ? `<p style="margin:34px 0 0;color:#686868;font-size:13px;line-height:1
       if (action === "login_key") {
         return await this._verifyLoginKeyAndIssueSession(tracker, cfg, keys, {
           legacyClient: payload.legacyClient,
-          loginKey: String(payload.loginKey || ""),
           deviceId: String(payload.deviceId || "000000"),
           deviceName: String(payload.deviceName || "Osmium PC"),
           osVersion: String(payload.osVersion || "Windows"),
@@ -6327,6 +6346,10 @@ ${footer ? `<p style="margin:34px 0 0;color:#686868;font-size:13px;line-height:1
           this.ctx.storage.sql.exec("DELETE FROM two_fa_login_sessions WHERE token = ?", twoFaToken);
           return { status: 410, body: { ok: false, code: ERR.TWO_FA_EXPIRED } };
         }
+        if (sess.login_method === "login_key") {
+          if (user.locked || this._getUserLockState(user.id).locked) throw new AppError(423, ERR.ACCOUNT_LOCKED);
+          limitCredentialAction(this, "login-key-factor:" + user.id, 12, TWO_FA_LOGIN_TTL_MS, Date.now());
+        }
         let verifyRes;
         if (factor === "email") {
           const scopeKey = await secondFactorEmailScope(keys, user, sess, twoFaToken);
@@ -6414,16 +6437,10 @@ ${footer ? `<p style="margin:34px 0 0;color:#686868;font-size:13px;line-height:1
       return prev.length >= LOGIN_KEY_FAIL_CAPTCHA_THRESHOLD;
     },
 
-    _inlineTotpFailureKey(keyHmac, clientIp) {
-      const normalizedKey = String(keyHmac || "");
-      const normalizedIp = clientIp && clientIp !== "unknown" ? String(clientIp) : "unknown";
-      return `${normalizedKey}:${normalizedIp}`;
-    },
-
-    _getInlineTotpFailure(keyHmac, clientIp) {
+    _getInlineTotpFailure(keyHmac) {
       if (!keyHmac || !this.inlineTotpFailMap) return { failures: 0, expires: 0, pending: false };
       const now = Date.now();
-      const bucket = this._inlineTotpFailureKey(keyHmac, clientIp);
+      const bucket = keyHmac;
       const entry = this.inlineTotpFailMap.get(bucket);
       if (!entry || Number(entry.expires || 0) <= now) {
         this.inlineTotpFailMap.delete(bucket);
@@ -6432,7 +6449,7 @@ ${footer ? `<p style="margin:34px 0 0;color:#686868;font-size:13px;line-height:1
       return entry;
     },
 
-    _beginInlineTotpFailure(keyHmac, clientIp) {
+    _beginInlineTotpFailure(keyHmac) {
       if (!keyHmac) return { ok: false, failures: 0, previousFailures: 0, expires: 0 };
       if (!this.inlineTotpFailMap) this.inlineTotpFailMap = new Map();
       const now = Date.now();
@@ -6440,10 +6457,11 @@ ${footer ? `<p style="margin:34px 0 0;color:#686868;font-size:13px;line-height:1
         for (const [bucket, entry] of this.inlineTotpFailMap) {
           if (Number(entry.expires || 0) <= now) this.inlineTotpFailMap.delete(bucket);
         }
-        evictOldestEntries(this.inlineTotpFailMap, 4095);
+        if (this.inlineTotpFailMap.size >= 4096 && !this.inlineTotpFailMap.has(keyHmac))
+          throw new AppError(429, ERR.RATE_LIMITED);
       }
-      const bucket = this._inlineTotpFailureKey(keyHmac, clientIp);
-      const current = this._getInlineTotpFailure(keyHmac, clientIp);
+      const bucket = keyHmac;
+      const current = this._getInlineTotpFailure(keyHmac);
       if (current.pending) {
         return { ok: false, concurrent: true, bucket, failures: current.failures, previousFailures: current.failures, expires: current.expires };
       }
@@ -6458,13 +6476,13 @@ ${footer ? `<p style="margin:34px 0 0;color:#686868;font-size:13px;line-height:1
         expires: now + TWO_FA_LOGIN_TTL_MS
       };
       this.inlineTotpFailMap.set(bucket, entry);
-      return { ok: true, bucket, failures: entry.failures, previousFailures, expires: entry.expires, pending: true };
+      return { ok: true, bucket, entry, failures: entry.failures, previousFailures };
     },
 
     _finalizeInlineTotpFailure(attempt, outcome, token = "") {
       if (!attempt?.ok || !this.inlineTotpFailMap) return;
       const entry = this.inlineTotpFailMap.get(attempt.bucket);
-      if (!entry) return;
+      if (!entry || entry !== attempt.entry) return;
       const bodyCode = outcome?.body?.code;
       if (outcome?.status === 200 && bodyCode === ERR.OK) {
         this.inlineTotpFailMap.delete(attempt.bucket);
@@ -6495,13 +6513,15 @@ ${footer ? `<p style="margin:34px 0 0;color:#686868;font-size:13px;line-height:1
       }
     },
 
-    _clearInlineTotpFailure(keyHmac, clientIp) {
-      this.inlineTotpFailMap?.delete(this._inlineTotpFailureKey(keyHmac, clientIp));
+    _clearInlineTotpFailure(keyHmac) {
+      this.inlineTotpFailMap?.delete(keyHmac);
     },
 
     _recordLoginKeyFailure(clientIp, now = Date.now()) {
       if (!this.loginKeyFailMap) this.loginKeyFailMap = new Map();
       const bucket = clientIp && clientIp !== "unknown" ? clientIp : "unknown";
+      if (this.loginKeyFailMap.size >= 4096 && !this.loginKeyFailMap.has(bucket))
+        evictOldestEntries(this.loginKeyFailMap, 4095);
       const cutoff = now - LOGIN_KEY_FAIL_WINDOW_MS;
       const prev = (this.loginKeyFailMap.get(bucket) || []).filter((ts) => ts > cutoff);
       prev.push(now);
@@ -6559,157 +6579,159 @@ ${footer ? `<p style="margin:34px 0 0;color:#686868;font-size:13px;line-height:1
       return { ok: false, status: 400, code: ERR.EMAIL_MISMATCH };
     },
 
+    _loginTicketSource(userId, deviceId, scope) {
+      const source = this.ctx.storage.sql.exec(
+        "SELECT token_scope, binding, expires_at FROM ltoken_sessions WHERE user_id = ? AND device_id = ?",
+        userId, deviceId
+      ).toArray()[0];
+      if (!source || source.token_scope !== scope || !(source.expires_at > Date.now()) ||
+          typeof source.binding !== "string" || !source.binding) return "";
+      return source.binding;
+    },
+
     async _createLoginTicket(tracker, keys, auth, parsed, clientIp) {
-      const now = Date.now();
+      const scope = parsed.token_scope;
+      if (scope !== "client" && scope !== "web") return errJson(400, ERR.INVALID_INPUT);
+      const web = scope === "web";
+      const deviceId = web ? "000000" : requireValidDeviceId(parsed.device_id);
+      if (web && parsed.device_id !== undefined && parsed.device_id !== deviceId ||
+          !web && /^0+$/.test(deviceId)) return errJson(400, ERR.INVALID_INPUT);
+      const os = sanitizeDeviceText(requireOptionalString(parsed.os_version), web ? "Web" : "", 64);
+      const platform = ticketPlatform(os);
+      if (!platform || web !== (platform === "web") ||
+          parsed.platform !== undefined && parsed.platform !== platform && parsed.platform !== scope)
+        return errJson(400, ERR.INVALID_INPUT);
+      const name = sanitizeDeviceText(requireOptionalString(parsed.device_name), web ? "Osmium Web" : "Osmium PC", 64);
+      const secret = requireOptionalDeviceSecret(parsed.device_secret);
+      if (web === Boolean(secret)) return errJson(400, ERR.INVALID_INPUT);
+      const state = parsed.state === undefined ? toBase64Url(randomBytes(32)) : parsed.state;
+      if (!validTicketState(state)) return errJson(400, ERR.INVALID_INPUT);
+      if (auth.scope !== "client" && !(auth.scope === "web" && web)) return errJson(403, ERR.FORBIDDEN);
+      const binding = this._loginTicketSource(auth.userId, auth.deviceId, auth.scope);
+      if (!binding) return errJson(403, ERR.FORBIDDEN);
       const user = await securityUser(this, tracker, auth.userId);
-      if (user.totp_enabled && !user.totp_secret_enc) return errJson(409, ERR.TWO_FA_NOT_ENABLED);
-      if (typeof parsed.token_scope !== "string" || !parsed.token_scope.trim()) return errJson(400, ERR.INVALID_INPUT);
-      const requestedScope = parsed.token_scope.trim().toLowerCase();
-      if (requestedScope !== "client" && requestedScope !== "web") return errJson(400, ERR.INVALID_INPUT);
-      if (parsed.platform !== void 0 &&
-          (typeof parsed.platform !== "string" || parsed.platform.trim().toLowerCase() !== requestedScope)) {
-        return errJson(400, ERR.INVALID_INPUT);
-      }
-      const scope = requestedScope;
-      const rawName = requireOptionalString(parsed.device_name);
-      const rawOs = requireOptionalString(parsed.os_version);
-      const deviceName = sanitizeDeviceText(rawName, scope === "web" ? "Osmium Web" : "Osmium PC", 64);
-      const osVersion = scope === "web" ? "Web" : sanitizeDeviceText(rawOs, "", 64);
-      if (scope === "client" && (!osVersion || !desktopOs.test(osVersion) || parsed.device_id === void 0)) {
-        return errJson(400, ERR.INVALID_INPUT);
-      }
-      if (scope === "web" && parsed.device_id !== void 0 && String(parsed.device_id) !== "000000") {
-        return errJson(400, ERR.INVALID_INPUT);
-      }
-      const suppliedDeviceId = scope === "web" ? "000000" : requireValidDeviceId(parsed.device_id);
-      if (scope === "client" && /^0+$/.test(suppliedDeviceId)) return errJson(400, ERR.INVALID_DEVICE_ID);
-      const rawSecret = requireOptionalDeviceSecret(parsed.device_secret);
-      if (scope === "client" && !rawSecret) return errJson(400, ERR.INVALID_INPUT);
-      if (scope === "web" && rawSecret) return errJson(400, ERR.INVALID_INPUT);
-      const deviceSecretHmac = rawSecret ? await hmacHex(keys.authPepperKey, rawSecret) : "";
-      const active = this.ctx.storage.sql.exec(
+      const secretHmac = secret ? await hmacHex(keys.authPepperKey, secret) : "";
+      const sql = this.ctx.storage.sql;
+      const now = Date.now();
+      sql.exec("DELETE FROM login_tickets WHERE expires_at <= ?", now);
+      const active = sql.exec(
         "SELECT ticket_hash FROM login_tickets WHERE user_id = ? AND expires_at > ? AND used_at = 0",
-        auth.userId,
-        now
+        auth.userId, now
       ).toArray();
-      if (active.length >= LOGIN_TICKET_MAX_ACTIVE) {
+      if (active.length >= LOGIN_TICKET_MAX_ACTIVE || sql.sizeOf("login_tickets") >= LOGIN_TICKET_CAPACITY)
         return errJson(429, ERR.RATE_LIMITED);
-      }
+      if (user.totp_enabled) await verifySetupFactor(this, tracker, keys, user, parsed.code, now);
+      else if (parsed.code !== undefined) return errJson(409, ERR.TWO_FA_NOT_ENABLED);
+      if (!timingSafeEqualStr(binding, this._loginTicketSource(auth.userId, auth.deviceId, auth.scope)))
+        return errJson(403, ERR.FORBIDDEN);
+      if (sql.sizeOf("login_tickets") >= LOGIN_TICKET_CAPACITY) return errJson(429, ERR.RATE_LIMITED);
       const ticket = "lticket_" + toBase64Url(randomBytes(32));
-      const ticketHash = createHash("sha256").update(ticket).digest("hex");
-      const expiresAt = now + LOGIN_TICKET_TTL_MS;
-      this.ctx.storage.sql.exec("DELETE FROM login_tickets WHERE expires_at <= ?", now);
-      this.ctx.storage.sql.exec(
-        "INSERT INTO login_tickets (ticket_hash, user_id, token_version, device_id, device_name, os_version, device_secret_hmac, token_scope, source_device_id, source_ip, created_at, expires_at, used_at, consuming_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0)",
-        ticketHash,
-        auth.userId,
-        user.token_version,
-        suppliedDeviceId,
-        deviceName,
-        osVersion,
-        deviceSecretHmac,
-        scope,
-        String(auth.deviceId || "000000"),
-        String(clientIp || "unknown").slice(0, 64),
-        now,
-        expiresAt
+      const issuedAt = Date.now();
+      const saved = sql.exec(
+        "INSERT OR IGNORE INTO login_tickets (ticket_hash, user_id, token_version, device_id, device_name, os_version, device_secret_hmac, token_scope, platform, state_hash, source_device_id, source_scope, source_binding, totp_enabled, created_at, expires_at, used_at, consuming_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0)",
+        ticketDigest(ticket), user.id, user.token_version, deviceId, name, os, secretHmac, scope, platform,
+        ticketDigest(state), auth.deviceId, auth.scope, binding, Number(Boolean(user.totp_enabled)),
+        issuedAt, issuedAt + LOGIN_TICKET_TTL_MS
       );
-      return okJson(ERR.OK, { ticket, expires_in: Math.ceil((expiresAt - now) / 1000) }, 201);
+      if (Number(saved.rowsWritten) !== 1) return errJson(409, ERR.CONCURRENT_OPERATION);
+      return okJson(ERR.OK, { ticket, state, expires_in: LOGIN_TICKET_TTL_MS / 1000 }, 201);
     },
 
     async _redeemLoginTicket(tracker, cfg, keys, parsed, clientIp, agreementsAccepted = false, legacyClient = false) {
-      if (!legacyClient && !agreementsAccepted) return errJson(428, ERR.AGREEMENTS_REQUIRED);
+      if (legacyClient || !agreementsAccepted) return errJson(428, ERR.AGREEMENTS_REQUIRED);
+      if (typeof parsed.ticket !== "string" || !/^lticket_[A-Za-z0-9_-]{43}$/.test(parsed.ticket) ||
+          !validTicketState(parsed.state)) return errJson(400, ERR.INVALID_INPUT);
+      const hash = ticketDigest(parsed.ticket);
+      const sql = this.ctx.storage.sql;
+      const row = sql.exec("SELECT * FROM login_tickets WHERE ticket_hash = ?", hash).toArray()[0];
       const now = Date.now();
-      const rawTicket = typeof parsed.ticket === "string" ? parsed.ticket.trim() : "";
-      if (!/^lticket_[A-Za-z0-9_-]{43}$/.test(rawTicket)) return errJson(400, ERR.INVALID_INPUT);
-      const ticketHash = createHash("sha256").update(rawTicket).digest("hex");
-      const rows = this.ctx.storage.sql.exec("SELECT * FROM login_tickets WHERE ticket_hash = ?", ticketHash).toArray();
-      if (!rows.length || Number(rows[0].used_at || 0) !== 0 || Number(rows[0].expires_at) <= now) {
-        return errJson(410, ERR.TICKET_EXPIRED);
-      }
-      const row = rows[0];
-      if (Number(row.consuming_at || 0) !== 0) return errJson(409, ERR.CONCURRENT_OPERATION);
-      const targetScope = String(row.token_scope || "client") === "web" ? "web" : "client";
-      if (targetScope === "client" && /^0+$/.test(String(row.device_id || ""))) return errJson(410, ERR.TICKET_EXPIRED);
-      const requestedDeviceId = parsed.device_id === void 0 ? String(row.device_id || "000000") : requireValidDeviceId(parsed.device_id);
-      if (requestedDeviceId !== String(row.device_id || "000000")) return errJson(403, ERR.FORBIDDEN);
-      if (parsed.device_name !== void 0 && sanitizeDeviceText(requireOptionalString(parsed.device_name), "", 64) !== String(row.device_name || "")) {
+      if (!row || row.used_at !== 0 || !(row.expires_at > now) || row.created_at > now ||
+          row.expires_at - row.created_at !== LOGIN_TICKET_TTL_MS || !row.source_binding ||
+          !timingSafeEqualStr(row.state_hash, ticketDigest(parsed.state))) return errJson(410, ERR.TICKET_EXPIRED);
+      if (row.consuming_at !== 0) return errJson(409, ERR.CONCURRENT_OPERATION);
+      const scope = row.token_scope;
+      const web = scope === "web";
+      const platform = ticketPlatform(row.os_version);
+      const target = web ? "web" : phoneOs.test(row.os_version) ? "mobile" : "desktop";
+      if (!platform || !web && scope !== "client" || web !== (platform === "web") || row.platform !== platform ||
+          (!web && row.source_scope !== "client") ||
+          parsed.platform !== platform || parsed.target !== target ||
+          [parsed.token_scope, parsed.target_scope, parsed.scope].some(s => s !== undefined && s !== scope))
         return errJson(403, ERR.FORBIDDEN);
-      }
-      if (parsed.os_version !== void 0 && sanitizeDeviceText(requireOptionalString(parsed.os_version), "", 64) !== String(row.os_version || "")) {
+      if (web ? row.device_id !== "000000" || parsed.device_id !== undefined && parsed.device_id !== "000000"
+              : !/^\d{6,12}$/.test(row.device_id) || /^0+$/.test(row.device_id) || parsed.device_id !== row.device_id)
         return errJson(403, ERR.FORBIDDEN);
-      }
+      if (!web && ticketPlatform(parsed.os_version) !== platform ||
+          web && parsed.os_version !== undefined && parsed.os_version !== "Web")
+        return errJson(403, ERR.FORBIDDEN);
       const rawSecret = requireOptionalDeviceSecret(parsed.device_secret);
-      const suppliedSecretHmac = rawSecret ? await hmacHex(keys.authPepperKey, rawSecret) : "";
-      if (targetScope === "client" && (!row.device_secret_hmac || !rawSecret)) return errJson(403, ERR.FORBIDDEN);
-      if (targetScope === "web" && rawSecret) return errJson(403, ERR.FORBIDDEN);
-      if (!timingSafeEqualStr(String(row.device_secret_hmac || ""), suppliedSecretHmac)) return errJson(403, ERR.FORBIDDEN);
-      const claimed = this.ctx.storage.sql.exec(
+      if (web === Boolean(rawSecret) ||
+          !timingSafeEqualStr(row.device_secret_hmac, rawSecret ? await hmacHex(keys.authPepperKey, rawSecret) : ""))
+        return errJson(403, ERR.FORBIDDEN);
+      const claimedAt = Date.now();
+      if (claimedAt >= row.expires_at) return errJson(410, ERR.TICKET_EXPIRED);
+      const claimed = sql.exec(
         "UPDATE login_tickets SET consuming_at = ? WHERE ticket_hash = ? AND used_at = 0 AND consuming_at = 0 AND expires_at > ?",
-        now,
-        ticketHash,
-        now
+        claimedAt, hash, claimedAt
       );
-      if (!Number(claimed.rowsWritten || 0)) return errJson(409, ERR.CONCURRENT_OPERATION);
-      const release = () => this.ctx.storage.sql.exec(
-        "UPDATE login_tickets SET consuming_at = 0 WHERE ticket_hash = ? AND used_at = 0 AND consuming_at = ?",
-        ticketHash,
-        now
-      );
-      try {
-        const user = await securityUser(this, tracker, String(row.user_id));
-        if (String(user.token_version) !== String(row.token_version)) {
-          release();
-          return errJson(410, ERR.TICKET_EXPIRED);
-        }
-        if (user.totp_enabled && !user.totp_secret_enc) {
-          release();
-          return errJson(409, ERR.TWO_FA_NOT_ENABLED);
-        }
-        const sessRes = await this._issueSessionForDevice(tracker, cfg, keys, user, {
-        agreementsAccepted: !legacyClient && Boolean(agreementsAccepted),
-          deviceId: String(row.device_id || "000000"),
-          deviceName: String(row.device_name || "Osmium PC"),
-          osVersion: String(row.os_version || "Windows"),
-          ip: clientIp,
-          eventType: "login_ticket",
-          loginMethod: "login_ticket",
-          tokenScope: targetScope,
-          deviceSecretHmac: String(row.device_secret_hmac || "")
-        });
-        if (!sessRes.ok) {
-          release();
-          return errJson(sessRes.status, sessRes.code);
-        }
-        const consumed = this.ctx.storage.sql.exec(
+      if (Number(claimed.rowsWritten) !== 1) return errJson(409, ERR.CONCURRENT_OPERATION);
+      let committed = false;
+      const retire = () => {
+        const changed = sql.exec(
           "UPDATE login_tickets SET used_at = ?, consuming_at = 0 WHERE ticket_hash = ? AND used_at = 0 AND consuming_at = ?",
-          now,
-          ticketHash,
-          now
+          Date.now(), hash, claimedAt
         );
-        if (!Number(consumed.rowsWritten || 0)) {
-          release();
-          return errJson(409, ERR.CONCURRENT_OPERATION);
-        }
-        return okJson(ERR.OK, sessRes.data, 200);
+        committed = Number(changed.rowsWritten) === 1;
+        return committed;
+      };
+      const authorize = () => {
+        if (Date.now() >= row.expires_at || !timingSafeEqualStr(row.source_binding,
+            this._loginTicketSource(row.user_id, row.source_device_id, row.source_scope)))
+          throw new AppError(410, ERR.TICKET_EXPIRED);
+      };
+      try {
+        return await this._withUserWriteLock(row.user_id, async () => {
+          authorize();
+          const user = await securityUser(this, tracker, row.user_id);
+          if (row.token_version !== user.token_version || row.totp_enabled !== Number(Boolean(user.totp_enabled)) ||
+              user.totp_enabled && !user.totp_secret_enc) throw new AppError(410, ERR.TICKET_EXPIRED);
+          authorize();
+          const result = await this._issueSessionForDevice(tracker, cfg, keys, user, {
+            agreementsAccepted: true, deviceId: row.device_id, deviceName: row.device_name,
+            osVersion: row.os_version, ip: clientIp, eventType: "login_ticket",
+            tokenScope: scope, deviceSecretHmac: row.device_secret_hmac, allowDeviceReassign: false,
+            authorize: () => {
+              authorize();
+              if (!retire()) throw new AppError(409, ERR.CONCURRENT_OPERATION);
+            }
+          });
+          if (!result.ok) throw new AppError(result.status, result.code);
+          if (!committed) throw new AppError(409, ERR.CONCURRENT_OPERATION);
+          return okJson(ERR.OK, result.data, 200);
+        });
       } catch (error) {
-        try { release(); } catch {}
+        if (!committed) {
+          if (error instanceof AppError && error.status < 500 && error.status !== 429 && error.code !== ERR.CONCURRENT_OPERATION)
+            retire();
+          else sql.exec("UPDATE login_tickets SET consuming_at = 0 WHERE ticket_hash = ? AND used_at = 0 AND consuming_at = ?", hash, claimedAt);
+        }
+        if (error instanceof AppError) return errJson(error.status, error.code);
         throw error;
       }
     },
 
     async _verifyLoginKeyAndIssueSession(tracker, cfg, keys, {
       legacyClient, loginKey, deviceId, deviceName, osVersion, clientIp,
-      tokenScope = "client", deviceSecretHmac = "", code, loginKeyHmac = "", inlineAttempt = null
+      tokenScope = "client", deviceSecretHmac = "", code, loginKeyHmac = ""
     }, now = Date.now()) {
       const trimmed = String(loginKey || "").trim();
-      if (!trimmed.startsWith("osmk_") || trimmed.length < 24 || trimmed.length > 128) {
+      if (loginKeyHmac ? !/^[0-9a-f]{64}$/.test(loginKeyHmac) : !/^osmk_[A-Za-z0-9_-]{19,123}$/.test(trimmed)) {
         this._recordLoginKeyFailure(clientIp, now);
         return { status: 401, body: { ok: false, code: ERR.LOGIN_KEY_INVALID } };
       }
       const hasCode = code !== void 0;
       const keyHmac = String(loginKeyHmac || "") || await hmacHex(keys.authPepperKey, trimmed);
-      let attempt = inlineAttempt;
+      let attempt;
       let outcome = null;
       let attemptToken = "";
       const finish = result => {
@@ -6723,12 +6745,12 @@ ${footer ? `<p style="margin:34px 0 0;color:#686868;font-size:13px;line-height:1
           await this.env.DB.prepare("SELECT id, user_id, key_prefix FROM user_login_keys WHERE key_hmac = ?").bind(keyHmac).first()
         )
       );
-      if (!keyRow || !keyRow.user_id) {
+      if (!keyRow || !keyRow.user_id || keyRow.key_prefix === passkeyPrefix) {
         this._recordLoginKeyFailure(clientIp, now);
         return finish({ status: 401, body: { ok: false, code: ERR.LOGIN_KEY_INVALID } });
       }
-      if (hasCode && !attempt) {
-        attempt = this._beginInlineTotpFailure(keyHmac, clientIp);
+      if (hasCode) {
+        attempt = this._beginInlineTotpFailure(keyHmac);
         if (!attempt.ok) {
           return finish(attempt.terminal
             ? { status: 410, body: { ok: false, code: ERR.TWO_FA_EXPIRED } }
@@ -6747,9 +6769,8 @@ ${footer ? `<p style="margin:34px 0 0;color:#686868;font-size:13px;line-height:1
         this._recordLoginKeyFailure(clientIp, now);
         return finish({ status: 401, body: { ok: false, code: ERR.LOGIN_KEY_INVALID } });
       }
-      if (this.loginKeyFailMap && clientIp) {
-        this.loginKeyFailMap.delete(clientIp);
-      }
+      if (user.locked || this._getUserLockState(user.id).locked)
+        return finish({ status: 423, body: { ok: false, code: ERR.ACCOUNT_LOCKED } });
       if (user.totp_enabled && !user.totp_secret_enc) {
         return finish({ status: 409, body: { ok: false, code: ERR.TWO_FA_NOT_ENABLED } });
       }
@@ -6771,14 +6792,14 @@ ${footer ? `<p style="margin:34px 0 0;color:#686868;font-size:13px;line-height:1
         const scope = tokenScope === "web" || isWebOsVersion(osVersion) ? "web" : "client";
         const priorFailures = hasCode
           ? Number(attempt?.previousFailures || 0)
-          : Number(this._getInlineTotpFailure(keyHmac, clientIp).failures || 0);
+          : Number(this._getInlineTotpFailure(keyHmac).failures || 0);
         this.ctx.storage.sql.exec("DELETE FROM two_fa_login_sessions WHERE expires_at <= ?", sessionNow);
         this.ctx.storage.sql.exec(
           "INSERT INTO two_fa_login_sessions (login_method, token, user_id, device_id, device_name, os_version, ip, failed_attempts, captcha_required, token_scope, device_secret_hmac, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
           "login_key", token, user.id, deviceId, deviceName, osVersion, clientIp, priorFailures,
           priorFailures >= TWO_FA_CAPTCHA_THRESHOLD ? 1 : 0, scope, deviceSecretHmac, sessionNow, expires
         );
-        grants.set(token, { owner: user.id, id: keyRow.id, prefix: keyRow.key_prefix, version: user.token_version, expires });
+        grants.set(token, { owner: user.id, id: keyRow.id, prefix: keyRow.key_prefix, version: user.token_version, keyHmac, expires });
         attemptToken = token;
         if (hasCode) {
           const verified = await this._verifyTwoFaLoginCode(tracker, cfg, keys, token, code, legacyClient, sessionNow);
@@ -6787,19 +6808,22 @@ ${footer ? `<p style="margin:34px 0 0;color:#686868;font-size:13px;line-height:1
         return finish({ status: 202, body: { ok: true, code: ERR.TWO_FA_REQUIRED,
           data: { two_fa_token: token, expires_in: TWO_FA_LOGIN_TTL_MS / 1000 } } });
       }
-      const sessRes = await this._issueSessionForDevice(tracker, cfg, keys, user, {
-        agreementsAccepted: !legacyClient,
-        deviceId,
-        deviceName,
-        osVersion,
-        ip: clientIp,
-        eventType: "login_key",
-        tokenScope: tokenScope === "web" || isWebOsVersion(osVersion) ? "web" : "client",
-        deviceSecretHmac
+      const sessRes = await this._withUserWriteLock(user.id, async () => {
+        const active = await this._execD1(tracker, async () => tracker.recordResult(
+          await this.env.DB.prepare("SELECT id FROM user_login_keys WHERE id=? AND user_id=? AND key_prefix=?")
+            .bind(keyRow.id, user.id, keyRow.key_prefix).first()
+        ));
+        if (!active) return { ok: false, status: 401, code: ERR.LOGIN_KEY_INVALID };
+        return this._issueSessionForDevice(tracker, cfg, keys, user, {
+          agreementsAccepted: !legacyClient, deviceId, deviceName, osVersion, ip: clientIp,
+          eventType: "login_key", tokenScope: tokenScope === "web" || isWebOsVersion(osVersion) ? "web" : "client",
+          deviceSecretHmac
+        });
       });
       if (!sessRes.ok) {
         return finish({ status: sessRes.status, body: { ok: false, code: sessRes.code } });
       }
+      this.loginKeyFailMap?.delete(clientIp);
       try {
         await markKeyUsed();
       } catch (error) {
@@ -6814,7 +6838,16 @@ ${footer ? `<p style="margin:34px 0 0;color:#686868;font-size:13px;line-height:1
         }
       });
       } finally {
-        if (attempt) this._finalizeInlineTotpFailure(attempt, outcome || { status: 500, body: {} }, attemptToken);
+        if (attempt) {
+          try {
+            this._finalizeInlineTotpFailure(attempt, outcome || { status: 500, body: {} }, attemptToken);
+          } finally {
+            if (attemptToken) {
+              this.passkeySessions?.delete(attemptToken);
+              this.ctx.storage.sql.exec("DELETE FROM two_fa_login_sessions WHERE token = ?", attemptToken);
+            }
+          }
+        }
       }
     },
 
@@ -8399,7 +8432,12 @@ ${footer ? `<p style="margin:34px 0 0;color:#686868;font-size:13px;line-height:1
       if (pathname === "/api/auth/login/ticket" && method === "POST") {
         this._preFlightCheck(cfg, "auth_ticket:" + clientIp, 30, 15 * 6e4, now);
         const { parsed } = await readJsonBody(request, 4096);
-        validateAuthBody(parsed, ["ticket", "device_id", "device_name", "os_version", "device_secret"]);
+        validateAuthBody(parsed, ["ticket", "state", "platform", "target", "scope", "target_scope",
+          "token_scope", "device_id", "device_name", "os_version", "device_secret"]);
+        const clientScope = request.headers.get("X-Osmium-Client-Scope");
+        if (clientScope !== null && clientScope !== "web" && clientScope !== "client" ||
+            resolveRequestTokenScope(request) !== (parsed.target === "web" ? "web" : "client"))
+          return errJson(403, ERR.FORBIDDEN);
         const tracker = new D1UsageTracker();
         try {
           return await this._redeemLoginTicket(tracker, cfg, keys, parsed, clientIp,
@@ -8471,12 +8509,13 @@ ${footer ? `<p style="margin:34px 0 0;color:#686868;font-size:13px;line-height:1
         if (!/^\d{6}$/.test(code)) {
           return errJson(400, ERR.INVALID_OTP_FORMAT);
         }
-        const rows = this.ctx.storage.sql.exec("SELECT failed_attempts, captcha_required, expires_at, token_scope FROM two_fa_login_sessions WHERE token = ?", twoFaToken).toArray();
+        const rows = this.ctx.storage.sql.exec("SELECT failed_attempts, captcha_required, expires_at, token_scope, login_method FROM two_fa_login_sessions WHERE token = ?", twoFaToken).toArray();
         if (!rows.length) {
           return errJson(410, ERR.TWO_FA_EXPIRED);
         }
         const sess = rows[0];
-        if (factor === "email" && (legacyClient || sess.token_scope !== resolveRequestTokenScope(request)))
+        if ((factor === "email" || sess.login_method === "login_key") &&
+            (factor === "email" && legacyClient || sess.token_scope !== resolveRequestTokenScope(request)))
           return errJson(403, ERR.FORBIDDEN);
         if (Number(sess.expires_at) <= now) {
           this.ctx.storage.sql.exec("DELETE FROM two_fa_login_sessions WHERE token = ?", twoFaToken);
@@ -8517,12 +8556,13 @@ ${footer ? `<p style="margin:34px 0 0;color:#686868;font-size:13px;line-height:1
         } = await readJsonBody(request, 8192);
         validateAuthBody(parsed, ["login_key", "device_id", "device_name", "os_version", "device_secret", "code"]);
         const loginKey = typeof parsed.login_key === "string" ? parsed.login_key.trim() : "";
-        if (!loginKey || loginKey.length > 128) {
+        if (!/^osmk_[A-Za-z0-9_-]{19,123}$/.test(loginKey)) {
+          this._recordLoginKeyFailure(clientIp, now);
           return errJson(401, ERR.LOGIN_KEY_INVALID);
         }
         let loginCode;
         if (parsed.code !== void 0) {
-          if (typeof parsed.code !== "string") return errJson(400, ERR.INVALID_OTP_FORMAT);
+          if (typeof parsed.code !== "string" || parsed.code.length > 16) return errJson(400, ERR.INVALID_OTP_FORMAT);
           loginCode = parsed.code.replace(/\s+/g, "");
           if (!OTP_RE.test(loginCode)) return errJson(400, ERR.INVALID_OTP_FORMAT);
         }
@@ -8536,7 +8576,7 @@ ${footer ? `<p style="margin:34px 0 0;color:#686868;font-size:13px;line-height:1
         const keyRawDevSecret = keyTokenScope === "web" ? "" : requireOptionalDeviceSecret(parsed.device_secret);
         const keyDevSecretHmac = keyRawDevSecret ? await hmacHex(keys.authPepperKey, keyRawDevSecret) : "";
         const inlineKeyHmac = await hmacHex(keys.authPepperKey, loginKey);
-        const inlineFailure = this._getInlineTotpFailure(inlineKeyHmac, clientIp);
+        const inlineFailure = this._getInlineTotpFailure(inlineKeyHmac);
         if (inlineFailure.pending) return errJson(409, ERR.CONCURRENT_OPERATION);
         if (Number(inlineFailure.failures || 0) >= 12) return errJson(410, ERR.TWO_FA_EXPIRED);
         const inlineTotpCaptchaRequired = Number(inlineFailure.failures || 0) >= TWO_FA_CAPTCHA_THRESHOLD;
@@ -8549,7 +8589,6 @@ ${footer ? `<p style="margin:34px 0 0;color:#686868;font-size:13px;line-height:1
             "login_key",
             {
               legacyClient,
-              loginKey,
               deviceId,
               deviceName,
               osVersion,
@@ -8567,7 +8606,6 @@ ${footer ? `<p style="margin:34px 0 0;color:#686868;font-size:13px;line-height:1
         try {
           const outcome = await this._verifyLoginKeyAndIssueSession(tracker, cfg, keys, {
             legacyClient,
-            loginKey,
             deviceId,
             deviceName,
             osVersion,
@@ -10641,7 +10679,8 @@ ${footer ? `<p style="margin:34px 0 0;color:#686868;font-size:13px;line-height:1
             allowWebScope: true
           });
           const { parsed } = await readJsonBody(request, 4096);
-          validateAuthBody(parsed, ["token_scope", "platform", "device_id", "device_name", "os_version", "device_secret"]);
+          validateAuthBody(parsed, ["token_scope", "platform", "state", "code", "device_id", "device_name", "os_version", "device_secret"]);
+          if (!acceptedAgreements(request.headers)) return errJson(428, ERR.AGREEMENTS_REQUIRED);
           const tracker = new D1UsageTracker();
           try {
             return await this._withAuthorizedWrite(request, auth, async () =>

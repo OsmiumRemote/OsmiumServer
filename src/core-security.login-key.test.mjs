@@ -1,13 +1,19 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createHash, createHmac, timingSafeEqual } from "node:crypto";
+import { HybridStateStore } from "./hybrid-state-store.mjs";
 import { createCoreSecurity } from "./security/core-security.mjs";
 import { consentPaths, legalManifest } from "./legal.mjs";
 
 const ERR = Object.freeze({
   OK: 0,
   CAPTCHA_REQUIRED: 100,
+  TWO_FA_REQUIRED: 102,
   INVALID_INPUT: 1001,
+  INVALID_DEVICE_ID: 1009,
+  AGREEMENTS_REQUIRED: 1016,
+  ACCOUNT_LOCKED: 2005,
+  RATE_LIMITED: 4001,
   INVALID_OTP_FORMAT: 1006,
   FORBIDDEN: 2001,
   TWO_FA_NOT_ENABLED: 2018,
@@ -99,9 +105,14 @@ async function importKeys() {
 }
 
 function createHarness({ totpEnabled = true } = {}) {
+  const sql = new HybridStateStore(null, null);
+  sql.exec(
+    "INSERT INTO ltoken_sessions (user_id, device_id, ltoken, expires_at, token_scope, binding) VALUES (?, ?, ?, ?, ?, ?)",
+    "user-1", "123456", "lt_test", Date.now() + 600000, "client", "test-binding"
+  );
   const state = {
-    sessions: new Map(),
-    tickets: new Map(),
+    sessions: sql.tables.get("two_fa_login_sessions"),
+    tickets: sql.tables.get("login_tickets"),
     failKeyUsageUpdate: false,
     failSessionIssue: false,
     keyRevoked: false,
@@ -129,105 +140,6 @@ function createHarness({ totpEnabled = true } = {}) {
       avatar_changed_at: 0,
       email_changed_at: 0,
       password_reset_at: 0
-    }
-  };
-
-  const sql = {
-    exec(query, ...args) {
-      if (query.startsWith("SELECT ticket_hash FROM login_tickets")) {
-        const active = [...state.tickets.entries()].filter(([, row]) =>
-          row.user_id === String(args[0]) && Number(row.expires_at) > Number(args[1]) && Number(row.used_at || 0) === 0
-        ).map(([ticket_hash]) => ({ ticket_hash }));
-        return { toArray: () => active };
-      }
-      if (query.startsWith("SELECT * FROM login_tickets WHERE ticket_hash = ?")) {
-        const row = state.tickets.get(String(args[0]));
-        return { toArray: () => row ? [{ ...row }] : [] };
-      }
-      if (query.startsWith("DELETE FROM login_tickets WHERE expires_at <= ?")) {
-        let count = 0;
-        for (const [hash, row] of state.tickets) {
-          if (Number(row.expires_at) <= Number(args[0])) {
-            state.tickets.delete(hash);
-            count++;
-          }
-        }
-        return { rowsWritten: count };
-      }
-      if (query.startsWith("UPDATE login_tickets SET used_at")) {
-        const row = state.tickets.get(String(args[1]));
-        if (!row || Number(row.used_at || 0) !== 0 || Number(row.expires_at) <= Number(args[2])) return { rowsWritten: 0 };
-        row.used_at = args[0];
-        return { rowsWritten: 1 };
-      }
-      if (query.startsWith("UPDATE login_tickets SET consuming_at")) {
-        if (query.includes("AND consuming_at = 0")) {
-          const row = state.tickets.get(String(args[1]));
-          if (!row || Number(row.used_at || 0) !== 0 || Number(row.consuming_at || 0) !== 0 ||
-              Number(row.expires_at) <= Number(args[2])) return { rowsWritten: 0 };
-          row.consuming_at = args[0];
-          return { rowsWritten: 1 };
-        }
-        const row = state.tickets.get(String(args[0]));
-        if (!row || Number(row.used_at || 0) !== 0 || Number(row.consuming_at || 0) !== Number(args[1])) {
-          return { rowsWritten: 0 };
-        }
-        row.consuming_at = 0;
-        return { rowsWritten: 1 };
-      }
-      if (query.startsWith("INSERT INTO login_tickets")) {
-        const [ticket_hash, user_id, token_version, device_id, device_name, os_version, device_secret_hmac,
-          token_scope, source_device_id, source_ip, created_at, expires_at] = args;
-        state.tickets.set(String(ticket_hash), {
-          ticket_hash: String(ticket_hash), user_id: String(user_id), token_version, device_id: String(device_id),
-          device_name: String(device_name), os_version: String(os_version), device_secret_hmac: String(device_secret_hmac || ""),
-          token_scope, source_device_id: String(source_device_id), source_ip: String(source_ip),
-          created_at, expires_at, used_at: 0, consuming_at: 0
-        });
-        return { rowsWritten: 1 };
-      }
-      if (query.startsWith("SELECT * FROM two_fa_login_sessions WHERE token = ?")) {
-        const row = state.sessions.get(String(args[0]));
-        return { toArray: () => row ? [{ ...row }] : [] };
-      }
-      if (query.startsWith("SELECT failed_attempts FROM two_fa_login_sessions WHERE token = ?")) {
-        const row = state.sessions.get(String(args[0]));
-        return { toArray: () => row ? [{ failed_attempts: row.failed_attempts }] : [] };
-      }
-      if (query.startsWith("DELETE FROM two_fa_login_sessions WHERE token = ?")) {
-        const deleted = state.sessions.delete(String(args[0]));
-        return { rowsWritten: deleted ? 1 : 0 };
-      }
-      if (query.startsWith("DELETE FROM two_fa_login_sessions WHERE expires_at <= ?")) {
-        let count = 0;
-        for (const [token, row] of state.sessions) {
-          if (Number(row.expires_at) <= Number(args[0])) {
-            state.sessions.delete(token);
-            count++;
-          }
-        }
-        return { rowsWritten: count };
-      }
-      if (query.startsWith("UPDATE two_fa_login_sessions SET failed_attempts")) {
-        const row = state.sessions.get(String(args[1]));
-        if (row) {
-          row.failed_attempts++;
-          if (row.failed_attempts >= Number(args[0])) row.captcha_required = 1;
-        }
-        return { rowsWritten: row ? 1 : 0 };
-      }
-      if (query.startsWith("INSERT INTO two_fa_login_sessions")) {
-        const [login_method, token, user_id, device_id, device_name, os_version, ip,
-          failed_attempts, captcha_required, token_scope, device_secret_hmac, created_at, expires_at] = args;
-        state.sessions.set(String(token), {
-          login_method, token: String(token), user_id: String(user_id), device_id: String(device_id),
-          device_name: String(device_name), os_version: String(os_version), ip: String(ip),
-          failed_attempts: Number(failed_attempts || 0), captcha_required: Number(captcha_required || 0), token_scope, device_secret_hmac,
-          created_at, expires_at
-        });
-        return { rowsWritten: 1 };
-      }
-      return { toArray: () => [], rowsWritten: 0 };
     }
   };
 
@@ -332,9 +244,11 @@ function createHarness({ totpEnabled = true } = {}) {
     _recordTracker: () => {},
     _getUserLockState: () => ({ locked: false }),
     _withUserWriteLock: async (_userId, fn) => fn(),
-    _issueSessionForDevice: async () => state.failSessionIssue
-      ? { ok: false, status: 503, code: ERR.FORBIDDEN }
-      : { ok: true, data: { stoken: "stoken", ltoken: "ltoken" } },
+    _issueSessionForDevice: async (_tracker, _cfg, _keys, _user, options) => {
+      if (state.failSessionIssue) return { ok: false, status: 503, code: ERR.FORBIDDEN };
+      options.authorize?.();
+      return { ok: true, data: { stoken: "stoken", ltoken: "ltoken" } };
+    },
     _preFlightCheck: () => {},
     _checkLoginKeyNeedsCaptcha: () => false
   });
@@ -403,14 +317,20 @@ test("login ticket endpoint atomically redeems a device-bound ticket once", asyn
   assert.equal(consentPaths.has("/api/auth/login/ticket"), true);
   const { hub, keysPromise, state } = createHarness({ totpEnabled: false });
   const keys = await keysPromise;
-  const auth = { userId: "user-1", deviceId: "000000", scope: "web", lockState: { locked: false } };
+  const auth = { userId: "user-1", deviceId: "123456", scope: "client", lockState: { locked: false } };
   hub._authorizeSecurityOp = () => auth;
   hub._withAuthorizedWrite = (_request, _auth, fn) => fn();
   hub._getUserLockState = () => ({ locked: false });
+  const creationHeaders = {
+    "content-type": "application/json",
+    "X-LToken": "lt_test",
+    "X-Osmium-Terms": legalManifest.terms,
+    "X-Osmium-Privacy": legalManifest.privacy
+  };
   const createContext = {
     request: new Request("https://api.example/api/account/login-tickets/create", {
       method: "POST",
-      headers: { "content-type": "application/json", "X-LToken": "lt_test" },
+      headers: creationHeaders,
       body: JSON.stringify({
         token_scope: "client",
         device_id: "123456",
@@ -441,7 +361,9 @@ test("login ticket endpoint atomically redeems a device-bound ticket once", asyn
         "X-Osmium-Privacy": legalManifest.privacy
       },
       body: JSON.stringify({
-        ticket: createdBody.data.ticket,
+        ticket: createdBody.data.ticket, state: createdBody.data.state,
+        target: "desktop", platform: "windows", scope: "client", target_scope: "client",
+        os_version: "Windows",
         device_id: "123456",
         device_secret: "device-secret-123"
       })
@@ -465,21 +387,22 @@ test("login ticket endpoint atomically redeems a device-bound ticket once", asyn
     ...createContext,
     request: new Request("https://api.example/api/account/login-tickets/create", {
       method: "POST",
-      headers: { "content-type": "application/json", "X-LToken": "lt_test" },
+      headers: creationHeaders,
       body: JSON.stringify({ token_scope: "web" })
     })
   });
   assert.equal(webCreated.status, 201);
-  const webTicket = (await webCreated.json()).data.ticket;
+  const webTicket = (await webCreated.json()).data;
   const webRedeemed = await hub._handleRestrictedHttpApi({
     request: new Request("https://api.example/api/auth/login/ticket", {
       method: "POST",
       headers: {
+        "X-Osmium-Client-Scope": "web",
         "content-type": "application/json",
         "X-Osmium-Terms": legalManifest.terms,
         "X-Osmium-Privacy": legalManifest.privacy
       },
-      body: JSON.stringify({ ticket: webTicket })
+      body: JSON.stringify({ ticket: webTicket.ticket, state: webTicket.state, target: "web", platform: "web" })
     }),
     url: new URL("https://api.example/api/auth/login/ticket"),
     pathname: "/api/auth/login/ticket",
@@ -492,17 +415,18 @@ test("login ticket endpoint atomically redeems a device-bound ticket once", asyn
   });
   assert.equal(webRedeemed.status, 200);
   const concurrentTicket = await hub._createLoginTicket(new TestTracker(), keys, auth, { token_scope: "web" }, "127.0.0.1");
-  const concurrentRaw = (await concurrentTicket.json()).data.ticket;
+  const { ticket: concurrentRaw, state: concurrentState } = (await concurrentTicket.json()).data;
+  const concurrentBody = { ticket: concurrentRaw, state: concurrentState, target: "web", platform: "web" };
   const concurrentResults = await Promise.all([
-    hub._redeemLoginTicket(new TestTracker(), {}, keys, { ticket: concurrentRaw }, "127.0.0.1", true),
-    hub._redeemLoginTicket(new TestTracker(), {}, keys, { ticket: concurrentRaw }, "127.0.0.1", true)
+    hub._redeemLoginTicket(new TestTracker(), {}, keys, concurrentBody, "127.0.0.1", true),
+    hub._redeemLoginTicket(new TestTracker(), {}, keys, concurrentBody, "127.0.0.1", true)
   ]);
   assert.deepEqual(concurrentResults.map(result => result.status).sort((a, b) => a - b), [200, 409]);
   const missingScope = await hub._handleRestrictedHttpApi({
     ...createContext,
     request: new Request("https://api.example/api/account/login-tickets/create", {
       method: "POST",
-      headers: { "content-type": "application/json", "X-LToken": "lt_test" },
+      headers: creationHeaders,
       body: JSON.stringify({ device_id: "123456", os_version: "Windows", device_secret: "device-secret-123" })
     })
   });
@@ -511,7 +435,7 @@ test("login ticket endpoint atomically redeems a device-bound ticket once", asyn
     ...createContext,
     request: new Request("https://api.example/api/account/login-tickets/create", {
       method: "POST",
-      headers: { "content-type": "application/json", "X-LToken": "lt_test" },
+      headers: creationHeaders,
       body: JSON.stringify({ platform: "client", device_id: "123456", os_version: "Windows", device_secret: "device-secret-123" })
     })
   });
@@ -520,7 +444,7 @@ test("login ticket endpoint atomically redeems a device-bound ticket once", asyn
     ...createContext,
     request: new Request("https://api.example/api/account/login-tickets/create", {
       method: "POST",
-      headers: { "content-type": "application/json", "X-LToken": "lt_test" },
+      headers: creationHeaders,
       body: JSON.stringify({ token_scope: "client", platform: "web", device_id: "123456", os_version: "Windows", device_secret: "device-secret-123" })
     })
   });
@@ -529,7 +453,7 @@ test("login ticket endpoint atomically redeems a device-bound ticket once", asyn
     ...createContext,
     request: new Request("https://api.example/api/account/login-tickets/create", {
       method: "POST",
-      headers: { "content-type": "application/json", "X-LToken": "lt_test" },
+      headers: creationHeaders,
       body: JSON.stringify({ token_scope: null, device_id: "123456", os_version: "Windows", device_secret: "device-secret-123" })
     })
   });
@@ -538,18 +462,18 @@ test("login ticket endpoint atomically redeems a device-bound ticket once", asyn
     ...createContext,
     request: new Request("https://api.example/api/account/login-tickets/create", {
       method: "POST",
-      headers: { "content-type": "application/json", "X-LToken": "lt_test" },
+      headers: creationHeaders,
       body: JSON.stringify({
         token_scope: "client", device_id: "123456", os_version: "Android", device_secret: "device-secret-123"
       })
     })
   });
-  assert.equal(mobileTarget.status, 400);
+  assert.equal(mobileTarget.status, 201);
   const sentinelTarget = await hub._handleRestrictedHttpApi({
     ...createContext,
     request: new Request("https://api.example/api/account/login-tickets/create", {
       method: "POST",
-      headers: { "content-type": "application/json", "X-LToken": "lt_test" },
+      headers: creationHeaders,
       body: JSON.stringify({
         token_scope: "client", device_id: "000000", os_version: "Windows", device_secret: "device-secret-123"
       })
@@ -567,7 +491,7 @@ test("login ticket endpoint atomically redeems a device-bound ticket once", asyn
     ...createContext,
     request: new Request("https://api.example/api/account/login-tickets/create", {
       method: "POST",
-      headers: { "content-type": "application/json", "X-LToken": "lt_test" },
+      headers: creationHeaders,
       body: JSON.stringify({
         token_scope: "client", device_id: "123456", os_version: "Windows", device_secret: "device-secret-123"
       })
@@ -591,7 +515,7 @@ test("login ticket AgreementGate rejects missing consent on the prepared endpoin
   assert.equal((await prepared.json()).code, ERR.AGREEMENTS_REQUIRED);
 });
 
-test("legacy login ticket rows default to client scope and retain secret binding", async () => {
+test("legacy login tickets cannot bypass consent or source and state binding", async () => {
   const { hub, helpers, keysPromise, state } = createHarness({ totpEnabled: false });
   const keys = await keysPromise;
   let issuedOptions;
@@ -612,9 +536,13 @@ test("legacy login ticket rows default to client scope and retain secret binding
   const redeemed = await hub._redeemLoginTicket(new TestTracker(), {}, keys, {
     ticket: rawTicket, device_id: "123456", device_secret: secret
   }, "127.0.0.1", false, true);
-  assert.equal(redeemed.status, 200);
-  assert.equal((await redeemed.json()).code, ERR.OK);
-  assert.equal(issuedOptions.agreementsAccepted, false);
+  assert.equal(redeemed.status, 428);
+  const unbound = await hub._redeemLoginTicket(new TestTracker(), {}, keys, {
+    ticket: rawTicket, state: "A".repeat(43), platform: "windows", target: "desktop",
+    os_version: "Windows", device_id: "123456", device_secret: secret
+  }, "127.0.0.1", true);
+  assert.equal(unbound.status, 410);
+  assert.equal(issuedOptions, undefined);
 });
 
 test("login ticket downstream session failure releases its claim for a safe retry", async () => {
@@ -624,10 +552,11 @@ test("login ticket downstream session failure releases its claim for a safe retr
   const created = await hub._createLoginTicket(new TestTracker(), keys, auth, {
     token_scope: "client", device_id: "123456", os_version: "Windows", device_secret: "device-secret-123"
   }, "127.0.0.1", true);
-  const ticket = (await created.json()).data.ticket;
+  const { ticket, state: ticketState } = (await created.json()).data;
   state.failSessionIssue = true;
   const failed = await hub._redeemLoginTicket(new TestTracker(), {}, keys, {
-    ticket, device_id: "123456", device_secret: "device-secret-123"
+    ticket, state: ticketState, platform: "windows", target: "desktop",
+    os_version: "Windows", device_id: "123456", device_secret: "device-secret-123"
   }, "127.0.0.1", true);
   assert.equal(failed.status, 503);
   const rowAfterFailure = [...state.tickets.values()][0];
@@ -635,7 +564,8 @@ test("login ticket downstream session failure releases its claim for a safe retr
   assert.equal(Number(rowAfterFailure.consuming_at || 0), 0);
   state.failSessionIssue = false;
   const retried = await hub._redeemLoginTicket(new TestTracker(), {}, keys, {
-    ticket, device_id: "123456", device_secret: "device-secret-123"
+    ticket, state: ticketState, platform: "windows", target: "desktop",
+    os_version: "Windows", device_id: "123456", device_secret: "device-secret-123"
   }, "127.0.0.1", true);
   assert.equal(retried.status, 200);
 });
@@ -652,8 +582,8 @@ test("login key with a TOTP code verifies the same login session and returns a s
   assert.equal(outcome.status, 200);
   assert.equal(outcome.body.code, ERR.OK);
   assert.equal(verified[4], "123456");
-  assert.equal(state.sessions.size, 1);
-  assert.equal(verified[3], [...state.sessions.keys()][0]);
+  assert.equal(state.sessions.size, 0);
+  assert.equal(hub.passkeySessions.has(verified[3]), false);
 });
 
 test("a code is rejected explicitly when TOTP is disabled", async () => {
@@ -801,7 +731,7 @@ test("inline TOTP failures persist across login key requests and reach CAPTCHA a
       body: JSON.stringify({
         login_key: "osmk_123456789012345678901234567890",
         device_id: "123456",
-        code
+        ...(code === null ? {} : { code })
       })
     }),
     url: new URL("https://api.example/api/auth/login/key"),
@@ -823,16 +753,15 @@ test("inline TOTP failures persist across login key requests and reach CAPTCHA a
     assert.equal(response.status, 401);
     assert.equal((await response.json()).code, ERR.TWO_FA_INVALID);
   }
-  const differentIp = await hub._handleRestrictedHttpApi(makeContext("127.0.0.2"));
-  assert.equal(differentIp.status, 401);
-  assert.equal((await differentIp.json()).code, ERR.TWO_FA_INVALID);
-  const thirdFailure = await hub._handleRestrictedHttpApi(makeContext());
+  const thirdFailure = await hub._handleRestrictedHttpApi(makeContext("127.0.0.2"));
   assert.equal(thirdFailure.status, 401);
   const thirdBody = await thirdFailure.json();
   assert.equal(thirdBody.code, ERR.TWO_FA_INVALID);
   assert.equal(thirdBody.data.captcha_next, true);
-  const noCodeChallenge = await hub._handleRestrictedHttpApi(makeContext("127.0.0.1", undefined));
+  const noCodeChallenge = await hub._handleRestrictedHttpApi(makeContext("127.0.0.1", null));
   assert.equal(noCodeChallenge.status, 202);
+  assert.equal(challengePayload.code, undefined);
+  assert.equal(challengePayload.loginKey, undefined);
   assert.equal((await noCodeChallenge.json()).code, ERR.CAPTCHA_REQUIRED);
   const challenge = await hub._handleRestrictedHttpApi(makeContext());
   assert.equal(challenge.status, 202);
@@ -842,7 +771,7 @@ test("inline TOTP failures persist across login key requests and reach CAPTCHA a
   hub._challengeOrExecute = async (_origin, challengeCfg, challengeKeys, action, payload) => {
     const outcome = await hub._verifyLoginKeyAndIssueSession(new TestTracker(), challengeCfg, challengeKeys, {
       legacyClient: payload.legacyClient,
-      loginKey: payload.loginKey,
+      loginKeyHmac: payload.loginKeyHmac,
       deviceId: payload.deviceId,
       deviceName: payload.deviceName,
       osVersion: payload.osVersion,
