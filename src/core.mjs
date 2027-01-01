@@ -4610,6 +4610,9 @@ var OsmiumSignalingHub = class extends DurableObject {
     if (url.pathname === "/api/network/region") {
       const headers = { "Cache-Control": "private, no-store, max-age=0" };
       if (request.method !== "GET") return errJson(405, ERR.INVALID_INPUT, { ...headers, Allow: "GET" });
+      const probes = url.searchParams.getAll("probe");
+      if (probes.length > 1 || probes.length && !/^[a-f0-9]{32}$/.test(probes[0]))
+        return errJson(400, ERR.INVALID_INPUT, headers);
       const ip = getClientIp(request);
       const budget = this._checkIpRate("network-region:" + ip, 60, 60000, now);
       if (!budget.ok) return errJson(429, ERR.RATE_LIMITED, { ...headers, "Retry-After": String(budget.retryAfterSec) });
@@ -4621,7 +4624,14 @@ var OsmiumSignalingHub = class extends DurableObject {
       }
       const known = Boolean(location?.country && location.votes > 0);
       const region = known ? (location.country === "CN" ? "mainland" : "other") : "unknown";
-      return okJson(ERR.OK, { region, verified: known && location.countryVerified === true }, 200, headers);
+      const data = { region, verified: known && location.countryVerified === true };
+      if (probes.length) {
+        data.probe = probes[0];
+        data.origin = url.origin;
+        if (known && ["HK", "MO"].includes(location.country)) data.area = "hk-mo";
+        if (known && location.country === "TW") data.area = "tw";
+      }
+      return okJson(ERR.OK, data, 200, headers);
     }
     if (url.pathname === "/api/downloads") return publicDownloadsResponse(request, this.env);
     if (url.pathname === "/api/update") {
