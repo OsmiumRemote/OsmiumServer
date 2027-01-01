@@ -205,7 +205,9 @@ function serverIdentity(env) {
   const headers = { "Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff" };
   return (request, url) => {
     const nonce = url.searchParams.get("nonce");
-    if (request.method !== "GET" || url.protocol !== "https:" || url.searchParams.size !== 1 ||
+    const official = ["api.osmium.org.cn", "api.osmiumremote.org"].includes(url.hostname.replace(/\.+$/, ""));
+    if (request.method !== "GET" || (url.protocol !== "https:" && (official || url.protocol !== "http:")) ||
+        url.searchParams.size !== 1 ||
         !/^[a-f0-9]{64}$/.test(nonce ?? "")) return new Response(null, { status: 400, headers });
     try {
       if (!key) {
@@ -213,7 +215,7 @@ function serverIdentity(env) {
         try {
           key = createPrivateKey(readFileSync(file));
         } catch (error) {
-          if (error.code !== "ENOENT" || ["https://api.osmium.org.cn", "https://api.osmiumremote.org"].includes(url.origin)) throw error;
+          if (error.code !== "ENOENT" || official) throw error;
           const pair = generateKeyPairSync("ed25519");
           writeFileSync(file, pair.privateKey.export({ format: "pem", type: "pkcs8" }), { flag: "wx", mode: 0o600 });
           key = pair.privateKey;
