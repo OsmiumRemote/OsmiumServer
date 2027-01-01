@@ -1,0 +1,9 @@
+[Unit]
+Description=Watch the verification mailbox TLS certificate
+
+[Path]
+PathChanged=/etc/ssl/certs/mail.osmiumremote.org.fullchain.pem
+PathChanged=/etc/ssl/private/mail.osmiumremote.org.key
+
+[Install]
+WantedBy=multi-user.target

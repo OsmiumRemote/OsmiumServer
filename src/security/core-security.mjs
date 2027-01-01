@@ -1188,11 +1188,189 @@ export function createCoreSecurity(dependencies) {
     return JSON.stringify(val).replace(/</g, "\\u003c").replace(/>/g, "\\u003e").replace(/&/g, "\\u0026").replace(/\u2028/g, "\\u2028").replace(/\u2029/g, "\\u2029");
   }
 
+  const incomingActions = new Set(["register_send_code", "reset_send_code", "recovery_login_send_code",
+    "login_2fa_send_code", "login_key_send_code", "change_email_send_code", "set_password_send_code",
+    "bind_recovery_email_send_code", "remove_recovery_email_send_code", "account_lock_send_code", "account_unlock_send_code"]);
+
+  function incomingPage(challengeId, token, session) {
+    const nonce = toBase64Url(randomBytes(16));
+    const address = "verify@mail.osmiumremote.org";
+    const purpose = OTP_EMAIL_TEMPLATES[session.data.purpose][0];
+    const sender = escapeHtmlAttr(maskEmailForDisplay(session.email));
+    const html = `<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>发信验证 - Osmium</title>
+<style nonce="${nonce}">
+:root{color-scheme:light dark;--fg:#16202b;--bg:#fff;--sub:#52606f;--accent:#1262a0;--soft:#eef5fb;--error:#b22726}
+@media(prefers-color-scheme:dark){:root{--fg:#f5f6fc;--bg:#1c1d22;--sub:#bec6d1;--accent:#9bccff;--soft:#2b3544;--error:#ffadab}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.55 system-ui,sans-serif}
+main{padding:18px 20px;max-width:450px;margin:auto}h1{font-size:19px;margin:0 0 7px}p{margin:7px 0;color:var(--sub)}
+.row{display:flex;align-items:center;justify-content:space-between;gap:8px;background:var(--soft);margin:9px 0;padding:8px 10px;border-radius:11px}
+b{font-weight:600;overflow-wrap:anywhere;user-select:all}#digits{font:600 24px/1.3 ui-monospace,monospace;letter-spacing:.12em}
+button{cursor:pointer;font:inherit;border:0;color:var(--accent);background:transparent;min-height:36px;flex-shrink:0;font-weight:600}
+button:disabled{opacity:.55}#next{background:#1469ad;border-radius:10px;color:white;width:100%;min-height:41px}
+#error{color:var(--error)}#status{font-weight:500}small{color:var(--sub)}[hidden]{display:none!important}
+</style></head><body><main>
+<h1>${escapeHtmlAttr(purpose)}</h1>
+<p>请用<b>${sender}</b>新建邮件，发到下方地址。主题或正文只填这6位数字即可。</p>
+<div class="row"><b id="receiver">${address}</b><button data-copy="receiver">复制地址</button></div>
+<div class="row"><b id="digits">${session.digits}</b><button data-copy="digits">复制数字</button></div>
+<small>仅为本人发起的操作发信。剩余时间 <span id="remaining"></span></small>
+<p role="status" id="status">等待收信，请保持此页打开。</p>
+<p id="error" role="alert" hidden></p>
+<form id="mail" method="post" action="/captcha/${escapeHtmlAttr(challengeId)}/mail">
+<input type="hidden" name="token" value="${escapeHtmlAttr(token)}"><input id="action" type="hidden" name="action" value="status">
+<button id="next" type="submit" disabled>等待收信</button>
+</form>
+</main><script nonce="${nonce}">
+const form=document.getElementById("mail"), next=document.getElementById("next"), op=document.getElementById("action");
+const info=document.getElementById("status"), error=document.getElementById("error");
+const until=Date.now()+${Math.max(0, session.until - Date.now())};
+const messages={empty:"邮件中没有验证码。",length:"验证码应为6位数字，请检查位数。",format:"请只填写6位数字，去掉文字、空格、签名和附件。",multiple:"邮件中有多个号码，请只发送本次验证码。",wrong:"邮件里的数字与本次验证码不一致，请使用最新的验证码。"};
+let done=false, timer, busy=false;
+async function copy(id){
+  const el=document.getElementById(id);
+  try {await navigator.clipboard.writeText(el.textContent);return true;} catch {}
+  const selection=window.getSelection(),range=document.createRange();
+  range.selectNodeContents(el);selection.removeAllRanges();selection.addRange(range);
+  try{return document.execCommand("copy");}catch{return false;}
+}
+document.querySelectorAll("[data-copy]").forEach(btn=>btn.onclick=async()=>{
+  const label=btn.textContent;btn.textContent=await copy(btn.dataset.copy)?"已复制":"请长按复制";
+  setTimeout(()=>btn.textContent=label,1500);
+});
+function expire(){
+  done=true;clearTimeout(timer);next.disabled=true;next.textContent="已过期";
+  error.hidden=true;info.textContent="本次验证已过期，请返回重新获取验证码。";
+}
+function clock(){
+  const n=Math.max(0,Math.ceil((until-Date.now())/1000));
+  document.getElementById("remaining").textContent=Math.floor(n/60)+":"+String(n%60).padStart(2,"0");
+  if(!n) expire();
+}
+async function poll(){
+  if(done || busy)return;
+  busy=true;
+  try{
+    const r=await fetch(form.getAttribute("action"),{method:"POST",cache:"no-store",credentials:"omit",body:new URLSearchParams(new FormData(form))});
+    if(r.status===410||r.status===403)return expire();
+    if(!r.ok)throw Error();
+    const state=(await r.json()).data.state;
+    if(done)return;
+    if(state==="verified"){
+      done=true;op.value="finish";next.disabled=false;next.textContent="复制验证码并返回";
+      info.textContent="邮件已确认。返回后填入上方6位数字。";
+    }else if(Object.prototype.hasOwnProperty.call(messages,state)){
+      done=true;op.value="retry";next.disabled=false;next.textContent="重新进行人机验证";
+      info.textContent="可以立即重试。通过人机验证后，请发送新号码。";
+      error.textContent=messages[state];error.hidden=false;
+    }else info.textContent="等待收信。若长时间未收到，请核对发件邮箱和收件地址，或返回改用接收验证码。";
+  }catch{if(!done)info.textContent="暂时无法查询收信状态，正在重试。";}
+  finally{busy=false;if(!done)timer=setTimeout(poll,3000);}
+}
+form.onsubmit=async e=>{
+  e.preventDefault();if(next.disabled||op.value==="status")return;
+  next.disabled=true;
+  if(op.value==="finish"&&!(await copy("digits"))&&next.dataset.ready!=="1"){
+    info.textContent="请记下上方6位数字，再返回填写。";next.textContent="已记下，返回";
+    next.dataset.ready="1";next.disabled=false;return;
+  }
+  form.submit();
+};
+clock();setInterval(clock,1000);timer=setTimeout(poll,1500);
+document.addEventListener("visibilitychange",()=>{if(!document.hidden){clearTimeout(timer);poll();}});
+</script></body></html>`;
+    return new Response(html, { headers: {
+      "Content-Type": "text/html; charset=utf-8", "Cache-Control": "private, no-store",
+      "Content-Security-Policy": `default-src 'none'; style-src 'nonce-${nonce}'; script-src 'nonce-${nonce}'; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'`,
+      "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer", "X-Frame-Options": "DENY"
+    } });
+  }
+
+  async function issueIncoming(hub, keys, challenge, session, previous = null) {
+    for (let i = 0; i < 4; i++) {
+      const digits = generateNumericOtp6();
+      if (session.digits === digits) continue;
+      session.digits = digits;
+      const sealed = await encryptField(keys.dataAesKey, JSON.stringify(session), "inbound:" + challenge);
+      const token = hub.env.INBOUND_MAIL.begin(session.email, session.digits, challenge, session.until, sealed, previous);
+      if (token) return incomingPage(challenge, token, session);
+      if (previous && previous.item.until <= Date.now()) break;
+    }
+    return errJson(410, ERR.CHALLENGE_EXPIRED);
+  }
+
+  function finishCaptcha(hub, challengeId, secretHash, outcome, web) {
+    const ticket = web ? "" : toBase64Url(randomBytes(24));
+    hub._storeChallengeOutcome(challengeId, secretHash, outcome.status, outcome.body, ticket);
+    if (web) return renderWebCaptchaDonePage({
+      ok: outcome.status >= 200 && outcome.status < 300,
+      delivery: outcome.body?.data?.delivery,
+      challengeId
+    });
+    return new Response(null, {
+      status: 303,
+      headers: {
+        Location: "/api/auth/result?ticket=" + encodeURIComponent(ticket),
+        "Cache-Control": "no-store, no-cache, must-revalidate, private",
+        "Referrer-Policy": "no-referrer",
+        "X-Content-Type-Options": "nosniff"
+      }
+    });
+  }
+
+  async function incomingRequest(hub, context, challengeId, retrySubmit) {
+    const { cfg, keys, request, clientIp, now } = context;
+    const mail = hub.env.INBOUND_MAIL;
+    const expired = () => errJson(410, ERR.CHALLENGE_EXPIRED);
+    if (!mail || !hub.policy.sendEmailCodes || !cfg.geetestId || !cfg.geetestKey) return expired();
+    const form = await readFormUrlEncodedBody(request, retrySubmit ? 16384 : 512);
+    const action = retrySubmit ? "retry-submit" : form.get("action");
+    const token = form.get(retrySubmit ? "csrf_token" : "token") || "";
+    hub._preFlightCheck(cfg, "incoming:" + clientIp + ":" + challengeId, 90, 60000, now);
+    const pending = mail.readSession(challengeId, token);
+    if (!pending || pending.item.state === "used") return expired();
+    const state = pending.item.state;
+    if (action === "status") return okJson(ERR.OK, { state }, 200, { "Cache-Control": "private, no-store" });
+    const sql = hub.ctx.storage.sql;
+    const challenge = sql.exec("SELECT action, secret_hash, status, expires_at FROM challenges WHERE id = ?", challengeId).toArray()[0];
+    if (!challenge || challenge.status !== "consumed" || Number(challenge.expires_at) <= now ||
+        !incomingActions.has(challenge.action)) return expired();
+    const session = JSON.parse(await decryptField(keys.dataAesKey, pending.item.sealed, "inbound:" + challengeId));
+    const slot = sql.exec("SELECT code_hash, expires_at FROM otp_codes WHERE scope_key = ?", session.scopeKey).toArray()[0];
+    if (!slot || session.until <= Date.now() || Number(slot.expires_at) <= Date.now() ||
+        !timingSafeEqualStr(slot.code_hash, session.marker)) return expired();
+    if (action === "finish" && state === "verified") {
+      const codeHash = await hmacHex(keys.authPepperKey, session.scopeKey + ":" + session.digits);
+      if (!mail.consume(pending)) return expired();
+      const changed = sql.exec("UPDATE otp_codes SET code_hash = ? WHERE scope_key = ? AND code_hash = ? AND expires_at > ?",
+        codeHash, session.scopeKey, session.marker, Date.now());
+      if (Number(changed.rowsWritten) !== 1) return expired();
+      const data = { ...session.data, expires_in: Math.max(1, Math.floor((slot.expires_at - Date.now()) / 1000)) };
+      return finishCaptcha(hub, challengeId, challenge.secret_hash, { status: 200, body: { ok: true, code: ERR.OK, data } }, session.web);
+    }
+    if (state === "waiting" || state === "verified" || !["retry", "retry-submit"].includes(action)) {
+      return errJson(403, ERR.FORBIDDEN);
+    }
+    const page = () => renderMinimalGeetestPage({ challengeId, csrfToken: token, captchaId: cfg.geetestId, retry: true });
+    if (!retrySubmit) return page();
+    hub._preFlightCheck(cfg, "captcha_submit:" + clientIp, 60, 15 * 6e4, now);
+    try {
+      await verifyGeetestV4(cfg.geetestId, cfg.geetestKey, {
+        lot_number: form.get("lot_number") || "", captcha_output: form.get("captcha_output") || "",
+        pass_token: form.get("pass_token") || "", gen_time: form.get("gen_time") || ""
+      });
+    } catch { return page(); }
+    return issueIncoming(hub, keys, challengeId, session, pending);
+  }
+
   function renderMinimalGeetestPage({
     challengeId,
     csrfToken,
     captchaId,
-    mode = ""
+    mode = "",
+    incoming = false,
+    retry = false
   }) {
     const nonce = toBase64Url(randomBytes(16));
     const safeChallengeId = escapeHtmlAttr(challengeId);
@@ -1209,11 +1387,26 @@ export function createCoreSecurity(dependencies) {
 <style nonce="${nonce}">
 html,body{margin:0;padding:0;width:100%;height:100%;display:flex;align-items:center;justify-content:center;background:#fff}
 #gt-box{min-height:44px}
+main{display:grid;gap:18px;justify-items:center;padding:16px;max-width:100%;box-sizing:border-box;font:14px/1.5 system-ui,sans-serif;color:#263247}
+fieldset{display:flex;flex-wrap:wrap;justify-content:center;border:none;background:#eff2f7;padding:4px;border-radius:12px;margin:0;gap:4px}
+fieldset label{position:relative;cursor:pointer}
+fieldset label span{display:block;padding:8px 12px;border-radius:9px}
+fieldset label input{position:absolute;width:1px;height:1px;opacity:0;pointer-events:none}
+fieldset label input:checked+span{color:#1261a1;background:white;box-shadow:0 1px 4px #22335220;font-weight:600}
+fieldset label input:focus-visible+span{outline:2px solid #1261a1}
+p{margin:0;text-align:center}
 </style>
 </head>
 <body>
+<main>
+${incoming ? `<fieldset aria-label="邮箱验证方式">
+<label><input form="gt-form" type="radio" name="mail_mode" value="receive" checked><span>接收验证码</span></label>
+<label><input form="gt-form" type="radio" name="mail_mode" value="send"><span>用邮箱发信</span></label>
+</fieldset>` : ""}
+${retry ? "<p>请完成人机验证，获取新的6位数字。</p>" : ""}
 <div id="gt-box"></div>
-<form id="gt-form" method="POST" action="/captcha/${safeChallengeId}/submit">
+</main>
+<form id="gt-form" method="POST" action="/captcha/${safeChallengeId}/${retry ? "mail-retry" : "submit"}">
 <input type="hidden" name="csrf_token" value="${safeCsrfToken}">
 ${isWebMode ? '<input type="hidden" name="mode" value="web">' : ""}
 <input type="hidden" name="lot_number" id="f-lot">
@@ -4967,13 +5160,14 @@ ${footer ? `<p style="margin:34px 0 0;color:#686868;font-size:13px;line-height:1
 
     _getPendingChallenge(id, now = Date.now()) {
       const rows = this.ctx.storage.sql.exec(
-        "SELECT id, csrf_token, expires_at FROM challenges WHERE id = ? AND status = 'pending' AND expires_at > ?",
+        "SELECT id, action, csrf_token, expires_at FROM challenges WHERE id = ? AND status = 'pending' AND expires_at > ?",
         id,
         now
       ).toArray();
       if (!rows.length) return null;
       return {
         id: String(rows[0].id),
+        action: String(rows[0].action),
         csrf_token: String(rows[0].csrf_token),
         expires_at: Number(rows[0].expires_at)
       };
@@ -5012,6 +5206,7 @@ ${footer ? `<p style="margin:34px 0 0;color:#686868;font-size:13px;line-height:1
         ok: true,
         action: String(row.action),
         payloadEnc: String(row.payload_enc),
+        expiresAt: Number(row.expires_at),
         secretHash: String(row.secret_hash)
       };
     },
@@ -5339,10 +5534,22 @@ ${footer ? `<p style="margin:34px 0 0;color:#686868;font-size:13px;line-height:1
       toEmail,
       now = Date.now()
     }) {
+      if (!this.policy.sendEmailCodes) throw new AppError(403, ERR.FORBIDDEN);
+      if (cfg.incoming && this.env.INBOUND_MAIL) {
+        const email = validateEmail(toEmail);
+        const marker = secureRandom(32).toString("hex");
+        const expires = now + cfg.ttl.otpMs;
+        const until = Math.min(expires, cfg.incoming.expiresAt, now + 300000);
+        if (until <= now) throw new AppError(410, ERR.CHALLENGE_EXPIRED);
+        const stored = this._checkCooldownAndStoreOtp(scopeKey, marker, cfg.ttl.otpCooldownMs, expires, now);
+        if (!stored.ok) return { status: 429, body: { ok: false, code: ERR.OTP_COOLDOWN } };
+        const data = { purpose, expires_in: Math.floor(cfg.ttl.otpMs / 1000) };
+        return { status: 200, body: { ok: true, code: ERR.OK, data },
+          incoming: { scopeKey, marker, email, until, data, web: cfg.incoming.web } };
+      }
       if (!isSmtpConfigured(this.env)) {
         throw new AppError(503, ERR.SMTP_NOT_CONFIGURED);
       }
-      if (!this.policy.sendEmailCodes) throw new AppError(403, ERR.FORBIDDEN);
       const otp = generateNumericOtp6();
       const codeHash = await hmacHex(keys.authPepperKey, `${scopeKey}:${otp}`);
       const otpRes = this._checkCooldownAndStoreOtp(
@@ -5525,6 +5732,13 @@ ${footer ? `<p style="margin:34px 0 0;color:#686868;font-size:13px;line-height:1
       }
       if (action === "reset_send_code") {
         if (payload.syntheticNotFound) {
+          if (cfg.incoming && payload.confirmEmail) {
+            const hash = await hmacHex(keys.emailHmacKey, payload.confirmEmail);
+            return this._sendOtpEmailAfterCaptcha(cfg, keys, {
+              purpose: action === "reset_send_code" ? "reset" : "recovery_login",
+              scopeKey: "incoming-decoy:" + hash, toEmail: payload.confirmEmail, now
+            });
+          }
           const receipt = this.env.MAIL_RECEIPTS?.issue(Math.floor(cfg.ttl.otpMs / 1000), true);
           if (receipt) this.env.MAIL_RECEIPTS.finish(receipt.id, "closed");
           return {
@@ -5624,6 +5838,13 @@ ${footer ? `<p style="margin:34px 0 0;color:#686868;font-size:13px;line-height:1
       }
       if (action === "recovery_login_send_code") {
         if (payload.syntheticNotFound) {
+          if (cfg.incoming && payload.confirmEmail) {
+            const hash = await hmacHex(keys.emailHmacKey, payload.confirmEmail);
+            return this._sendOtpEmailAfterCaptcha(cfg, keys, {
+              purpose: action === "reset_send_code" ? "reset" : "recovery_login",
+              scopeKey: "incoming-decoy:" + hash, toEmail: payload.confirmEmail, now
+            });
+          }
           const receipt = this.env.MAIL_RECEIPTS?.issue(Math.floor(cfg.ttl.otpMs / 1000), true);
           if (receipt) this.env.MAIL_RECEIPTS.finish(receipt.id, "closed");
           return {
@@ -7017,6 +7238,10 @@ ${footer ? `<p style="margin:34px 0 0;color:#686868;font-size:13px;line-height:1
       }
       if (pathname.startsWith("/captcha/")) {
         const rest = pathname.slice("/captcha/".length);
+        const mailbox = /^([^/]+)\/(mail|mail-retry)$/.exec(rest);
+        if (mailbox && method === "POST") {
+          return incomingRequest(this, context, validateOpaqueId(mailbox[1]), mailbox[2] === "mail-retry");
+        }
         if (rest.endsWith("/submit") && method === "POST") {
           const challengeId = validateOpaqueId(rest.slice(0, -"/submit".length));
           this._preFlightCheck(cfg, `captcha_submit:${clientIp}`, 60, 15 * 6e4, now);
@@ -7036,7 +7261,12 @@ ${footer ? `<p style="margin:34px 0 0;color:#686868;font-size:13px;line-height:1
             });
             const plainJson = await decryptField(keys.dataAesKey, consumed.payloadEnc, challengeId);
             const payload = JSON.parse(plainJson);
-            outcome = await this._executePostCaptchaAction(tracker, cfg, keys, consumed.action, payload);
+            const sending = form.get("mail_mode") === "send";
+            if (sending && (!this.env.INBOUND_MAIL || !incomingActions.has(consumed.action))) {
+              throw new AppError(403, ERR.FORBIDDEN);
+            }
+            const incoming = sending ? { expiresAt: consumed.expiresAt, web: form.get("mode") === "web" } : null;
+            outcome = await this._executePostCaptchaAction(tracker, incoming ? { ...cfg, incoming } : cfg, keys, consumed.action, payload);
           } catch (err) {
             if (err instanceof AppError) {
               const body = {
@@ -7069,34 +7299,11 @@ ${footer ? `<p style="margin:34px 0 0;color:#686868;font-size:13px;line-height:1
           if (outcome.status >= 400 && !outcome.body.requestId) {
             outcome.body.requestId = requestFailure("auth", consumed.action, outcome.status, outcome.body.code);
           }
-          const submitMode = String(form.get("mode") || "").trim().toLowerCase();
-          const isWebSubmit = submitMode === "web";
-          const ticket = isWebSubmit ? "" : toBase64Url(randomBytes(24));
-
-          this._storeChallengeOutcome(
-            challengeId,
-            consumed.secretHash,
-            outcome.status,
-            outcome.body,
-            ticket
-          );
-          if (isWebSubmit) {
-            return renderWebCaptchaDonePage({
-              ok: outcome.status >= 200 && outcome.status < 300,
-              delivery: outcome.body?.data?.delivery,
-              challengeId
-            });
+          if (outcome.incoming) {
+            return issueIncoming(this, keys, challengeId, outcome.incoming);
           }
-          const redirectTarget = `/api/auth/result?ticket=${encodeURIComponent(ticket)}`;
-          return new Response(null, {
-            status: 303,
-            headers: {
-              Location: redirectTarget,
-              "Cache-Control": "no-store, no-cache, must-revalidate, private",
-              "Referrer-Policy": "no-referrer",
-              "X-Content-Type-Options": "nosniff"
-            }
-          });
+          const web = String(form.get("mode") || "").trim().toLowerCase() === "web";
+          return finishCaptcha(this, challengeId, consumed.secretHash, outcome, web);
         }
         if (!rest.includes("/") && method === "GET") {
           const challengeId = validateOpaqueId(rest);
@@ -7109,6 +7316,7 @@ ${footer ? `<p style="margin:34px 0 0;color:#686868;font-size:13px;line-height:1
           return renderMinimalGeetestPage({
             challengeId: pending.id,
             csrfToken: pending.csrf_token,
+            incoming: Boolean(this.env.INBOUND_MAIL && this.policy.sendEmailCodes && incomingActions.has(pending.action)),
             captchaId: cfg.geetestId,
             mode: (url.searchParams.get("mode") || "").trim().toLowerCase()
           });
@@ -8861,7 +9069,7 @@ ${footer ? `<p style="margin:34px 0 0;color:#686868;font-size:13px;line-height:1
             keys,
             "reset_send_code",
             {
-              syntheticNotFound: true
+              syntheticNotFound: true, confirmEmail
             },
             clientIp,
             now
