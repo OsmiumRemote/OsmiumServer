@@ -1,5 +1,6 @@
 import { randomBytes, randomInt, timingSafeEqual } from "node:crypto";
 import { ReleaseError, releaseEmail, releasePassword, requireRelease } from "./data.mjs";
+import { preferredLanguage } from "../i18n.mjs";
 
 const authLifetime = 10 * 60 * 1000;
 const sessionLifetime = 8 * 60 * 60 * 1000;
@@ -91,6 +92,7 @@ export function openReleaseAuth(store, env, helpers, {
     sessions.set(key, session);
     cookie(ctx.res, value, duration);
     ctx.auth = { key, session, account };
+    if (stage === "ready") env.LANGUAGE_PREFERENCES?.save("release", account.id, preferredLanguage(ctx.req, null));
     if (newLogin && stage === "ready") store.audit(auditPrefix + "auth.login", account.id, 200, { ...ctx.details, method,
       twoFactor: Boolean(account.totp), session: key.slice(0, 12) });
     return view(ctx.auth);
@@ -187,7 +189,8 @@ export function openReleaseAuth(store, env, helpers, {
       hash: store.hash("otp:" + id, code), expires: Date.now() + authLifetime, attempts: 0 };
     challenges.set(id, challenge);
     try {
-      await helpers.sendReleaseEmail(env, email, { code, receipt, review: auditPrefix === "layout-review." });
+      await helpers.sendReleaseEmail(env, email, { code, receipt, review: auditPrefix === "layout-review.",
+        language: preferredLanguage(ctx.req) });
       store.audit(auditPrefix + "auth.email.sent", account.id, 200, ctx.details);
     } catch {
       challenges.delete(id);

@@ -5,39 +5,28 @@ const make = (tag, text, className) => {
   if (className) el.className = className;
   return el;
 };
-const number = new Intl.NumberFormat("zh-CN");
-const time = new Intl.DateTimeFormat("zh-CN", { dateStyle: "short", timeStyle: "medium", timeZone: "Asia/Shanghai" });
-const connectionLabel = { online: "在线", offline: "离线", connecting: "接入中", pending: "待接入" };
-const routeLabel = node => ({ available: "可分配", paused: "临时下线", degraded: "暂缓分配",
-  probing: "恢复观察中", unavailable: "暂不可分配", offline: "未分配" })[node.health] ?? "—";
-const forwardingLabel = node => ({ traffic: "转发中", idle: "有用户，当前无流量", empty: "暂无用户" })[node.forwarding] ?? "—";
-const relayRevisionLabel = node => node.relayRevision == null ? "未上报" : String(node.relayRevision);
-const tiers = { entry: "基础", standard: "标准", high: "高带宽" };
-const auditKinds = { online: "节点上线", offline: "节点离线", login: "账户登录", logout: "退出登录",
-  login_failed: "登录失败", account_registered: "账户注册", account_created_by_admin: "账户创建",
-  password_reset: "密码重置", node_created: "创建节点",
-  node_removed: "移除节点", node_expired: "节点超时未上线自动移除", node_offline_expired: "节点离线三天后自动移除", credential_rotated: "轮换接入密码",
-  bandwidth_limit_changed: "调整带宽上限", node_settings_changed: "编辑节点设置",
-  node_paused: "临时下线", node_resumed: "恢复分配" };
+const number = new Intl.NumberFormat(OsmiumUI.locale);
+const time = new Intl.DateTimeFormat(OsmiumUI.locale, { dateStyle: "short", timeStyle: "medium", timeZone: "Asia/Shanghai" });
+let connectionLabel, routeLabel, forwardingLabel, relayRevisionLabel, tiers, auditKinds;
 const page = document.body.dataset.page;
 const pendingPause = new Set();
 let config = {}, selectedNode, currentCredential, updatedNodeConfig, loaded, geetestScript, verifyingHuman = false, refreshing = false;
 let codeCooldownTimer, codeCooldownUntil = 0;
 const widgets = new Map();
-const displayError = err => /^错误码 CP-\d{3}$/.test(err?.message) ? err.message : "错误码 CP-000";
+const displayError = err => /\bCP-\d{3}\b/.test(err?.message) ? err.message : OsmiumUI.text('nodeMap7');
 
 async function api(path, data) {
   let response, result;
   try {
-    response = await fetch(`/api/${path}`, data === undefined ? {} : {
+    response = await OsmiumUI.request(`/api/${path}`, data === undefined ? {} : {
       method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(data)
     });
     result = await response.json();
   } catch {
-    throw new Error(`错误码 CP-${response?.status ?? "000"}`);
+    throw new Error(OsmiumUI.text('portal33', response?.status ?? "000"));
   }
   if (response.status === 401) location.replace("/");
-  if (!response.ok) throw new Error(`错误码 ${/^CP-\d{3}$/.test(result?.code) ? result.code : `CP-${response.status}`}`);
+  if (!response.ok) throw new Error(OsmiumUI.text('portal34', /^CP-\d{3}$/.test(result?.code) ? result.code : `CP-${response.status}`));
   return result;
 }
 
@@ -46,11 +35,11 @@ function size(value, unit) {
   const prefix = unit === "B" ? ["", "Ki", "Mi", "Gi", "Ti"] : ["", "k", "M", "G", "T"];
   let i = 0;
   while (value >= scale && i < prefix.length - 1) { value /= scale; i++; }
-  return `${value.toLocaleString("zh-CN", { maximumFractionDigits: 1 })} ${prefix[i]}${unit}`;
+  return `${value.toLocaleString(OsmiumUI.locale, { maximumFractionDigits: 1 })} ${prefix[i]}${unit}`;
 }
 
 function table(target, headers, rows) {
-  if (!rows.length) return target.replaceChildren(make("p", "暂无数据", "empty"));
+  if (!rows.length) return target.replaceChildren(make("p", OsmiumUI.text('portal35'), "empty"));
   const el = make("table"), head = el.createTHead().insertRow(), body = el.createTBody();
   for (const header of headers) {
     const th = make("th", header);
@@ -78,11 +67,11 @@ function drawMetrics(target, metrics) {
   }));
 }
 
-const counterTime = new Intl.DateTimeFormat("zh-CN", { timeStyle: "medium", timeZone: "Asia/Shanghai", hourCycle: "h23" });
+const counterTime = new Intl.DateTimeFormat(OsmiumUI.locale, { timeStyle: "medium", timeZone: "Asia/Shanghai", hourCycle: "h23" });
 
 function counterWindow(startedAt) {
-  if (!startedAt) return "今日按北京时间统计";
-  return `今日自北京时间${counterTime.format(startedAt)}起统计`;
+  if (!startedAt) return OsmiumUI.text('portal36');
+  return OsmiumUI.text('portal37', counterTime.format(startedAt));
 }
 
 function drawSessions(t) {
@@ -90,27 +79,27 @@ function drawSessions(t) {
   if (!s) return;
   get("session-window").textContent = counterWindow(s.startedAt);
   drawMetrics(get("session-totals"), [
-    ["中转会话", number.format(s.total), "按首次申请视频中转的会话统计，重试不重复计数"],
-    ["曾接通", number.format(s.connected), "视频通道两端均就绪，后续中断仍保留接通记录"],
-    ["接入中", number.format(s.pending), "仍在分配节点、排队或重试"],
-    ["未能接通", number.format(s.unavailable), "已停止分配，视频通道始终未接通"],
-    ["接通前结束", number.format(s.ended), "包括提前退出，不计入未能接通"],
-    ["接通后曾中断", number.format(s.interrupted), `已计入曾接通，其中${number.format(s.recovered)}个曾重新接通`]
+    [OsmiumUI.text('portal38'), number.format(s.total), OsmiumUI.text('portal39')],
+    [OsmiumUI.text('portal40'), number.format(s.connected), OsmiumUI.text('portal41')],
+    [OsmiumUI.text('portal3'), number.format(s.pending), OsmiumUI.text('portal42')],
+    [OsmiumUI.text('portal43'), number.format(s.unavailable), OsmiumUI.text('portal44')],
+    [OsmiumUI.text('portal45'), number.format(s.ended), OsmiumUI.text('portal46')],
+    [OsmiumUI.text('portal47'), number.format(s.interrupted), OsmiumUI.text('portal48', number.format(s.recovered))]
   ]);
 }
 
 function drawOverview(stats) {
   const t = stats.totals;
   drawMetrics(get("totals"), [
-    ["在线中转用户", number.format(t.activeUsers)],
-    ["心跳在线节点", `${number.format(t.online)} / ${number.format(t.available + t.unavailable)}`,
-      "在线节点数 / 登记节点数"],
-    ["今日中转流量", size(t.ingress + t.egress, "B")],
-    ["实时入口", size(t.inBps, "bit/s")], ["实时出口", size(t.outBps, "bit/s")],
-    ["可分配节点", number.format(t.available)]
+    [OsmiumUI.text('portal49'), number.format(t.activeUsers)],
+    [OsmiumUI.text('portal50'), `${number.format(t.online)} / ${number.format(t.available + t.unavailable)}`,
+      OsmiumUI.text('portal51')],
+    [OsmiumUI.text('portal52'), size(t.ingress + t.egress, "B")],
+    [OsmiumUI.text('portal53'), size(t.inBps, "bit/s")], [OsmiumUI.text('portal54'), size(t.outBps, "bit/s")],
+    [OsmiumUI.text('portal55'), number.format(t.available)]
   ]);
   drawSessions(t);
-  table(get("public-nodes"), ["节点名称", "地区", "运营商", "等级", "运行版本", "心跳", "新连接分配", "转发状态", "用户", "入口", "出口"],
+  table(get("public-nodes"), [OsmiumUI.text('portal56'), OsmiumUI.text('portal57'), OsmiumUI.text('portal58'), OsmiumUI.text('portal59'), OsmiumUI.text('portal60'), OsmiumUI.text('observations7'), OsmiumUI.text('observations8'), OsmiumUI.text('observations9'), OsmiumUI.text('portal61'), OsmiumUI.text('observations11'), OsmiumUI.text('observations13')],
     stats.publicNodes.map(n => [make("span", n.name ?? n.label, "global-node-name"), n.region, n.isp, tiers[n.tier] ?? "—", relayRevisionLabel(n),
       make("span", connectionLabel[n.connection], n.connection === "online" ? "mark online" : "mark"),
       routeLabel(n), forwardingLabel(n), n.activeUsers, size(n.inBps, "bit/s"), size(n.outBps, "bit/s")]));
@@ -121,14 +110,14 @@ function drawConnections(stats) {
   const stages = t.attemptFailures;
   get("attempt-window").textContent = counterWindow(t.sessions?.channelStartedAt);
   drawMetrics(get("attempt-totals"), [
-    ["通道接通次数", number.format(t.succeeded), "双方均已就绪"],
-    ["接通前失败次数", number.format(stages.prepare + stages.connect),
-      `准备失败${number.format(stages.prepare)}次，接入失败${number.format(stages.connect)}次`],
-    ["接通后中断次数", number.format(stages.interrupted), "与接通前失败分开统计"],
-    ["未分配次数", number.format(t.unassigned), "未分配到任何节点"]
+    [OsmiumUI.text('portal62'), number.format(t.succeeded), OsmiumUI.text('portal63')],
+    [OsmiumUI.text('portal64'), number.format(stages.prepare + stages.connect),
+      OsmiumUI.text('portal65', number.format(stages.prepare), number.format(stages.connect))],
+    [OsmiumUI.text('portal66'), number.format(stages.interrupted), OsmiumUI.text('portal67')],
+    [OsmiumUI.text('portal68'), number.format(t.unassigned), OsmiumUI.text('portal69')]
   ]);
   for (const type of ["regions", "networks"]) {
-    table(get(type), [type === "regions" ? "地区" : "运营商", "接通次数", "异常次数（含中断）", "未分配次数"],
+    table(get(type), [type === "regions" ? OsmiumUI.text('portal57') : OsmiumUI.text('portal58'), OsmiumUI.text('portal70'), OsmiumUI.text('portal71'), OsmiumUI.text('portal68')],
       stats[type].map(n => [n.name, number.format(n.succeeded), number.format(n.failed), number.format(n.unassigned)]));
   }
 }
@@ -138,17 +127,17 @@ const percent = value => Number.isFinite(value) ? `${number.format(value)}%` : "
 function drawNodes(nodes, sessions) {
   get("node-window").textContent = counterWindow(sessions?.channelStartedAt);
   const nodeList = nodes.map(n => {
-    const card = make("article", undefined, "node"), action = make("button", "移除", "danger");
+    const card = make("article", undefined, "node"), action = make("button", OsmiumUI.text('portal72'), "danger");
     const status = [connectionLabel[n.connection], routeLabel(n), tiers[n.tier]].filter(Boolean).join(" / ");
     card.append(make("h3", n.name), make("p", status, n.connection === "online" ? "good" : "muted"),
-      make("p", `${n.hostname ?? n.ip}${n.ddns ? "（DDNS）" : ""} - 本机管理 ${n.managementPort} - 公网用户 ${n.userPort}`),
-      make("p", `实时用户 ${n.activeUsers} - 今日用户 ${n.dailyUsers} - 本月用户 ${n.monthlyUsers}`),
-      make("p", `入口 ${size(n.inBps, "bit/s")} - 出口 ${size(n.outBps, "bit/s")}`),
-      make("p", `CPU ${percent(n.cpuPercent)} - 内存 ${percent(n.memoryPercent)}`),
-      make("p", `今日通道接通${number.format(n.today.succeeded)}次 - 接通前失败${number.format(Math.max(0, n.today.failed - n.today.interrupted))}次 - 接通后中断${number.format(n.today.interrupted)}次`),
-      make("p", `今日流量 ${size(n.today.ingress + n.today.egress, "B")}`),
-      make("p", "运行版本 " + relayRevisionLabel(n)),
-      make("p", n.pingMs === null ? n.id : `${n.id} - 主服务 RTT ${n.pingMs} ms`));
+      make("p", OsmiumUI.text('portal73', n.hostname ?? n.ip, n.ddns ? "（DDNS）" : "", n.managementPort, n.userPort)),
+      make("p", OsmiumUI.text('portal74', n.activeUsers, n.dailyUsers, n.monthlyUsers)),
+      make("p", OsmiumUI.text('portal75', size(n.inBps, "bit/s"), size(n.outBps, "bit/s"))),
+      make("p", OsmiumUI.text('portal76', percent(n.cpuPercent), percent(n.memoryPercent))),
+      make("p", OsmiumUI.text('portal77', number.format(n.today.succeeded), number.format(Math.max(0, n.today.failed - n.today.interrupted)), number.format(n.today.interrupted))),
+      make("p", OsmiumUI.text('portal78', size(n.today.ingress + n.today.egress, "B"))),
+      make("p", OsmiumUI.text('observations2', relayRevisionLabel(n))),
+      make("p", n.pingMs === null ? n.id : OsmiumUI.text('portal79', n.id, n.pingMs)));
     if (n.speed.length) {
       const samples = make("ul");
       for (const s of n.speed) samples.append(make("li",
@@ -162,7 +151,7 @@ function drawNodes(nodes, sessions) {
       message(get("remove-form"), "");
       get("remove").showModal();
     });
-    const edit = make("button", "编辑");
+    const edit = make("button", OsmiumUI.text('portal80'));
     edit.type = "button";
     edit.onclick = () => {
       selectedNode = n.id;
@@ -170,7 +159,7 @@ function drawNodes(nodes, sessions) {
       form.hidden = false;
       updatedNodeConfig = undefined;
       get("updated-node-config").hidden = true;
-      get("copy-node-settings").textContent = "复制接入设置";
+      get("copy-node-settings").textContent = OsmiumUI.text('portal81');
       form.elements.name.value = n.name;
       form.elements.ip.value = n.hostname ?? n.ip;
       form.elements.ddns.checked = n.ddns;
@@ -181,22 +170,22 @@ function drawNodes(nodes, sessions) {
       message(form, "");
       get("node-editor").showModal();
     };
-    const pause = make("button", "临时下线", "pause-switch");
+    const pause = make("button", OsmiumUI.text('portal6'), "pause-switch");
     pause.type = "button";
     pause.setAttribute("role", "switch");
     pause.setAttribute("aria-checked", String(n.paused));
     pause.disabled = pendingPause.has(n.id);
     pause.onclick = () => void setPaused(n, pause);
-    card.append(make("p", `上行上限 ${n.uploadLimitMbps} Mbit/s - 下行上限 ${n.downloadLimitMbps} Mbit/s`));
+    card.append(make("p", OsmiumUI.text('portal82', n.uploadLimitMbps, n.downloadLimitMbps)));
     if (n.unconnectedExpiresAt) {
-      card.append(make("p", `尚未上线 - 若未上线将于 ${time.format(n.unconnectedExpiresAt)} 自动删除`, "muted"));
+      card.append(make("p", OsmiumUI.text('portal83', time.format(n.unconnectedExpiresAt)), "muted"));
     }
     const actions = make("div", undefined, "actions");
     actions.append(pause, edit, action);
     card.append(actions);
     return card;
   });
-  get("own-nodes").replaceChildren(...(nodeList.length ? nodeList : [make("p", "尚未创建节点", "empty")]));
+  get("own-nodes").replaceChildren(...(nodeList.length ? nodeList : [make("p", OsmiumUI.text('observations3'), "empty")]));
 }
 
 async function setPaused(node, button) {
@@ -224,7 +213,7 @@ async function update() {
     let observedAt = Date.now();
     if (page === "activity") {
       const { records } = await api("audit");
-      table(get("audit"), ["时间（北京时间）", "操作", "节点"], records.map(r => [time.format(r.at), auditKinds[r.kind] ?? "其他操作", r.node ?? "—"]));
+      table(get("audit"), [OsmiumUI.text('portal84'), OsmiumUI.text('portal85'), OsmiumUI.text('portal86')], records.map(r => [time.format(r.at), auditKinds[r.kind] ?? OsmiumUI.text('portal87'), r.node ?? "—"]));
     } else {
       const stats = await api("stats");
       observedAt = stats.at;
@@ -238,18 +227,18 @@ async function update() {
     }
     const updated = get("updated");
     updated.dataset.at = String(observedAt);
-    updated.textContent = `更新于 ${time.format(observedAt)}`;
+    updated.textContent = OsmiumUI.text('portal88', time.format(observedAt));
   } catch (err) {
     const updated = get("updated");
     const last = Number(updated.dataset.at);
-    updated.textContent = last ? `${displayError(err)} / 上次更新 ${time.format(last)}` : displayError(err);
+    updated.textContent = last ? OsmiumUI.text('portal89', displayError(err), time.format(last)) : displayError(err);
   } finally { refreshing = false; }
 }
 
 function message(form, text) {
   const status = form.querySelector(".message");
   status.textContent = text;
-  status.toggleAttribute("data-error", text.startsWith("错误码"));
+  status.toggleAttribute("data-error", /\bCP-\d{3}\b/.test(text));
 }
 
 function loadGeetestScript() {
@@ -260,7 +249,7 @@ function loadGeetestScript() {
     const fail = () => {
       clearTimeout(deadline);
       script.remove();
-      reject(new Error("错误码 CP-503"));
+      reject(new Error(OsmiumUI.text('portal91')));
     };
     const deadline = setTimeout(fail, 12000);
     script.onload = () => {
@@ -277,8 +266,8 @@ function loadGeetestScript() {
 }
 
 async function verifyGeetest() {
-  if (!config.captchaId) throw new Error("错误码 CP-503");
-  if (verifyingHuman) throw new Error("错误码 CP-429");
+  if (!config.captchaId) throw new Error(OsmiumUI.text('portal91'));
+  if (verifyingHuman) throw new Error(OsmiumUI.text('portal92'));
   verifyingHuman = true;
   const dialog = get("create");
   const reopenDialog = Boolean(dialog?.open);
@@ -288,7 +277,7 @@ async function verifyGeetest() {
     return await new Promise((resolve, reject) => {
       let widget;
       let settled = false;
-      const finish = (proof, code = "错误码 CP-403") => {
+      const finish = (proof, code = OsmiumUI.text('portal93')) => {
         if (settled) return;
         settled = true;
         clearTimeout(deadline);
@@ -296,17 +285,17 @@ async function verifyGeetest() {
         if (proof?.lot_number) resolve(proof);
         else reject(new Error(code));
       };
-      const deadline = setTimeout(() => finish(null, "错误码 CP-503"), 120000);
+      const deadline = setTimeout(() => finish(null, OsmiumUI.text('portal91')), 120000);
       try {
-        window.initGeetest4({ captchaId: config.captchaId, product: "bind", language: "zho" }, instance => {
+        window.initGeetest4({ captchaId: config.captchaId, product: "bind", language: OsmiumUI.captchaLanguage }, instance => {
           if (settled) return instance.destroy();
           widget = instance;
           instance.onSuccess(() => finish(instance.getValidate()));
-          instance.onError(() => finish(null, "错误码 CP-503"));
+          instance.onError(() => finish(null, OsmiumUI.text('portal91')));
           instance.onClose(() => finish(null));
           instance.onReady(() => { if (!settled) instance.showCaptcha(); });
         });
-      } catch { finish(null, "错误码 CP-503"); }
+      } catch { finish(null, OsmiumUI.text('portal91')); }
     });
   } finally {
     verifyingHuman = false;
@@ -330,7 +319,7 @@ async function captcha(target, action) {
   });
   try {
     await loaded;
-    if (!widgets.has(target)) widgets.set(target, turnstile.render(container, { sitekey: config.siteKey, action, theme: "auto", size: "flexible" }));
+    if (!widgets.has(target)) widgets.set(target, turnstile.render(container, { sitekey: config.siteKey, action, language: OsmiumUI.locale, theme: "auto", size: "flexible" }));
   } catch { loaded = undefined; }
 }
 
@@ -347,10 +336,10 @@ async function resolveNodeCaptcha(target) {
   if (config.captchaId) return verifyGeetest();
   if (config.siteKey) {
     const token = captchaValue(target);
-    if (!token) throw new Error("错误码 CP-403");
+    if (!token) throw new Error(OsmiumUI.text('portal93'));
     return token;
   }
-  throw new Error("错误码 CP-503");
+  throw new Error(OsmiumUI.text('portal91'));
 }
 
 function syncCodeCooldown() {
@@ -359,12 +348,12 @@ function syncCodeCooldown() {
   const remaining = Math.ceil((codeCooldownUntil - Date.now()) / 1000);
   if (remaining > 0) {
     button.disabled = true;
-    button.textContent = `${remaining} 秒后重发`;
+    button.textContent = OsmiumUI.text('portal94', remaining);
   } else {
     clearInterval(codeCooldownTimer);
     codeCooldownTimer = undefined;
     button.disabled = false;
-    button.textContent = "发送验证码";
+    button.textContent = OsmiumUI.text('portal95');
   }
 }
 
@@ -384,7 +373,7 @@ function submit(id, operation) {
 function nodeFormSettings(form) {
   const fields = form.elements;
   if (fields.managementPort.valueAsNumber === fields.userPort.valueAsNumber) {
-    message(form, "请为本机管理和公网访问设置不同的端口。");
+    message(form, OsmiumUI.text('portal96'));
     fields.userPort.focus();
     return null;
   }
@@ -399,7 +388,7 @@ get("logout").onclick = async () => {
 };
 function bindNodeForms() {
   get("open-create").onclick = () => {
-    get("copy-credentials").textContent = "复制节点配置";
+    get("copy-credentials").textContent = OsmiumUI.text('markupdeploy40');
     get("create-form").hidden = false;
     get("credentials").hidden = true;
     message(get("create-form"), "");
@@ -419,7 +408,7 @@ function bindNodeForms() {
       codeCooldownUntil = Date.now() + 60_000;
       syncCodeCooldown();
       codeCooldownTimer ??= setInterval(syncCodeCooldown, 1000);
-      message(form, "验证码发送请求已提交，10分钟内有效。");
+      message(form, OsmiumUI.text('portal97'));
       const attempt = codeCooldownUntil;
       if (response.delivery) void import("/mail-receipts.js").then(({ watchDelivery }) =>
         watchDelivery(response.delivery, data => api("email/delivery", data),
@@ -456,8 +445,8 @@ function bindNodeForms() {
     if (!node) return;
     try {
       await navigator.clipboard.writeText(JSON.stringify(node, null, 2));
-      button.textContent = "已复制";
-    } catch { button.textContent = "错误码 CP-000"; }
+      button.textContent = OsmiumUI.text('deploy1');
+    } catch { button.textContent = OsmiumUI.text('nodeMap7'); }
   };
   submit("edit-node-form", async (_, form) => {
     const id = selectedNode;
@@ -481,8 +470,8 @@ function bindNodeForms() {
     if (!updatedNodeConfig) return;
     try {
       await navigator.clipboard.writeText(JSON.stringify(updatedNodeConfig, null, 2));
-      button.textContent = "已复制";
-    } catch { button.textContent = "错误码 CP-000"; }
+      button.textContent = OsmiumUI.text('deploy1');
+    } catch { button.textContent = OsmiumUI.text('nodeMap7'); }
   };
   submit("remove-form", async (data, form) => {
     await api("nodes/remove", { id: selectedNode, password: data.password });
@@ -491,22 +480,37 @@ function bindNodeForms() {
     void update();
   });
 }
-const legacyPath = { "#nodes": "/workspace/nodes", "#node-map": "/workspace/map",
-  "#connections": "/workspace/connections", "#activity": "/workspace/activity" }[location.hash];
-if (page === "overview" && legacyPath) location.replace(legacyPath);
-if (page === "nodes") bindNodeForms();
-if (page === "observations") get("observation-node").addEventListener("change", () => {
-  get("observation-detail").hidden = true;
-  get("observation-version").hidden = true;
-  const status = get("observation-status");
-  status.textContent = "加载中…";
-  status.hidden = false;
-  void update();
+OsmiumUI.ready.then(() => {
+  connectionLabel = { online: OsmiumUI.text('portal1'), offline: OsmiumUI.text('portal2'), connecting: OsmiumUI.text('portal3'), pending: OsmiumUI.text('portal4') };
+  routeLabel = node => ({ available: OsmiumUI.text('portal5'), paused: OsmiumUI.text('portal6'), degraded: OsmiumUI.text('portal7'),
+    probing: OsmiumUI.text('portal8'), unavailable: OsmiumUI.text('portal9'), offline: OsmiumUI.text('portal10') })[node.health] ?? "—";
+  forwardingLabel = node => ({ traffic: OsmiumUI.text('portal11'), idle: OsmiumUI.text('portal12'), empty: OsmiumUI.text('portal13') })[node.forwarding] ?? "—";
+  relayRevisionLabel = node => node.relayRevision == null ? OsmiumUI.text('portal14') : String(node.relayRevision);
+  tiers = { entry: OsmiumUI.text('portal15'), standard: OsmiumUI.text('portal16'), high: OsmiumUI.text('portal17') };
+  auditKinds = { online: OsmiumUI.text('portal18'), offline: OsmiumUI.text('portal19'), login: OsmiumUI.text('portal20'), logout: OsmiumUI.text('portal21'),
+    login_failed: OsmiumUI.text('portal22'), account_registered: OsmiumUI.text('portal23'), account_created_by_admin: OsmiumUI.text('portal24'),
+    password_reset: OsmiumUI.text('portal25'), node_created: OsmiumUI.text('markupdeploy32'),
+    node_removed: OsmiumUI.text('portal26'), node_expired: OsmiumUI.text('portal27'), node_offline_expired: OsmiumUI.text('portal28'), credential_rotated: OsmiumUI.text('portal29'),
+    bandwidth_limit_changed: OsmiumUI.text('portal30'), node_settings_changed: OsmiumUI.text('portal31'),
+    node_paused: OsmiumUI.text('portal6'), node_resumed: OsmiumUI.text('portal32') };
+
+  const legacyPath = { "#nodes": "/workspace/nodes", "#node-map": "/workspace/map",
+    "#connections": "/workspace/connections", "#activity": "/workspace/activity" }[location.hash];
+  if (page === "overview" && legacyPath) location.replace(legacyPath);
+  if (page === "nodes") bindNodeForms();
+  if (page === "observations") get("observation-node").addEventListener("change", () => {
+    get("observation-detail").hidden = true;
+    get("observation-version").hidden = true;
+    const status = get("observation-status");
+    status.textContent = OsmiumUI.text('portal98');
+    status.hidden = false;
+    void update();
+  });
+  window.addEventListener("pageshow", event => { if (event.persisted) location.reload(); });
+  api("workspace").then(data => {
+    config = data;
+    get("account-email").textContent = data.email;
+    void update();
+  }).catch(err => { get("updated").textContent = displayError(err); });
+  setInterval(() => { if (document.visibilityState === "visible" && config.email) void update(); }, 3000);
 });
-window.addEventListener("pageshow", event => { if (event.persisted) location.reload(); });
-api("workspace").then(data => {
-  config = data;
-  get("account-email").textContent = data.email;
-  void update();
-}).catch(err => { get("updated").textContent = displayError(err); });
-setInterval(() => { if (document.visibilityState === "visible" && config.email) void update(); }, 3000);

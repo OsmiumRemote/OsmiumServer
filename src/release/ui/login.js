@@ -11,7 +11,7 @@ let email = "";
 let challenge;
 let busy = false;
 
-const password = (name, current = false) => field(current ? "初始密码" : "密码", name, {
+const password = (name, current = false) => field(current ? OsmiumUI.text('login1') : OsmiumUI.text('login2'), name, {
   type: "password", minlength: 12, maxlength: 128, required: true,
   autocomplete: current || state.stage === "anonymous" ? "current-password" : "new-password"
 });
@@ -26,7 +26,7 @@ async function act(operation) {
   for (const control of controls) control.disabled = true;
   notice(status);
   try { await operation(); }
-  catch (error) { notice(status, `错误码${errorCode(error)}`, true); }
+  catch (error) { notice(status, OsmiumUI.text('login3', errorCode(error)), true); }
   finally {
     for (const control of controls) control.disabled = false;
     busy = false;
@@ -59,30 +59,30 @@ function render() {
   byId("methods").hidden = state.stage !== "anonymous";
   if (state.stage === "ready") return location.replace(new URL("./workspace" + (redirectToApprovals ? "#approvals" : ""), import.meta.url));
   if (state.stage === "anonymous") {
-    byId("title").textContent = "登录";
+    byId("title").textContent = OsmiumUI.text('markupindex3');
     emailMode.setAttribute("aria-pressed", String(mode === "email"));
     passwordMode.setAttribute("aria-pressed", String(mode === "password"));
-    const emailField = field("电子邮箱", "email", { type: "email", value: email, maxlength: 254, autocomplete: "username", required: true });
+    const emailField = field(OsmiumUI.text('login4'), "email", { type: "email", value: email, maxlength: 254, autocomplete: "username", required: true });
     const emailInput = emailField.querySelector("input");
     const fields = [emailField];
     if (mode === "email") {
-      fields.push(button("发送邮箱验证码", () => {
+      fields.push(button(OsmiumUI.text('login5'), () => {
         if (!emailInput.reportValidity()) return;
         void act(async () => {
           email = emailInput.value;
           const result = await api("auth/email", { email, captcha: await verifyHuman(state.captchaId) });
           challenge = { id: result.challenge, email: email.trim().toLowerCase() };
-          notice(status, "请求已提交，请查收验证码。");
+          notice(status, OsmiumUI.text('login6'));
           void watchDelivery(result.delivery, data => api("auth/email/delivery", data),
             () => emailInput.isConnected && challenge?.id === result.challenge &&
               emailInput.value.trim().toLowerCase() === challenge.email,
             text => notice(status, text, true));
           panel.querySelector('input[name="code"]').focus();
         });
-      }, { id: "send-code" }), codeField("邮箱验证码", "email-code-hint"),
-      element("small", { id: "email-code-hint", className: "muted" }, "若未收到验证码邮件，请检查垃圾箱。"));
+      }, { id: "send-code" }), codeField(OsmiumUI.text('markupindex5'), "email-code-hint"),
+      element("small", { id: "email-code-hint", className: "muted" }, OsmiumUI.text('login7')));
     } else fields.push(password("password"));
-    panel.replaceChildren(form(fields, "登录", async input => {
+    panel.replaceChildren(form(fields, OsmiumUI.text('markupindex3'), async input => {
       email = input.email;
       if (mode === "email" && challenge?.email !== email.trim().toLowerCase()) throw new Error("RP-401");
       state = await api("auth/login", { ...input, method: mode, challenge: mode === "email" ? challenge.id : undefined,
@@ -91,29 +91,29 @@ function render() {
     }));
     return;
   }
-  const back = button("返回登录", () => void act(async () => { await api("auth/logout", {}); location.reload(); }));
+  const back = button(OsmiumUI.text('login8'), () => void act(async () => { await api("auth/logout", {}); location.reload(); }));
   if (state.stage === "password") {
-    byId("title").textContent = "设置密码";
+    byId("title").textContent = OsmiumUI.text('login9');
     const fields = [];
     if (state.initialPassword) fields.push(password("initialPassword", true));
     fields.push(password("password"));
-    panel.replaceChildren(form(fields, "保存并继续", async data => {
+    panel.replaceChildren(form(fields, OsmiumUI.text('login10'), async data => {
       state = await api("auth/password", data);
       render();
     }), back);
     return;
   }
   const enrolling = state.stage === "enroll";
-  byId("title").textContent = enrolling ? "设置两步验证" : "两步验证";
+  byId("title").textContent = enrolling ? OsmiumUI.text('login11') : OsmiumUI.text('login12');
   if (enrolling) {
-    panel.replaceChildren(button("显示验证器密钥", () => void act(async () => {
+    panel.replaceChildren(button(OsmiumUI.text('login13'), () => void act(async () => {
       const result = await api("auth/totp/start", {});
-      panel.replaceChildren(element("p", {}, "在验证器中添加此密钥，再输入当前的6位验证码。"),
+      panel.replaceChildren(element("p", {}, OsmiumUI.text('login14')),
         element("p", {}, element("code", {}, result.secret)),
-        element("p", {}, element("a", { href: result.uri }, "打开验证器")),
-        form([codeField("验证器验证码")], "启用并登录", verifySecondFactor), back);
+        element("p", {}, element("a", { href: result.uri }, OsmiumUI.text('login15'))),
+        form([codeField(OsmiumUI.text('login16'))], OsmiumUI.text('login17'), verifySecondFactor), back);
     })), back);
-  } else panel.replaceChildren(form([codeField("验证器验证码")], "登录", verifySecondFactor), back);
+  } else panel.replaceChildren(form([codeField(OsmiumUI.text('login16'))], OsmiumUI.text('markupindex3'), verifySecondFactor), back);
 
   async function verifySecondFactor(data) {
     state = await api(enrolling ? "auth/totp/enable" : "auth/totp/verify", data);
@@ -122,4 +122,4 @@ function render() {
 }
 
 api("auth/state").then(result => { state = result; render(); })
-  .catch(error => notice(status, `错误码${errorCode(error)}`, true));
+  .catch(error => notice(status, OsmiumUI.text('login3', errorCode(error)), true));

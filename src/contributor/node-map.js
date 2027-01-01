@@ -108,11 +108,11 @@ const refreshNodeMap = (() => {
     const g = node.location;
     const position = positioned(g);
     if (node.total) {
-      return `${node.name} · 共 ${node.total} 个 · 可用 ${node.available} 个 · 不可用 ${node.total - node.available} 个${position ? "" : " · 暂无坐标"}`;
+      return OsmiumUI.text('nodeMap2', node.name, node.total, node.available, node.total - node.available, position ? "" : ' ' + OsmiumUI.text('nodeMap1'));
     }
     const place = placeName(g);
-    const accuracy = position && g.accuracyKm != null ? ` · 估算半径 ${g.accuracyKm} 公里` : "";
-    return `${node.name}${place ? ` · ${place}` : ""}${accuracy}${position ? "" : " · 暂无坐标"} · ${node.available ? "可用" : "不可用"}`;
+    const accuracy = position && g.accuracyKm != null ? ' ' + OsmiumUI.text('nodeMap3', g.accuracyKm) : "";
+    return `${node.name}${place ? ` - ${place}` : ""}${accuracy}${position ? "" : ' ' + OsmiumUI.text('nodeMap1')} - ${node.available ? OsmiumUI.text('nodeMap4') : OsmiumUI.text('nodeMap5')}`;
   }
 
   function focus(node, center) {
@@ -177,7 +177,7 @@ const refreshNodeMap = (() => {
   return (ownNodes, mapGroups = []) => {
     const groups = mapGroups.map(group => {
       const { country, region, city } = group.location;
-      const name = placeName(group.location) || country || "位置未知";
+      const name = placeName(group.location) || country || OsmiumUI.text('nodeMap6');
       return { ...group, id: JSON.stringify([country, region, city]), name };
     });
     nodes = [...groups, ...ownNodes];
@@ -188,7 +188,7 @@ const refreshNodeMap = (() => {
       shapes = [];
       reset();
       if (!boundaries.has(nextMode)) {
-        boundaries.set(nextMode, fetch(`/map/${nextMode}.json`).then(response => {
+        boundaries.set(nextMode, OsmiumUI.request(`/map/${nextMode}.json`).then(response => {
           if (!response.ok) throw new Error();
           return response.json();
         }));
@@ -197,7 +197,7 @@ const refreshNodeMap = (() => {
         if (mode === nextMode) { shapes = data; draw(); }
       }).catch(() => {
         boundaries.delete(nextMode);
-        if (mode === nextMode) { loadError = true; status.textContent = "错误码 CP-000"; }
+        if (mode === nextMode) { loadError = true; status.textContent = OsmiumUI.text('nodeMap7'); }
       });
     }
     const nextSignature = JSON.stringify(nodes.map(node => [node.id, node.name, node.location, node.total, node.available]));
@@ -207,14 +207,14 @@ const refreshNodeMap = (() => {
       const item = document.createElement("li");
       const button = document.createElement("button");
       button.type = "button";
-      button.textContent = node.total ? `${node.name} · ${node.total} 个` : node.name;
+      button.textContent = node.total ? OsmiumUI.text('nodeMap8', node.name, node.total) : node.name;
       button.onclick = () => focus(node, true);
       item.append(button);
       return item;
     }));
     const current = nodes.find(node => node.id === selected);
     if (!current) selected = "";
-    status.textContent = current ? describe(current) : nodes.length ? "" : "暂无节点";
+    status.textContent = current ? describe(current) : nodes.length ? "" : OsmiumUI.text('nodeMap9');
     draw();
   };
 })();

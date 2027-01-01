@@ -1,7 +1,7 @@
 import { api, button, byId, element, errorCode, notice } from "./common.js";
 
-const text = { published: "已通过", rejected: "已打回", pending: "图标审核中", unavailable: "图标审核暂不可用" };
-const dates = new Intl.DateTimeFormat("zh-CN", { dateStyle: "short", timeStyle: "short", timeZone: "Asia/Shanghai" });
+const text = { published: OsmiumUI.text('markupworkspace10'), rejected: OsmiumUI.text('markupworkspace11'), pending: OsmiumUI.text('workspace1'), unavailable: OsmiumUI.text('workspace2') };
+const dates = new Intl.DateTimeFormat(OsmiumUI.locale, { dateStyle: "short", timeStyle: "short", timeZone: "Asia/Shanghai" });
 const message = byId("message");
 const dialog = byId("detail");
 const targetMessage = byId("detail-message");
@@ -26,11 +26,11 @@ function listingRow(item) {
       element("p", { className: "muted" }, item.description),
       element("time", { datetime: created.toISOString() }, dates.format(created))),
     element("span", {}, text[item.status]),
-    button("查看", () => openItem(item.id)));
+    button(OsmiumUI.text('workspace3'), () => openItem(item.id)));
 }
 
 function personRow(person) {
-  const control = button(person.canReview ? "撤销审核权限" : "授予审核权限", async () => {
+  const control = button(person.canReview ? OsmiumUI.text('workspace4') : OsmiumUI.text('workspace5'), async () => {
     control.disabled = true;
     try {
       await api("permission", { id: person.id, allowed: !person.canReview });
@@ -42,7 +42,7 @@ function personRow(person) {
   }, { disabled: Boolean(person.disabled && !person.canReview) });
   return element("li", { className: "heading" },
     element("div", { className: "item" }, element("strong", {}, person.email),
-      element("p", { className: "muted" }, person.disabled ? "账户已禁用" : person.canReview ? "可审核" : "只读")),
+      element("p", { className: "muted" }, person.disabled ? OsmiumUI.text('workspace6') : person.canReview ? OsmiumUI.text('workspace7') : OsmiumUI.text('workspace8'))),
     control);
 }
 
@@ -59,7 +59,7 @@ async function load(key, more) {
     if (pane.revision !== attempt) return;
     if (!more) pane.list.replaceChildren();
     pane.list.append(...result.items.map(pane.draw));
-    if (!pane.list.children.length) pane.list.append(element("li", { className: "muted" }, "暂无记录"));
+    if (!pane.list.children.length) pane.list.append(element("li", { className: "muted" }, OsmiumUI.text('workspace9')));
     pane.cursor = result.next;
     pane.next.hidden = !result.next;
   } catch (error) {
@@ -105,7 +105,7 @@ function drawLayout(layout) {
     pen.fillText(buttonLabel(key), x, y, width * 0.82);
     const bound = [key.keyLabel, ...key.comboLabels, ...key.stickLabels].filter(Boolean).join(" / ");
     mappings.push(element("li", {}, element("strong", {}, buttonLabel(key)),
-      element("p", { className: "muted" }, bound || (key.mouseButton ? "鼠标键" + key.mouseButton : ""))));
+      element("p", { className: "muted" }, bound || (key.mouseButton ? OsmiumUI.text('workspace10', key.mouseButton) : ""))));
   }
   byId("mappings").replaceChildren(...mappings);
 }

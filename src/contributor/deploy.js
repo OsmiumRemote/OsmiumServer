@@ -5,9 +5,9 @@ for (const button of document.querySelectorAll(".copy-btn")) {
     const original = button.textContent;
     try {
       await navigator.clipboard.writeText(code.textContent);
-      button.textContent = "已复制";
+      button.textContent = OsmiumUI.text('deploy1');
     } catch {
-      button.textContent = "复制失败";
+      button.textContent = OsmiumUI.text('deploy2');
     }
     setTimeout(() => { button.textContent = original; }, 1600);
   });

@@ -1,18 +1,18 @@
 import { api, button, element, field, verifyPublication } from "./common.js";
 import { displayDate, form, lines, section, select, textarea } from "./forms.js";
 
-export const statuses = { pending: "待审批", queued: "等待上传R2", uploading: "正在上传R2", applied: "已生效", rejected: "已拒绝",
-  evicted: "缓存已清理", expired: "缓存已过期", interrupted: "上传已中断", failed: "上传失败" };
+export const statuses = { pending: OsmiumUI.text('storage1'), queued: OsmiumUI.text('storage2'), uploading: OsmiumUI.text('storage3'), applied: OsmiumUI.text('storage4'), rejected: OsmiumUI.text('storage5'),
+  evicted: OsmiumUI.text('storage6'), expired: OsmiumUI.text('storage7'), interrupted: OsmiumUI.text('storage8'), failed: OsmiumUI.text('storage9') };
 
-const sizeText = size => `${(size / 1_000_000).toLocaleString("zh-CN", { maximumFractionDigits: 2 })} MB`;
+const sizeText = size => `${(size / 1_000_000).toLocaleString(OsmiumUI.locale, { maximumFractionDigits: 2 })} MB`;
 const updatesRoot = "osmium-updates/";
 const mobileUploads = [
-  { platform: "android", title: "Android发布包", file: "APK文件", accept: ".apk" },
-  { platform: "macos", title: "macOS发布包", file: "DMG或PKG文件", accept: ".dmg,.pkg" }
+  { platform: "android", title: OsmiumUI.text('storage10'), file: OsmiumUI.text('storage11'), accept: ".apk" },
+  { platform: "macos", title: OsmiumUI.text('storage12'), file: OsmiumUI.text('storage13'), accept: ".dmg,.pkg" }
 ];
 
 export function artifactVersionLink(id) {
-  return element("a", { href: "#versions?artifact=" + encodeURIComponent(id) }, "预填版本下载链接");
+  return element("a", { href: "#versions?artifact=" + encodeURIComponent(id) }, OsmiumUI.text('storage14'));
 }
 
 function links(urls) {
@@ -78,25 +78,25 @@ export function storagePage(state, action, showMessage, isAdmin) {
     .map(arch => makeUpload({ arch })) : [];
   const mobileSections = state.mobileArtifacts ? mobileUploads.filter(item => mayUpload(item.platform + "/"))
     .map(artifact => makeUpload({ artifact })) : [];
-  const browsing = isAdmin || state.grants.length ? section("存储桶文件", makeBrowser(), browseFields) :
-    section("存储桶文件", element("p", { className: "muted" }, "当前账户没有目录访问权限。"));
+  const browsing = isAdmin || state.grants.length ? section(OsmiumUI.text('storage15'), makeBrowser(), browseFields) :
+    section(OsmiumUI.text('storage15'), element("p", { className: "muted" }, OsmiumUI.text('storage16')));
   return [...packageSections, ...mobileSections, ...uploadSections, browsing];
 
   function makeUpload({ arch, artifact } = {}) {
     const versioned = arch || artifact;
-    const fileField = field(arch ? "Windows发布ZIP" : artifact?.file ?? "文件", "file", { type: "file", required: true,
+    const fileField = field(arch ? OsmiumUI.text('storage17') : artifact?.file ?? OsmiumUI.text('storage18'), "file", { type: "file", required: true,
       accept: arch ? ".zip,application/zip" : artifact?.accept });
     const fileInput = fileField.querySelector("input");
-    const objectField = versioned ? field("版本号", "version", { maxlength: 39, required: true,
+    const objectField = versioned ? field(OsmiumUI.text('publishing14'), "version", { maxlength: 39, required: true,
       pattern: arch ? "[0-9]+\\.[0-9]+\\.[0-9]+\\.[0-9]+" : "[0-9]+\\.[0-9]+\\.[0-9]+(?:\\.[0-9]+)?",
       placeholder: arch ? "1.3.1.0" : "1.3.1" }) :
-      field("对象路径", "key", { maxlength: 512, required: true, placeholder: "releases/filename.zip" });
+      field(OsmiumUI.text('storage19'), "key", { maxlength: 512, required: true, placeholder: "releases/filename.zip" });
     const objectInput = objectField.querySelector("input");
     const preview = element("div", { className: "section-body" });
-    const receivingLabel = state.uploadOrigin ? "上传文件服务" : "上传主服务器";
-    const mainBar = element("progress", { "aria-label": receivingLabel + "进度", max: 100, value: 0 });
+    const receivingLabel = state.uploadOrigin ? OsmiumUI.text('storage20') : OsmiumUI.text('storage21');
+    const mainBar = element("progress", { "aria-label": OsmiumUI.text('storage22', receivingLabel), max: 100, value: 0 });
     const mainLabel = element("p", { className: "muted" });
-    const r2Bar = element("progress", { "aria-label": "上传R2进度", max: 100, value: 0 });
+    const r2Bar = element("progress", { "aria-label": OsmiumUI.text('storage23'), max: 100, value: 0 });
     const r2Label = element("p", { className: "muted" });
     const versionAction = element("div", { className: "actions" });
     const mainStage = element("div", { className: "section-body", hidden: true }, mainLabel, mainBar);
@@ -115,13 +115,13 @@ export function storagePage(state, action, showMessage, isAdmin) {
       }
       preview.replaceChildren();
     };
-    const showLinks = result => preview.replaceChildren(element("p", {}, "上传后的下载链接"), links(result.urls));
-    const previewButton = button("预览公开链接", event => {
+    const showLinks = result => preview.replaceChildren(element("p", {}, OsmiumUI.text('storage24')), links(result.urls));
+    const previewButton = button(OsmiumUI.text('storage25'), event => {
       if (!objectInput.reportValidity()) return;
       void action(event.currentTarget, async () => showLinks(await api("r2/preview?key=" + encodeURIComponent(objectInput.value))));
     });
-    const uploader = form([fileField, objectField, element("p", { className: "muted" }, "单文件上限400MB。"),
-      versioned ? null : element("div", { className: "actions" }, previewButton), preview, mainStage, r2Stage], "上传文件", async () => {
+    const uploader = form([fileField, objectField, element("p", { className: "muted" }, OsmiumUI.text('storage26')),
+      versioned ? null : element("div", { className: "actions" }, previewButton), preview, mainStage, r2Stage], OsmiumUI.text('storage27'), async () => {
       const file = fileInput.files[0];
       const key = objectInput.value;
       if (!file || file.size <= 0 || file.size > state.storage.fileLimit) throw new Error("RP-2006");
@@ -137,10 +137,10 @@ export function storagePage(state, action, showMessage, isAdmin) {
         mainBar.value = 0;
         let sha256;
         if (state.uploadOrigin) {
-          mainLabel.textContent = "正在校验文件";
+          mainLabel.textContent = OsmiumUI.text('storage28');
           sha256 = await digest(file);
         }
-        mainLabel.textContent = "正在等待验证";
+        mainLabel.textContent = OsmiumUI.text('storage29');
         const captcha = await verifyPublication(state.captchaId);
         ticket = await api("upload/start", { ...target, size: file.size, sha256, captcha });
         if (state.uploadOrigin && (ticket.uploadUrl !== state.uploadOrigin + "/release-files/upload" ||
@@ -167,30 +167,30 @@ export function storagePage(state, action, showMessage, isAdmin) {
         const draw = value => {
           if (value.phase === "processing") {
             r2Bar.removeAttribute("value");
-            r2Label.textContent = "正在校验ZIP并生成更新分片";
+            r2Label.textContent = OsmiumUI.text('storage30');
             return;
           }
           r2Bar.value = value.status === "applied" ? 100 : (value.progress || 0) / Math.max(1, value.size || file.size) * 100;
           const invalid = arch && ["RP-2101", "RP-2102", "RP-2103"].includes(value.result?.code);
-          r2Label.textContent = invalid ? `发布ZIP未通过校验，文件已清理。错误码${value.result.code}` :
+          r2Label.textContent = invalid ? OsmiumUI.text('storage31', value.result.code) :
             `${statuses[value.status] ?? value.status}${value.status === "uploading" ? ` ${Math.floor(r2Bar.value)}%` : ""}${value.result?.code ? ` ${value.result.code}` : ""}`;
           if (artifact && value.status === "applied") versionAction.replaceChildren(artifactVersionLink(id));
         };
         draw(result.request);
         watchProgress(id, draw, () => tracked === id && r2Stage.isConnected);
-        showMessage("文件已接收。");
+        showMessage(OsmiumUI.text('storage32'));
       } catch (error) {
         if (ticket) await api("upload/cancel", { id: ticket.id }).catch(() => {});
         throw error;
       } finally { fileInput.disabled = objectInput.disabled = previewButton.disabled = false; }
     }, action);
-    return section(arch ? `Windows ${arch === "arm64" ? "ARM64" : "x64"}更新包` : artifact?.title ?? "上传文件", uploader);
+    return section(arch ? OsmiumUI.text('storage33', arch === "arm64" ? "ARM64" : "x64") : artifact?.title ?? OsmiumUI.text('storage27'), uploader);
   }
 
   function makeBrowser() {
-    const control = isAdmin ? field("目录前缀", "prefix", { maxlength: 512, placeholder: "留空浏览整个存储桶" }) :
-      select("目录", "prefix", state.grants.map(grant => [grant.prefix, grant.prefix]));
-    return form([control], "浏览文件", (_, values) => list(values.get("prefix")), action);
+    const control = isAdmin ? field(OsmiumUI.text('storage34'), "prefix", { maxlength: 512, placeholder: OsmiumUI.text('storage35') }) :
+      select(OsmiumUI.text('storage36'), "prefix", state.grants.map(grant => [grant.prefix, grant.prefix]));
+    return form([control], OsmiumUI.text('storage37'), (_, values) => list(values.get("prefix")), action);
   }
 
   async function list(prefix, cursor) {
@@ -198,8 +198,8 @@ export function storagePage(state, action, showMessage, isAdmin) {
     const listing = result.objects.map(file => element("div", { className: "row" }, element("div", { className: "row-title" },
       element("a", { href: "/release/api/r2/download?key=" + encodeURIComponent(file.key), download: true }, file.key),
       element("span", {}, `${sizeText(file.size)} / ${displayDate(file.time)}`))));
-    if (!listing.length) listing.push(element("p", { className: "muted" }, "目录中没有文件。"));
-    if (result.next) listing.push(button("下一页", event => void action(event.currentTarget, () => list(prefix, result.next))));
+    if (!listing.length) listing.push(element("p", { className: "muted" }, OsmiumUI.text('storage38')));
+    if (result.next) listing.push(button(OsmiumUI.text('publishing82'), event => void action(event.currentTarget, () => list(prefix, result.next))));
     browseFields.replaceChildren(...listing);
   }
 }
@@ -207,16 +207,16 @@ export function storagePage(state, action, showMessage, isAdmin) {
 export function bindingPage(state, action, refresh) {
   const current = state.r2;
   const editor = form([
-    element("div", { className: "field-grid" }, field("Cloudflare账户ID", "account", { value: current?.account ?? "", required: true, maxlength: 32 }),
-      field("存储桶名称", "bucket", { value: current?.bucket ?? "", required: true, maxlength: 63 })),
-    element("div", { className: "field-grid" }, field("S3访问密钥ID", "accessKeyId",
-      { required: !current, type: "password", autocomplete: "off", maxlength: 128 }), field("S3访问密钥", "secretAccessKey",
+    element("div", { className: "field-grid" }, field(OsmiumUI.text('storage39'), "account", { value: current?.account ?? "", required: true, maxlength: 32 }),
+      field(OsmiumUI.text('storage40'), "bucket", { value: current?.bucket ?? "", required: true, maxlength: 63 })),
+    element("div", { className: "field-grid" }, field(OsmiumUI.text('storage41'), "accessKeyId",
+      { required: !current, type: "password", autocomplete: "off", maxlength: 128 }), field(OsmiumUI.text('storage42'), "secretAccessKey",
       { required: !current, type: "password", autocomplete: "new-password", maxlength: 256 })),
-    textarea("公开下载地址，每行一个HTTPS地址", "bases", current?.bases?.join("\n") ?? "", { required: true, maxlength: 3606 })
-  ], "保存存储桶绑定", async (_, values) => {
+    textarea(OsmiumUI.text('storage43'), "bases", current?.bases?.join("\n") ?? "", { required: true, maxlength: 3606 })
+  ], OsmiumUI.text('storage44'), async (_, values) => {
     await api("r2/binding", { ...Object.fromEntries(values), bases: lines(values.get("bases")) });
-    await refresh("存储桶绑定已保存。");
+    await refresh(OsmiumUI.text('storage45'));
   }, action);
-  return section("R2存储桶绑定", current?.updatesDirectory ?
-    element("p", { className: "muted" }, "更新目录", " ", element("code", {}, current.updatesDirectory)) : null, editor);
+  return section(OsmiumUI.text('storage46'), current?.updatesDirectory ?
+    element("p", { className: "muted" }, OsmiumUI.text('storage47'), " ", element("code", {}, current.updatesDirectory)) : null, editor);
 }

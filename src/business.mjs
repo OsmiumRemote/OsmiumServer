@@ -1,6 +1,7 @@
 import { createHash, createHmac, createPrivateKey, createPublicKey, generateKeyPairSync, randomBytes, sign, timingSafeEqual, verify } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 import { verificationState } from "./hot/shared.mjs";
+import { openLanguagePreferences } from "./i18n.mjs";
 import worker, { OsmiumSignalingHub, sendCommunityOfflineNotice, sendLayoutShareEmail } from "./core.mjs";
 import { CommunityRelay, isPublicIPv4 } from "./community-relay.mjs";
 import { RelayGeoIndex } from "./relay-geo.mjs";
@@ -337,6 +338,7 @@ function clientProofs(db) {
 export function createBusiness(shared, pin) {
   const { db, settings, signaling, relay, portals, access } = shared;
   const env = Object.create(settings);
+  env.LANGUAGE_PREFERENCES = openLanguagePreferences(db);
   env.MAIL_RECEIPTS = mailReceipts(db, env);
   env.INBOUND_MAIL = openInboundMail(db, env);
   env.SERVER_IDENTITY = serverIdentity(env);
@@ -381,7 +383,8 @@ export function createBusiness(shared, pin) {
       relay.geoIndex.isPublic = isPublicIPv4;
       relay.geoIndex.configure(JSON.parse(env.RELAY_GEO_WEIGHTS_JSON || "{}"));
     }
-    relay.sendOfflineNotice = (address, name, since) => sendCommunityOfflineNotice(env, address, name, since);
+    relay.sendOfflineNotice = (address, name, since, owner) =>
+      sendCommunityOfflineNotice(env, address, name, since, env.LANGUAGE_PREFERENCES.get("contributor", owner));
   }
 
   function bodyLimit(path) {

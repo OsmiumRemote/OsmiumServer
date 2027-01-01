@@ -1,6 +1,7 @@
 import { createCipheriv, createDecipheriv, createHash, createHmac, hkdfSync, randomBytes, randomUUID } from "node:crypto";
 import { openLayoutModeration } from "./moderation.mjs";
 import { openLoginAlerts } from "../login-alerts.mjs";
+import { t } from "../i18n.mjs";
 import { maxIconBytes, readLayoutIcon } from "./image.mjs";
 import { sqliteTransaction } from "../storage-records.mjs";
 import { encodeTouchLayouts, validTouchLayoutId, TOUCH_LAYOUT_MAX_BYTES } from "../touch-layouts.mjs";
@@ -380,16 +381,14 @@ export function openLayoutExchange(db, accountStorage, secret, mail, runtime = {
   function mentionMessage(row, language, detail = false) {
     const [topic, post, , issueNumber] = row.ref.split(":");
     const number = issueNumber ? "#" + issueNumber : "F-" + topic;
-    const english = language === "en";
-    const title = english ? "You were mentioned in Feedback" : "有人在反馈社区提到了你";
-    const preview = english ? "You were mentioned in a reply to feedback " + number + "." :
-      "你在反馈" + number + "的回复中被提及。";
+    const title = t(language, "mentionTitle");
+    const preview = t(language, "mentionPreview", { number });
     const summary = { id: -row.seq, kind: "feedback_mention", publishedAt: row.created, title, preview };
     if (!detail) return summary;
     const link = "https://feedback.osmium.org.cn/d/" + topic + "?post=" + post;
     return { ...summary, blocks: [
       { kind: "paragraph", runs: [{ text: preview }] },
-      { kind: "paragraph", runs: [{ text: english ? "View reply" : "查看回复", link }] }
+      { kind: "paragraph", runs: [{ text: t(language, "viewReply"), link }] }
     ] };
   }
 
@@ -401,34 +400,33 @@ export function openLayoutExchange(db, accountStorage, secret, mail, runtime = {
   }
 
   function mailRejection(row, language) {
-    const title = language === "en" ? "Email delivery rejected" : "通知邮件被拒收";
-    const preview = language === "en" ? "Your mail server rejected an Osmium notification. Check your email settings or contact your provider. (5008)" :
-      "收件服务器拒收了一封Osmium通知邮件。请检查邮箱设置或联系邮箱服务商。错误码5008。";
+    const title = t(language, "mailRejected");
+    const preview = t(language, "mailRejectedBody");
     return { id: -row.seq, kind: "mail_rejected", title, preview, publishedAt: row.created };
   }
 
-  function notifications(uid, before, now, limit, { language, securityOnly, feedbackMentions, mailDelivery } = {}) {
+  function notifications(uid, before, now, limit, { language, locale = language, securityOnly, feedbackMentions, mailDelivery } = {}) {
     return noticeList.all(uid, before, now, Number(Boolean(language)), Number(!securityOnly), Number(feedbackMentions === true),
       Number(mailDelivery === true), limit).map(row => {
       const read = Boolean(row.is_read);
-      if (row.kind === "mail_rejected") return { ...mailRejection(row, language), read };
-      if (row.kind === "login_ip") return { ...loginAlerts.message(uid, row, language), read };
-      if (row.kind === "feedback_mention") return { ...mentionMessage(row, language), read };
+      if (row.kind === "mail_rejected") return { ...mailRejection(row, locale), read };
+      if (row.kind === "login_ip") return { ...loginAlerts.message(uid, row, locale), read };
+      if (row.kind === "feedback_mention") return { ...mentionMessage(row, locale), read };
       if (row.kind === "avatar_rejected" || row.kind === "layout_icon_rejected") return { id: -row.seq, kind: row.kind, publishedAt: row.created, read };
       const { notice } = readShare(row, uid);
       return { id: -row.seq, publishedAt: row.created, layoutName: notice.name, accepted: row.accepted !== null, read };
     });
   }
 
-  function notification(uid, seq, now, { language, securityOnly, feedbackMentions, mailDelivery } = {}) {
+  function notification(uid, seq, now, { language, locale = language, securityOnly, feedbackMentions, mailDelivery } = {}) {
     const row = noticeDetail.get(uid, seq, now);
-    if (row?.kind === "login_ip") return loginAlerts.message(uid, row, language, true);
+    if (row?.kind === "login_ip") return loginAlerts.message(uid, row, locale, true);
     if (securityOnly) return null;
     if (row?.kind === "mail_rejected" && mailDelivery) {
-      const message = mailRejection(row, language);
+      const message = mailRejection(row, locale);
       return { ...message, blocks: [{ kind: "paragraph", runs: [{ text: message.preview }] }] };
     }
-    if (row?.kind === "feedback_mention") return feedbackMentions ? mentionMessage(row, language, true) : null;
+    if (row?.kind === "feedback_mention") return feedbackMentions ? mentionMessage(row, locale, true) : null;
     if (row?.kind === "avatar_rejected" || row?.kind === "layout_icon_rejected") return { kind: row.kind, publishedAt: row.created };
     if (!row?.payload) return null;
     const { notice } = readShare(row, uid);

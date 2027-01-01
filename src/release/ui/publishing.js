@@ -3,14 +3,14 @@ import { check, displayDate, form, section, select, textarea } from "./forms.js"
 
 const platformNames = { windows: "Windows", android: "Android", macos: "macOS", ios: "iOS", linux: "Linux", harmonyos: "HarmonyOS" };
 const packageFields = {
-  windows: [["installer", "安装包"], ["portable", "免安装包"]],
+  windows: [["installer", OsmiumUI.text('publishing1')], ["portable", OsmiumUI.text('publishing2')]],
   android: [["apk", "APK"]],
   macos: [["dmg", "DMG"], ["pkg", "PKG"]],
   ios: [["ipa", "IPA"]],
   linux: [["deb", "DEB"]],
   harmonyos: [["hap", "HAP"], ["app", "APP"]]
 };
-export const kinds = { version: "版本更新", limits: "版本限制", routes: "版本路由", message: "消息中心", upload: "R2上传" };
+export const kinds = { version: OsmiumUI.text('publishing3'), limits: OsmiumUI.text('publishing4'), routes: OsmiumUI.text('publishing5'), message: OsmiumUI.text('publishing6'), upload: OsmiumUI.text('publishing7') };
 const versionPattern = "[0-9]+\\.[0-9]+\\.[0-9]+(?:\\.[0-9]+)?";
 const limitedVersionPattern = "(?:0|[1-9][0-9]{0,8})(?:\\.(?:0|[1-9][0-9]{0,8})){2,3}";
 const maxBlockedVersions = 64;
@@ -29,13 +29,13 @@ function usesBuildNumber(platform) {
 }
 
 function installerChecksum(label, prefix, release) {
-  const fieldRow = field(label + "安装包SHA-256", prefix + "installerSha256", {
+  const fieldRow = field(OsmiumUI.text('publishing8', label), prefix + "installerSha256", {
     maxlength: 64, pattern: "[a-fA-F0-9]{64}", value: release?.installerSha256 ?? "",
-    placeholder: "已审批的存储桶文件可留空"
+    placeholder: OsmiumUI.text('publishing9')
   });
   const digest = fieldRow.querySelector("input");
   const source = element("input", { type: "file", accept: ".exe", hidden: true });
-  const choose = button("从本机安装包计算", () => source.click());
+  const choose = button(OsmiumUI.text('publishing10'), () => source.click());
   let generation = 0;
   function clear() {
     generation++;
@@ -51,7 +51,7 @@ function installerChecksum(label, prefix, release) {
     clear();
     const id = generation;
     choose.disabled = true;
-    digest.setCustomValidity("正在计算安装包校验值");
+    digest.setCustomValidity(OsmiumUI.text('publishing11'));
     try {
       if (!file.name.toLowerCase().endsWith(".exe") || !file.size || file.size > 400000000) throw new Error();
       const bytes = await crypto.subtle.digest("SHA-256", await file.arrayBuffer());
@@ -60,7 +60,7 @@ function installerChecksum(label, prefix, release) {
       digest.setCustomValidity("");
     } catch {
       if (id !== generation) return;
-      digest.setCustomValidity("请选择400MB以内的EXE安装包，或手动填写校验值");
+      digest.setCustomValidity(OsmiumUI.text('publishing12'));
       digest.reportValidity();
     } finally {
       if (id === generation) choose.disabled = false;
@@ -74,7 +74,7 @@ function versionInputs(platform, release = {}, showPolicy = false) {
   const downloadFields = [];
   for (const [name, title] of packageFields[platform]) {
     const separator = platform === "linux" ? " " : "";
-    const label = title + "下载链接";
+    const label = OsmiumUI.text('publishing13', title);
     downloadFields.push(field(architectureLinks ? `x64${separator}${label}` : label, name,
       { type: "url", maxlength: 4096, value: release.downloads?.[name] ?? "" }));
     if (architectureLinks) {
@@ -82,13 +82,13 @@ function versionInputs(platform, release = {}, showPolicy = false) {
         { type: "url", maxlength: 4096, value: release.arm64?.downloads?.[name] ?? "" }));
     }
   }
-  const numberFields = [field("版本号", "version", { required: true, pattern: versionPattern, value: release.version ?? "" })];
+  const numberFields = [field(OsmiumUI.text('publishing14'), "version", { required: true, pattern: versionPattern, value: release.version ?? "" })];
   if (usesBuildNumber(platform)) numberFields.push(field(
-    platform === "macos" ? "macOS 构建号（CFBundleVersion，可选）" : `${platformNames[platform]}构建号`, "versionCode",
+    platform === "macos" ? OsmiumUI.text('publishing15') : OsmiumUI.text('publishing16', platformNames[platform]), "versionCode",
     { type: "number", min: 1, max: 2147483647, step: 1, value: release.versionCode ?? "", required: platform !== "macos" }));
   const installerControls = [];
   if (platform === "windows") {
-    if (showPolicy) installerControls.push(check("允许Windows分片更新", "chunkUpdates", release.chunkUpdates === true));
+    if (showPolicy) installerControls.push(check(OsmiumUI.text('publishing17'), "chunkUpdates", release.chunkUpdates === true));
     const hashes = [["x64", "", release], ["ARM64", "arm_", release.arm64]].map(([label, prefix, data]) => {
       const hash = installerChecksum(label, prefix, data);
       const link = downloadFields.find(row => row.querySelector("input").name === prefix + "installer");
@@ -96,17 +96,35 @@ function versionInputs(platform, release = {}, showPolicy = false) {
       return hash.control;
     });
     installerControls.push(element("p", { className: "muted" },
-      "默认下载并启动Inno安装包。已审批的存储桶文件自动匹配校验值，外部链接请提供SHA-256。校验值缺失时仅提供手动下载。"),
+      OsmiumUI.text('publishing18')),
       element("div", { className: "field-grid" }, hashes));
   }
   return [element("div", { className: "field-grid" }, numberFields), element("div", { className: "field-grid" }, downloadFields),
     ...installerControls,
-    textarea("中文更新说明", "notes_zh", release.notes?.["zh-CN"], { maxlength: 12000 }),
-    textarea("英文更新说明", "notes_en", release.notes?.["en-US"], { maxlength: 12000 })];
+    ...noteFields(release.notes)];
+}
+
+function noteFields(notes = {}) {
+  const primary = new Set([OsmiumUI.locale, "zh-CN", "en-US"]);
+  const order = new Set([...primary, ...Object.keys(OsmiumUI.languages)]);
+  return Array.from(order, tag => {
+    const alias = tag === "zh-CN" ? "zh" : tag === "en-US" ? "en" : tag;
+    const value = notes?.[tag] ?? notes?.[alias] ?? "";
+    const label = OsmiumUI.text("notes") + " - " + OsmiumUI.languages[tag];
+    const options = { name: "notes_" + tag, maxlength: 12000, lang: tag };
+    if (primary.has(tag)) return textarea(label, options.name, value, options);
+    const input = element("textarea", { ...options, rows: 4, "aria-label": label, value });
+    return element("details", { open: Boolean(value) }, element("summary", {}, label), input);
+  });
 }
 
 function releaseFrom(platform, values) {
-  const output = { version: values.get("version"), notes: { "zh-CN": values.get("notes_zh"), "en-US": values.get("notes_en") }, downloads: {} };
+  const notes = {};
+  for (const tag of Object.keys(OsmiumUI.languages)) {
+    const value = values.get("notes_" + tag);
+    if (value || tag === "zh-CN" || tag === "en-US") notes[tag] = value ?? "";
+  }
+  const output = { version: values.get("version"), notes, downloads: {} };
   for (const [name] of packageFields[platform]) {
     if (values.get(name)?.trim()) output.downloads[name] = values.get(name).trim();
   }
@@ -127,7 +145,7 @@ function releaseFrom(platform, values) {
 }
 
 export function versionPage(state, action, submit, artifact) {
-  const platformField = select("客户端平台", "platform", platformOptions(state), artifact?.platform);
+  const platformField = select(OsmiumUI.text('publishing21'), "platform", platformOptions(state), artifact?.platform);
   const picker = platformField.querySelector("select");
   platformField.classList.add("narrow");
   const editor = element("div");
@@ -145,13 +163,13 @@ export function versionPage(state, action, submit, artifact) {
       if (platform === "macos") delete release.versionCode;
     }
     const controls = versionInputs(platform, release, true);
-    const editorForm = form(controls, "提交版本更新", (_, values) => {
+    const editorForm = form(controls, OsmiumUI.text('publishing22'), (_, values) => {
       const value = releaseFrom(platform, values);
       if (platform === "windows") value.chunkUpdates = values.has("chunkUpdates");
       return submit({ kind: "version", platform, revision: record.revision, value });
     }, action);
     if (uploaded?.urls.length > 1) {
-      const source = select("已审批文件的公开下载地址", "publishedUrl", uploaded.urls.map(url => [url, url]));
+      const source = select(OsmiumUI.text('publishing23'), "publishedUrl", uploaded.urls.map(url => [url, url]));
       source.querySelector("select").onchange = event => { editorForm.elements.namedItem(uploaded.kind).value = event.target.value; };
       editorForm.prepend(source);
     }
@@ -159,7 +177,7 @@ export function versionPage(state, action, submit, artifact) {
   }
   picker.onchange = edit;
   edit();
-  return section("下载与版本说明", platformField, editor);
+  return section(OsmiumUI.text('publishing24'), platformField, editor);
 }
 
 function compareVersionNumbers(left, right) {
@@ -173,46 +191,51 @@ function compareVersionNumbers(left, right) {
 }
 
 function blockedVersionLabel(rule) {
+  function separator(key) {
+    const word = OsmiumUI.text(key).trim();
+    if (/^(zh|ja)-/.test(OsmiumUI.locale)) return word;
+    return (/^[,،]/.test(word) ? "" : " ") + word + " ";
+  }
   return rule.split(/\s*\|\|\s*/).map(branch => {
     const text = branch.trim();
     const bounds = /^>=\s*([vV]?[0-9.]+)\s+<=\s*([vV]?[0-9.]+)$/.exec(text)
       ?? /^([vV]?[0-9.]+)\s+-\s+([vV]?[0-9.]+)$/.exec(text);
-    if (bounds) return `${bounds[1]}至${bounds[2]}（含首尾）`;
+    if (bounds) return OsmiumUI.text('publishing25', bounds[1], bounds[2]);
     return text.replace(/(>=|<=|!=|==|>|<|=|\^|~)\s+/g, "$1").split(/\s+/).map(term => {
-      if (/^[x*]$/i.test(term)) return "所有版本";
+      if (/^[x*]$/i.test(term)) return OsmiumUI.text('publishing26');
       const family = /^([vV]?\d+(?:\.\d+){0,2})(?:\.[x*])+$/i.exec(term);
-      if (family) return `${family[1]}系列`;
+      if (family) return OsmiumUI.text('publishing27', family[1]);
       const comparison = /^(>=|<=|!=|==|>|<|=)([vV]?\d+(?:\.\d+){0,3})$/.exec(term);
       if (!comparison) return term;
       const [, operator, version] = comparison;
       return {
-        ">=": `${version}及以上`, "<=": `${version}及以下`, "!=": `除${version}外的版本`,
-        ">": `高于${version}`, "<": `低于${version}`, "=": version, "==": version
+        ">=": OsmiumUI.text('publishing28', version), "<=": OsmiumUI.text('publishing29', version), "!=": OsmiumUI.text('publishing30', version),
+        ">": OsmiumUI.text('publishing31', version), "<": OsmiumUI.text('publishing32', version), "=": version, "==": version
       }[operator];
-    }).join("且");
-  }).join("，或");
+    }).join(separator('publishing33'));
+  }).join(separator('publishing34'));
 }
 
 export function limitsPage(state, action, submit) {
   const { value, revision } = state.limits;
   const blocked = [...value.blocked];
   const fieldOptions = { pattern: limitedVersionPattern, maxlength: 39, autocomplete: "off" };
-  const type = select("禁止类型", "type", [["single", "单个版本"], ["range", "版本范围"]]);
+  const type = select(OsmiumUI.text('publishing35'), "type", [["single", OsmiumUI.text('publishing36')], ["range", OsmiumUI.text('publishing37')]]);
   const picker = type.querySelector("select");
-  const exact = field("版本号", "exact", { ...fieldOptions, required: true, placeholder: "例如1.3.0.0" });
-  const from = field("起始版本", "from", fieldOptions);
-  const through = field("结束版本", "through", fieldOptions);
+  const exact = field(OsmiumUI.text('publishing14'), "exact", { ...fieldOptions, required: true, placeholder: OsmiumUI.text('publishing38') });
+  const from = field(OsmiumUI.text('publishing39'), "from", fieldOptions);
+  const through = field(OsmiumUI.text('publishing40'), "through", fieldOptions);
   const inputs = [exact, from, through].map(node => node.querySelector("input"));
   const [exactInput, fromInput, throughInput] = inputs;
-  const hint = element("p", { className: "muted" }, "范围包含起始和结束版本。只填一端时，另一端不限。");
+  const hint = element("p", { className: "muted" }, OsmiumUI.text('publishing41'));
   const feedback = element("p", { className: "message", role: "status" });
-  const rules = element("ul", { className: "version-limit-list", "aria-label": "禁止连接的版本" });
-  const empty = element("p", { className: "muted" }, "暂无禁止规则。");
+  const rules = element("ul", { className: "version-limit-list", "aria-label": OsmiumUI.text('publishing42') });
+  const empty = element("p", { className: "muted" }, OsmiumUI.text('publishing43'));
 
   function draw() {
     empty.hidden = blocked.length > 0;
     rules.replaceChildren(...blocked.map((rule, index) => element("li", { className: "row row-title" },
-      element("strong", {}, blockedVersionLabel(rule)), button("移除", () => {
+      element("strong", {}, blockedVersionLabel(rule)), button(OsmiumUI.text('publishing44'), () => {
         blocked.splice(index, 1);
         notice(feedback);
         draw();
@@ -220,18 +243,18 @@ export function limitsPage(state, action, submit) {
   }
 
   const add = form([element("div", { className: "field-grid" }, type, exact, from, through), hint, feedback],
-    "添加规则", (_, values) => {
+    OsmiumUI.text('publishing45'), (_, values) => {
       const start = String(values.get("from") ?? "");
       const end = String(values.get("through") ?? "");
       let rule = String(values.get("exact") ?? "");
       if (picker.value === "range") {
-        if (!start && !end) return notice(feedback, "请填写起始版本或结束版本。", true);
+        if (!start && !end) return notice(feedback, OsmiumUI.text('publishing46'), true);
         const order = start && end ? compareVersionNumbers(start, end) : null;
-        if (order > 0) return notice(feedback, "结束版本不能低于起始版本。", true);
+        if (order > 0) return notice(feedback, OsmiumUI.text('publishing47'), true);
         rule = order === 0 ? start : [start && `>=${start}`, end && `<=${end}`].filter(Boolean).join(" ");
       }
-      if (blocked.includes(rule)) return notice(feedback, "这条规则已添加。", true);
-      if (blocked.length >= maxBlockedVersions) return notice(feedback, "最多可添加64条规则。", true);
+      if (blocked.includes(rule)) return notice(feedback, OsmiumUI.text('publishing48'), true);
+      if (blocked.length >= maxBlockedVersions) return notice(feedback, OsmiumUI.text('publishing49'), true);
       blocked.push(rule);
       for (const input of inputs) input.value = "";
       notice(feedback);
@@ -248,72 +271,72 @@ export function limitsPage(state, action, submit) {
     notice(feedback);
   }
 
-  const save = form([], "提交版本限制", (_, values) => {
+  const save = form([], OsmiumUI.text('publishing50'), (_, values) => {
     const unfinished = inputs.find(input => !input.disabled && input.value);
     if (unfinished) {
-      notice(feedback, "请先添加正在填写的规则。", true);
+      notice(feedback, OsmiumUI.text('publishing51'), true);
       unfinished.focus();
       return;
     }
     return submit({ kind: "limits", revision, value: { minimum: values.get("minimum"), blocked: [...blocked] } });
   }, action);
   save.id = "version-limits-save";
-  const minimum = field("最低支持版本", "minimum", { ...fieldOptions, value: value.minimum,
+  const minimum = field(OsmiumUI.text('publishing52'), "minimum", { ...fieldOptions, value: value.minimum,
     required: true, form: save.id });
   minimum.classList.add("narrow");
   picker.onchange = updateFields;
   updateFields();
   draw();
-  return section("连接版本限制", minimum, element("h3", {}, "禁止连接的版本"), add, empty, rules, save);
+  return section(OsmiumUI.text('publishing53'), minimum, element("h3", {}, OsmiumUI.text('publishing42')), add, empty, rules, save);
 }
 
 export function routePage(state, action, submit) {
   const routes = structuredClone(state.routes.value);
   const rows = element("div", { className: "rows" });
   const editor = element("div");
-  const save = button("提交路由变更", event => void action(event.currentTarget, () =>
+  const save = button(OsmiumUI.text('publishing54'), event => void action(event.currentTarget, () =>
     submit({ kind: "routes", revision: state.routes.revision, value: routes })), { className: "primary" });
   function edit(index = -1, platform = routes[index]?.platform || "windows") {
     const selected = routes[index];
     const matching = selected?.platform === platform ? selected : null;
-    const platformField = select("客户端平台", "platform", platformOptions(state), platform);
+    const platformField = select(OsmiumUI.text('publishing21'), "platform", platformOptions(state), platform);
     platformField.querySelector("select").onchange = event => edit(index, event.target.value);
-    const arches = hasArchitectureLinks(platform) ? [["any", "全部"], ["x64", "x64"], ["arm64", "ARM64"]] : [["any", "全部"]];
-    editor.replaceChildren(element("h3", {}, index < 0 ? "新增规则" : "编辑规则"), form([
-      element("div", { className: "field-grid" }, platformField, select("架构", "arch", arches, matching?.arch),
-        field("起始版本", "from", { pattern: versionPattern, value: matching?.from ?? "" }),
-        field("结束版本", "through", { pattern: versionPattern, value: matching?.through ?? "" })),
-      platform === "windows" ? check("仅提供完整包（结束版本须低于目标版本）", "fullPackageOnly", matching?.release.fullPackageOnly) : null,
+    const arches = hasArchitectureLinks(platform) ? [["any", OsmiumUI.text('publishing55')], ["x64", "x64"], ["arm64", "ARM64"]] : [["any", OsmiumUI.text('publishing55')]];
+    editor.replaceChildren(element("h3", {}, index < 0 ? OsmiumUI.text('publishing56') : OsmiumUI.text('publishing57')), form([
+      element("div", { className: "field-grid" }, platformField, select(OsmiumUI.text('publishing58'), "arch", arches, matching?.arch),
+        field(OsmiumUI.text('publishing39'), "from", { pattern: versionPattern, value: matching?.from ?? "" }),
+        field(OsmiumUI.text('publishing40'), "through", { pattern: versionPattern, value: matching?.through ?? "" })),
+      platform === "windows" ? check(OsmiumUI.text('publishing59'), "fullPackageOnly", matching?.release.fullPackageOnly) : null,
       ...versionInputs(platform, matching?.release ?? state.manifests[platform].value ?? {})
-    ], "保存到当前规则列表", (_, values) => {
+    ], OsmiumUI.text('publishing60'), (_, values) => {
       const next = { platform, arch: values.get("arch"), from: values.get("from"), through: values.get("through"), release: releaseFrom(platform, values) };
       if (values.has("fullPackageOnly")) next.release.fullPackageOnly = true;
       if (index < 0) routes.push(next);
       else routes[index] = next;
       editor.replaceChildren();
       draw();
-    }, action), button("取消编辑", () => editor.replaceChildren()));
+    }, action), button(OsmiumUI.text('publishing61'), () => editor.replaceChildren()));
   }
   function draw() {
     rows.replaceChildren(...routes.map((rule, index) => element("div", { className: "row" },
       element("div", { className: "row-title" }, element("strong", {}, `${platformNames[rule.platform]} / ${rule.arch}`),
-        element("span", {}, `${rule.from || "不限"} 至 ${rule.through || "不限"} → ${rule.release.version}${rule.release.fullPackageOnly ? "（仅完整包）" : ""}`)),
-      element("div", { className: "actions" }, button("编辑", () => edit(index)),
-        button("上移", () => {
+        element("span", {}, OsmiumUI.text('publishing64', rule.from || OsmiumUI.text('publishing62'), rule.through || OsmiumUI.text('publishing62'), rule.release.version, rule.release.fullPackageOnly ? OsmiumUI.text('publishing63') : ""))),
+      element("div", { className: "actions" }, button(OsmiumUI.text('publishing65'), () => edit(index)),
+        button(OsmiumUI.text('publishing66'), () => {
           [routes[index - 1], routes[index]] = [routes[index], routes[index - 1]];
           editor.replaceChildren();
           draw();
-        }, { disabled: index === 0 }), button("移除", () => {
+        }, { disabled: index === 0 }), button(OsmiumUI.text('publishing44'), () => {
           routes.splice(index, 1);
           editor.replaceChildren();
           draw();
         }, { className: "danger" })))));
-    if (!routes.length) rows.append(element("p", { className: "muted" }, "暂无路由规则。"));
+    if (!routes.length) rows.append(element("p", { className: "muted" }, OsmiumUI.text('publishing67')));
     add.disabled = routes.length >= 16;
   }
-  const add = button("新增规则", () => edit());
+  const add = button(OsmiumUI.text('publishing56'), () => edit());
   draw();
-  return section("客户端版本路由", element("p", { className: "muted" }, "按列表顺序使用首条匹配规则。留空表示该端版本不限。"),
+  return section(OsmiumUI.text('publishing68'), element("p", { className: "muted" }, OsmiumUI.text('publishing69')),
     rows, element("div", { className: "actions" }, add, save), editor);
 }
 
@@ -323,11 +346,11 @@ export async function messagePage(api, action, submit) {
 
   function edit(item) {
     const fields = [
-      field("标题", "title", { required: true, maxlength: 120, value: item?.title ?? "" }),
-      textarea("Markdown正文", "markdown", item?.markdown ?? "", { required: true, maxlength: 12000 })
+      field(OsmiumUI.text('publishing70'), "title", { required: true, maxlength: 120, value: item?.title ?? "" }),
+      textarea(OsmiumUI.text('publishing71'), "markdown", item?.markdown ?? "", { required: true, maxlength: 12000 })
     ];
-    if (item) fields.push(button("取消编辑", () => edit()));
-    editor.replaceChildren(section(item ? "编辑消息" : "新建消息", form(fields, item ? "提交修改" : "发布消息",
+    if (item) fields.push(button(OsmiumUI.text('publishing61'), () => edit()));
+    editor.replaceChildren(section(item ? OsmiumUI.text('publishing72') : OsmiumUI.text('publishing73'), form(fields, item ? OsmiumUI.text('publishing74') : OsmiumUI.text('publishing75'),
       (_, values) => submit({ kind: "message", value: {
         ...(item && { id: item.id, revision: item.revision }),
         action: item ? "edit" : "create",
@@ -339,23 +362,23 @@ export async function messagePage(api, action, submit) {
     const page = await api(before ? `messages?before=${before}` : "messages");
     const cards = page.items.map(item => element("div", { className: "row" },
       element("div", { className: "row-title" }, element("strong", {}, item.title),
-        element("span", {}, displayDate(item.publishedAt)), element("span", {}, item.enabled ? "已发布" : "已撤回")),
+        element("span", {}, displayDate(item.publishedAt)), element("span", {}, item.enabled ? OsmiumUI.text('publishing76') : OsmiumUI.text('publishing77'))),
       element("p", {}, item.preview),
-      element("div", { className: "actions" }, button("编辑", event => void action(event.currentTarget, async () => {
+      element("div", { className: "actions" }, button(OsmiumUI.text('publishing65'), event => void action(event.currentTarget, async () => {
         edit(await api(`messages/detail?id=${item.id}`));
         editor.querySelector("input").focus();
-      })), button(item.enabled ? "撤回" : "重新发布", event => void action(event.currentTarget, () =>
+      })), button(item.enabled ? OsmiumUI.text('publishing78') : OsmiumUI.text('publishing79'), event => void action(event.currentTarget, () =>
         submit({ kind: "message", value: {
           action: "visibility", id: item.id, revision: item.revision, enabled: !item.enabled
         } }))))));
-    if (!cards.length) cards.push(element("p", { className: "muted" }, "暂无消息。"));
+    if (!cards.length) cards.push(element("p", { className: "muted" }, OsmiumUI.text('publishing80')));
     const pagination = element("div", { className: "actions" });
-    if (before) pagination.append(button("返回最新", event => void action(event.currentTarget, () => load())));
-    if (page.nextBefore) pagination.append(button("下一页", event => void action(event.currentTarget, () => load(page.nextBefore))));
+    if (before) pagination.append(button(OsmiumUI.text('publishing81'), event => void action(event.currentTarget, () => load())));
+    if (page.nextBefore) pagination.append(button(OsmiumUI.text('publishing82'), event => void action(event.currentTarget, () => load(page.nextBefore))));
     rows.replaceChildren(...cards, pagination);
   }
 
   edit();
   await load();
-  return [editor, section("已发布消息", rows)];
+  return [editor, section(OsmiumUI.text('publishing83'), rows)];
 }

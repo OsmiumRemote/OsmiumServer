@@ -1,3 +1,4 @@
+import { releaseLanguageAssets } from "../portal-languages.mjs";
 import { createServer } from "node:http";
 import { readAsset } from "../hot/shared.mjs";
 import { isIP } from "node:net";
@@ -30,7 +31,7 @@ export function openLayoutReview(db, env, exchange, {
     user_id TEXT PRIMARY KEY REFERENCES release_users(id) ON DELETE CASCADE
   ) WITHOUT ROWID`);
   const permission = db.prepare("SELECT 1 FROM layout_review_permissions WHERE user_id=?");
-  const workFiles = new Map();
+  const workFiles = new Map(releaseLanguageAssets(base.slice(0, -1)));
   function asset(path, file, protectedAsset = false, transform = null) {
     const content = readAsset(import.meta, file);
     workFiles.set(base + path, {

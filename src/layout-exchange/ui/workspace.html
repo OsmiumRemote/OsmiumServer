@@ -2,8 +2,9 @@
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8">
+  <script src="./osmium-ui.js" data-site="review"></script>
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Osmium审核平台</title>
+  <title data-ui="markupworkspace1">Osmium审核平台</title>
   <link rel="icon" href="./logo.png">
   <link rel="stylesheet" href="./base.css">
   <link rel="stylesheet" href="./workspace.css">
@@ -11,42 +12,42 @@
 </head>
 <body>
   <header>
-    <a class="brand" href="./workspace"><img src="./logo.png" alt="">Osmium审核平台</a>
-    <div class="actions"><span id="account"></span><button id="logout" type="button">退出登录</button></div>
+    <a class="brand" href="./workspace"><img src="./logo.png" alt=""><span data-ui="markupworkspace1">Osmium审核平台</span></a>
+    <div class="actions"><span id="account"></span><select class="osmium-language"></select><button id="logout" type="button" data-ui="markupworkspace2">退出登录</button></div>
   </header>
   <main>
-    <nav aria-label="审核导航">
-      <button id="queue-tab" type="button" aria-pressed="true">键位模板</button>
-      <button id="people-tab" type="button" aria-pressed="false" hidden>审核权限</button>
+    <nav aria-label="审核导航" data-ui-aria-label="markupworkspace3">
+      <button id="queue-tab" type="button" aria-pressed="true" data-ui="markupworkspace4">键位模板</button>
+      <button id="people-tab" type="button" aria-pressed="false" hidden data-ui="markupworkspace5">审核权限</button>
     </nav>
     <p id="message" class="message" role="status"></p>
     <section id="queue">
       <div class="heading">
-        <h1>键位模板审核队列</h1>
-        <label>状态<select id="filter"><option value="unreviewed">待复核</option><option value="">全部</option><option value="published">已通过</option><option value="rejected">已打回</option></select></label>
+        <h1 data-ui="markupworkspace6">键位模板审核队列</h1>
+        <label><span data-ui="markupworkspace7">状态</span><select id="filter"><option value="unreviewed" data-ui="markupworkspace8">待复核</option><option value="" data-ui="markupworkspace9">全部</option><option value="published" data-ui="markupworkspace10">已通过</option><option value="rejected" data-ui="markupworkspace11">已打回</option></select></label>
       </div>
       <ul id="items"></ul>
-      <button id="queue-next" type="button" hidden>加载更多</button>
+      <button id="queue-next" type="button" hidden data-ui="markupworkspace12">加载更多</button>
     </section>
     <section id="people" hidden>
-      <h1>审核权限</h1>
+      <h1 data-ui="markupworkspace5">审核权限</h1>
       <ul id="collaborators"></ul>
-      <button id="people-next" type="button" hidden>加载更多</button>
+      <button id="people-next" type="button" hidden data-ui="markupworkspace12">加载更多</button>
     </section>
   </main>
   <dialog id="detail" aria-labelledby="detail-title">
     <div class="heading">
       <h2 id="detail-title"></h2>
-      <form method="dialog"><button>关闭</button></form>
+      <form method="dialog"><button data-ui="markupworkspace13">关闭</button></form>
     </div>
     <p id="game"></p>
     <div id="description-row"><img id="icon" width="48" height="48" alt="" hidden><p id="description"></p></div>
-    <canvas id="preview" width="960" height="540" aria-label="键位平面预览"></canvas>
-    <ul id="mappings" aria-label="键位列表"></ul>
+    <canvas id="preview" width="960" height="540" aria-label="键位平面预览" data-ui-aria-label="markupworkspace14"></canvas>
+    <ul id="mappings" aria-label="键位列表" data-ui-aria-label="markupworkspace15"></ul>
     <p id="detail-message" class="message" role="status"></p>
     <div id="decisions" class="actions" hidden>
-      <button id="reject" type="button" class="danger">打回</button>
-      <button id="approve" type="button" class="primary">批准</button>
+      <button id="reject" type="button" class="danger" data-ui="markupworkspace16">打回</button>
+      <button id="approve" type="button" class="primary" data-ui="markupworkspace17">批准</button>
     </div>
   </dialog>
 </body>

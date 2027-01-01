@@ -3,7 +3,7 @@ import { minimumClientVersion, publicClientDownloads, publishedDownloads, publis
 import { createCoreSecurity, supportsLegacyApi } from "./security/core-security.mjs";
 import { serveLegal } from "./legal.mjs";
 import { openLayoutModeration } from "./layout-exchange/moderation.mjs";
-import { REGISTRATION_LIMIT_MESSAGE } from "./registration-quota.mjs";
+import { matchLanguage, preferredLanguage, releaseNotes, t } from "./i18n.mjs";
 import { encodeTouchLayouts, validTouchLayoutId, TOUCH_LAYOUTS_MAX_BYTES } from "./touch-layouts.mjs";
 import { LayoutExchangeError, readLayoutSubmission, readListingCursor, readListingId, submissionBodyLimit } from "./layout-exchange/store.mjs";
 import { readStoragePage, STORAGE_LAYOUT_PAGE_LIMIT, STORAGE_PAGE_LIMIT } from "./storage-protocol.mjs";
@@ -865,10 +865,7 @@ function updateManifestResponse(request, url, config, updates) {
       return okJson(ERR.OK, null, 200, { Vary: "X-Client-Version" });
     }
 
-    const preferredLanguage = url.searchParams.get("lang")?.toLowerCase().startsWith("en") ? "en-US" : "zh-CN";
-    const otherLanguage = preferredLanguage === "zh-CN" ? "en-US" : "zh-CN";
-    const notes = [release.notes?.[preferredLanguage], release.notes?.[otherLanguage]]
-      .find((value) => typeof value === "string" && value.trim());
+    const language = matchLanguage(url.searchParams.get("lang")) ?? preferredLanguage(request);
     const downloads = publishedDownloads(platform, releaseDownloadSource(release, platform, arch));
 
     if (platform !== "windows" && platform !== "android" && platform !== "macos" && !Object.keys(downloads).length) {
@@ -876,23 +873,23 @@ function updateManifestResponse(request, url, config, updates) {
     }
     return okJson(ERR.OK, {
       ...info,
-      notes: notes?.trim().slice(0, 12000) ?? "",
+      notes: releaseNotes(release.notes, language),
       ...(platform === "windows" ? {
         chunkUpdates: updates?.chunkUpdates === true && release.fullPackageOnly !== true,
         installerOffer: updates?.installerFor?.(release, arch) ?? null
       } : {}),
       downloads
-    }, 200, { Vary: "X-Client-Version" });
+    }, 200, { Vary: "X-Client-Version, Accept-Language" });
   } catch {
     return errJson(503, ERR.INTERNAL_ERROR);
   }
 }
-function errJson(status, code, extraHeaders = {}, data = void 0) {
+function errJson(status, code, extraHeaders = {}, data = void 0, language) {
   const body = {
     ok: false,
     code
   };
-  if (code === ERR.REGISTRATION_DAILY_LIMIT) body.message = REGISTRATION_LIMIT_MESSAGE;
+  if (code === ERR.REGISTRATION_DAILY_LIMIT) body.message = t(language, "regLimit");
   if (data !== void 0) body.data = data;
   return jsonResponse(status, body, extraHeaders);
 }
@@ -2830,9 +2827,11 @@ var OsmiumSignalingHub = class extends DurableObject {
       const entry = id && center.getForAccount(auth.userId, id);
       return entry ? okJson(ERR.OK, entry, 200, headers) : errJson(404, ERR.NOT_FOUND);
     }
-    const language = url.searchParams.get("loginAlerts");
-    if (language !== null && language !== "zh" && language !== "en") return errJson(400, ERR.INVALID_INPUT);
-    const options = { language, securityOnly: url.searchParams.get("notices") === "security",
+    const loginAlerts = url.searchParams.get("loginAlerts");
+    if (loginAlerts !== null && loginAlerts !== "zh" && loginAlerts !== "en") return errJson(400, ERR.INVALID_INPUT);
+    const locale = matchLanguage(url.searchParams.get("locale")) ?? matchLanguage(loginAlerts) ?? cfg.locale;
+    this.env.LANGUAGE_PREFERENCES?.save("account", auth.userId, locale);
+    const options = { language: loginAlerts, locale, securityOnly: url.searchParams.get("notices") === "security",
       feedbackMentions: url.searchParams.get("feedbackMentions") === "1",
       mailDelivery: url.searchParams.get("mailDelivery") === "1" };
     if (pathname === accountMessagePath) {
@@ -3003,7 +3002,8 @@ var OsmiumSignalingHub = class extends DurableObject {
     const { promise, resolve } = Promise.withResolvers();
     const timer = setTimeout(resolve, Math.max(1, expiresAt - Date.now()), null);
     const query = { action, page, query: cleanSteamText(parsed.query, 80), appId: parsed.app_id ?? "",
-      refresh: parsed.refresh === true, language: parsed.language ?? "zh" };
+      refresh: parsed.refresh === true, language: parsed.language ?? "zh",
+      ...(action === "detail" && cfg.locale ? { locale: cfg.locale } : {}) };
     pending.set(requestId, { query, userId: auth.userId, socket: target.ws, expiresAt, resolve });
     try {
       if (!sendJson(target.ws, { type: "quick_launch_steam_req", targetDeviceId: targetId, userId: auth.userId,
@@ -3267,6 +3267,7 @@ var OsmiumSignalingHub = class extends DurableObject {
         try {
           const profile = await this._getCachedUserProfile(tracker, keys, auth.userId, false);
           if (!profile) return errJson(403, ERR.FORBIDDEN);
+          this.env.LANGUAGE_PREFERENCES?.save("account", auth.userId, cfg.locale);
           const deviceCount = await this._execD1(tracker, async () => tracker.recordResult(
             await this.env.DB.prepare("SELECT count(*) AS count FROM user_devices WHERE user_id=? AND stoken_expires_at>?")
               .bind(auth.userId, Math.floor(now / 1000)).first()
@@ -4668,7 +4669,7 @@ var OsmiumSignalingHub = class extends DurableObject {
           const data = err.retryAfterSec > 0 ? {
             retry_after: Math.max(1, Math.trunc(err.retryAfterSec))
           } : void 0;
-          return observedResponse(url, errJson(err.status, err.code, extra, data), cause);
+          return observedResponse(url, errJson(err.status, err.code, extra, data, preferredLanguage(request)), cause);
         }
         return observedResponse(url, errJson(500, ERR.INTERNAL_ERROR), cause);
       }

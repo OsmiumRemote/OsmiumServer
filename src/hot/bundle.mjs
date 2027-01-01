@@ -9,7 +9,7 @@ const root = new URL("../", import.meta.url);
 const maxSize = 16 * 1024 * 1024;
 const names = text => text.trim().split(/\s+/).sort();
 export const modules = names(`
-business.mjs core.mjs community-relay.mjs contributor.mjs message-center.mjs login-alerts.mjs legal.mjs
+business.mjs i18n.mjs i18n-messages.mjs portal-languages.mjs core.mjs community-relay.mjs contributor.mjs message-center.mjs login-alerts.mjs legal.mjs
 device-annotations.mjs touch-layouts.mjs relay-geo.mjs relay-dns.mjs relay-observation.mjs
 relay-account-limits.mjs relay-node-lifecycle.mjs relay-routing-health.mjs
 security/core-security.mjs security/relay-security.mjs security/contributor-access.mjs
@@ -18,6 +18,11 @@ release/portal.mjs release/auth.mjs release/versions.mjs release/mobile-artifact
 `);
 const assets = names(`
 legal/terms.md legal/privacy.md legal/cross-border.md legal/recipients.md
+ui/osmium-ui.js
+ui/languages/de-DE.js ui/languages/en-US.js ui/languages/es-ES.js ui/languages/es-MX.js
+ui/languages/fr-FR.js ui/languages/hi-IN.js ui/languages/id-ID.js ui/languages/it-IT.js
+ui/languages/ja-JP.js ui/languages/ko-KR.js ui/languages/pt-BR.js ui/languages/ru-RU.js
+ui/languages/zh-CN.js ui/languages/zh-HK.js ui/languages/zh-TW.js
 portal-ui/logo.png portal-ui/base.css portal-ui/auth.css portal-ui/workspace.css
 contributor/index.html contributor/login.js contributor/deploy.html contributor/deploy.css contributor/deploy.js
 contributor/portal.css contributor/portal.js contributor/node-map.js contributor/observations.js contributor/workspace.html

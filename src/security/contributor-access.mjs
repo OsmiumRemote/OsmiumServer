@@ -2,7 +2,7 @@ import { createHash, createHmac, randomBytes, randomInt, randomUUID, timingSafeE
 import { contributorCredentials, hashContributorPassword } from "./contributor-accounts.mjs";
 import { passwordMatchesAccount } from "./password-policy.mjs";
 import { readServicePolicy } from "../service-policy.mjs";
-import { REGISTRATION_LIMIT_MESSAGE } from "../registration-quota.mjs";
+import { preferredLanguage, t } from "../i18n.mjs";
 import { sqliteTransaction } from "../storage-records.mjs";
 import { readServiceText } from "../hot/shared.mjs";
 import { readPortalJson } from "../core.mjs";
@@ -114,7 +114,7 @@ export function createContributorAccess(relay, env, origin, { sendCommunityVerif
       .update(JSON.stringify(["contributor-password-reset", account.id, account.password, nonce, code])).digest("hex");
   }
 
-  async function deliverPasswordResetCode(email, receipt) {
+  async function deliverPasswordResetCode(email, receipt, language) {
     const user = db.prepare("SELECT id,email,password FROM contributor_accounts WHERE email=?").get(email);
     if (!user || !canSend(getPolicy())) {
       if (receipt) env.MAIL_RECEIPTS.finish(receipt.id, "closed");
@@ -126,7 +126,7 @@ export function createContributorAccess(relay, env, origin, { sendCommunityVerif
       ON CONFLICT(owner) DO UPDATE SET nonce=excluded.nonce,code=excluded.code,expires=excluded.expires,attempts=0`)
       .run(user.id, nonce, resetCodeHash(user, nonce, code), Date.now() + resetOtpLifetime);
     try {
-      await sendCommunityVerification(env, user.email, code, "password_reset", receipt);
+      await sendCommunityVerification(env, user.email, code, "password_reset", receipt, language);
     } catch (error) {
       db.prepare("DELETE FROM contributor_password_reset_otps WHERE owner=? AND nonce=?").run(user.id, nonce);
       throw error;
@@ -179,7 +179,8 @@ export function createContributorAccess(relay, env, origin, { sendCommunityVerif
     const { token, account } = identify(req, Date.now());
     const authorized = () => Boolean(account && identify(req, Date.now()).account?.id === account.id);
     const policy = getPolicy();
-    const quotaExceeded = () => send(429, { code: "CP-4026", message: REGISTRATION_LIMIT_MESSAGE });
+    const language = preferredLanguage(req, null);
+    const quotaExceeded = () => send(429, { code: "CP-4026", message: t(language, "regLimit") });
     const otpHash = code => createHmac("sha256", relay.maskKey).update(JSON.stringify(["contributor-otp", email, code])).digest("hex");
 
     if (path === "/api/password-reset/send-code") {
@@ -194,7 +195,7 @@ export function createContributorAccess(relay, env, origin, { sendCommunityVerif
       const receipt = env.MAIL_RECEIPTS?.issue(600, true);
       state.resetMailPending++;
       setImmediate(() => {
-        void deliverPasswordResetCode(email, receipt).catch(() => {
+        void deliverPasswordResetCode(email, receipt, language).catch(() => {
           console.warn("[contributor] Password reset code delivery failed");
         }).finally(() => { state.resetMailPending--; });
       });
@@ -228,7 +229,7 @@ export function createContributorAccess(relay, env, origin, { sendCommunityVerif
         const code = String(randomInt(0, 1_000_000)).padStart(6, "0");
         const hash = otpHash(code);
         db.prepare("INSERT OR REPLACE INTO contributor_otps VALUES(?,?,?,0)").run(email, hash, now + 600_000);
-        try { await sendCommunityVerification(env, email, code, "register", receipt); }
+        try { await sendCommunityVerification(env, email, code, "register", receipt, language); }
         catch (error) {
           db.prepare("DELETE FROM contributor_otps WHERE email=? AND code=?").run(email, hash);
           if (!receipt || error.code !== 5008) return fail(503);
@@ -288,6 +289,7 @@ export function createContributorAccess(relay, env, origin, { sendCommunityVerif
       db.prepare("INSERT INTO contributor_sessions VALUES(?,?,?)").run(digest(session), user.id, now + ttl);
       res.setHeader("Set-Cookie", `${cookie}=${session}; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=${ttl / 1000}`);
       relay.audit(user.id, "login");
+      env.LANGUAGE_PREFERENCES?.save("contributor", user.id, language);
       return send(200, { ok: true });
     }
     if (!account) return fail(401);
@@ -313,7 +315,7 @@ export function createContributorAccess(relay, env, origin, { sendCommunityVerif
       const hash = nodeOtpHash(code);
       db.prepare("INSERT OR REPLACE INTO contributor_node_otps VALUES(?,?,?,0)").run(account.id, hash, now + 600_000);
       const receipt = env.MAIL_RECEIPTS?.issue();
-      try { await sendCommunityVerification(env, account.email, code, "node_create", receipt); }
+      try { await sendCommunityVerification(env, account.email, code, "node_create", receipt, language); }
       catch (error) {
         db.prepare("DELETE FROM contributor_node_otps WHERE owner=? AND code=?").run(account.id, hash);
         if (!receipt || error.code !== 5008) return fail(503);

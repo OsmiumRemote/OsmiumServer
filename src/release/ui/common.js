@@ -1,3 +1,5 @@
+await OsmiumUI.ready;
+
 export const byId = id => document.getElementById(id);
 
 export function element(tag, attributes = {}, ...children) {
@@ -35,7 +37,7 @@ export function errorCode(error) {
 
 export async function api(path, data) {
   const options = data === undefined ? {} : { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(data) };
-  const response = await fetch(new URL("./api/" + path, import.meta.url), { cache: "no-store", ...options });
+  const response = await OsmiumUI.request(new URL("./api/" + path, import.meta.url), { cache: "no-store", ...options });
   const result = await response.json().catch(() => null);
   if (!response.ok || !result?.ok) throw new Error(result?.code || "RP-" + response.status);
   return result.data;
@@ -52,7 +54,7 @@ export async function watchDelivery(delivery, query, current, rejected) {
     catch { continue; }
     if (!current() || Date.now() >= deadline) return;
     if (result?.state === "rejected") {
-      rejected("邮件被收件服务器拒收，请核对邮箱地址或更换验证方式。");
+      rejected(OsmiumUI.text('common1'));
       return;
     }
     if (result?.state !== "pending") return;
@@ -100,7 +102,7 @@ export async function verifyHuman(captchaId) {
       }
       let timeout = setTimeout(() => finish(null, "RP-503"), 120_000);
       try {
-        window.initGeetest4({ captchaId, product: "bind", language: "zho" }, instance => {
+        window.initGeetest4({ captchaId, product: "bind", language: OsmiumUI.captchaLanguage }, instance => {
           if (settled) return instance.destroy();
           widget = instance;
           widget.onError(() => finish(null, "RP-503"));

@@ -5,7 +5,7 @@
   padding-inline: clamp(18px, 4vw, 36px);
 }
 
-.deploy-header { padding-block: 20px 0; }
+.deploy-header { padding-block: 20px 0; display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; }
 .deploy-main { padding-block: clamp(24px, 5vw, 48px) 64px; line-height: 1.65; }
 .deploy-intro h1 { font-size: clamp(24px, 4vw, 32px); line-height: 1.3; }
 

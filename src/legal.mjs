@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import MarkdownIt from "markdown-it";
+import { preferredLanguage, t } from "./i18n.mjs";
 
 const markdown = new MarkdownIt({ html: false, linkify: false, typographer: false });
 const sha256 = value => createHash("sha256").update(value, "utf8").digest("hex");
@@ -76,7 +77,7 @@ export function serveLegal(request, url) {
     const doc = match && documents.get(match[1]);
     if (!doc) return new Response(null, { status: 404, headers });
     if (url.searchParams.has("v") && url.searchParams.get("v") !== doc.info.hash)
-      return new Response("协议版本已更新，请返回客户端重新确认。", { status: 409, headers: { ...headers, "Content-Type": "text/plain; charset=utf-8" } });
+      return new Response(t(preferredLanguage(request), "agreementExpired"), { status: 409, headers: { ...headers, "Content-Type": "text/plain; charset=utf-8" } });
     type = match[2] ? "text/markdown" : "text/html";
     body = match[2] ? doc.source : page(doc);
   }
