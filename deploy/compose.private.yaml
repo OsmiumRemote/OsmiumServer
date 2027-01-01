@@ -58,13 +58,15 @@ services:
       # 以下为固定配置,无需调整
       RELAY_MAIN_ORIGIN: https://${DOMAIN}:${SERVER_PORT:-443}
       RELAY_CONFIG_FILE: /app/data/node.json
+      RELAY_USER_PORT: "${RELAY_USER_PORT:-49383}"
+      RELAY_LISTEN_PORT: "${RELAY_LISTEN_PORT:-49383}"
       RELAY_TLS_CERT: /app/certs/fullchain.pem
       RELAY_TLS_KEY: /app/certs/privkey.pem
     depends_on:
       - osmium-server
     ports:
-      - "${RELAY_USER_PORT:-49383}:49383"   # 中继用户端口(宿主机端口取自 .env;容器内固定 49383,与 node.json 的 userPort 一致)
-      - "${RELAY_USER_PORT:-49383}:49383/udp"
+      - "${RELAY_USER_PORT:-49383}:${RELAY_LISTEN_PORT:-49383}/tcp"
+      - "${RELAY_USER_PORT:-49383}:${RELAY_LISTEN_PORT:-49383}/udp"
     volumes:
       - ./data/relay-data:/app/data
       - ./data/certs:/app/certs:ro

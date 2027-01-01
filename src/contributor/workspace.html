@@ -135,14 +135,15 @@
     <form method="dialog" class="close"><button aria-label="关闭">×</button></form>
     <h2>创建中继节点</h2>
     <form id="create-form" class="form-stack" method="post">
-      <p class="muted">创建后需在 24 小时内上线，超时未上线将自动删除。</p>
+      <p class="muted">创建后需在24小时内上线，超时未上线将自动删除。</p>
       <label>节点名称<input name="name" maxlength="96" required></label>
       <label>公网IPv4或域名<input name="ip" maxlength="253" autocapitalize="none" spellcheck="false" required></label>
       <label class="check-row"><input name="ddns" type="checkbox">DDNS节点</label>
       <div class="ports">
-        <label>管理端口<input name="managementPort" type="number" min="1" max="65535" required></label>
-        <label>用户端口<input name="userPort" type="number" min="1" max="65535" required></label>
+        <label>本机管理端口<input name="managementPort" value="49382" type="number" min="1" max="65535" required></label>
+        <label>公网用户端口<input name="userPort" value="49383" type="number" min="1" max="65535" required></label>
       </div>
+      <small class="muted">用户端口填客户端从公网访问的端口。使用Docker时，填映射左侧的端口。管理端口仅供本机使用。</small>
       <div class="ports">
         <label>最高上行带宽（Mbit/s）<input name="uploadLimitMbps" type="number" min="1" max="100000" step="1" required></label>
         <label>最高下行带宽（Mbit/s）<input name="downloadLimitMbps" type="number" min="1" max="100000" step="1" required></label>
@@ -172,9 +173,10 @@
       <label>公网IPv4或域名<input name="ip" maxlength="253" autocapitalize="none" spellcheck="false" required></label>
       <label class="check-row"><input name="ddns" type="checkbox">DDNS节点</label>
       <div class="ports">
-        <label>管理端口<input name="managementPort" type="number" min="1" max="65535" required></label>
-        <label>用户端口<input name="userPort" type="number" min="1" max="65535" required></label>
+        <label>本机管理端口<input name="managementPort" type="number" min="1" max="65535" required></label>
+        <label>公网用户端口<input name="userPort" type="number" min="1" max="65535" required></label>
       </div>
+      <small class="muted">用户端口填客户端从公网访问的端口。使用Docker时，填映射左侧的端口。管理端口仅供本机使用。</small>
       <div class="ports">
         <label>最高上行带宽（Mbit/s）<input name="uploadLimitMbps" type="number" min="1" max="100000" step="1" required></label>
         <label>最高下行带宽（Mbit/s）<input name="downloadLimitMbps" type="number" min="1" max="100000" step="1" required></label>
@@ -184,7 +186,7 @@
       <p class="message" role="status"></p>
     </form>
     <div id="updated-node-config" class="form-stack" hidden>
-      <p>将新的接入设置合并到<code>data/node.json</code>，保留节点ID和接入密码，再重启中继服务。</p>
+      <p>将新设置合并到<code>data/node.json</code>，保留节点ID和接入密码。更改公网用户端口后，请同步调整防火墙和端口映射。使用Compose时还需更新<code>RELAY_USER_PORT</code>并重建中继容器。直接运行的节点请重启中继服务。</p>
       <button id="copy-node-settings" type="button">复制接入设置</button>
     </div>
   </dialog>

@@ -41,13 +41,32 @@ deploy/
 
 > 部署时按所选方式复制 `compose.yaml` 与 `.env`(见各方式第 1 步),两个文件均为运行时文件,不入版本控制。
 
+### 中继端口怎么填
+
+两种部署方式都要登记**公网用户端口**。主服务端会回连这个端口验证节点，客户端也通过它连接。管理端口仅供本机检查状态。节点连接主服务端时使用主站的HTTPS或WSS地址，通常走443。
+
+例如公网使用54443，容器内仍监听49383，请按下表填写。
+
+| 位置 | 示例值 |
+|---|---|
+| 贡献平台的公网用户端口 | `54443` |
+| 平台生成的`node.json`中的`userPort` | `54443` |
+| `deploy/.env`中的`RELAY_USER_PORT` | `54443` |
+| `deploy/.env`中的`RELAY_LISTEN_PORT` | `49383` |
+| Docker发布端口 | `54443:49383/tcp`和`54443:49383/udp` |
+| `node.json`中的`managementPort` | `49382`，不发布到宿主机 |
+
+如果使用端口转发，请将公网54443转到宿主机的54443。管理端口不能与公网用户端口或容器监听端口相同。同一台宿主机的不同服务不能占用同一地址的同一个TCP端口。
+
+**已有节点升级**时，先把所用模板中中继服务的`environment`和`ports`变更合并到`deploy/compose.yaml`，保留现有证书、数据和凭据。若公网端口改变，请先在平台编辑节点，将新接入设置合并到`node.json`并同步调整`.env`及防火墙。然后在`deploy/`目录执行`docker compose up -d --no-deps --build osmium-relay`，只重建中继容器。
+
 ### 架构与网络
 
 ```
 浏览器/客户端  ──https://域名:443──►    osmium-server(主服务端)
 浏览器/客户端  ──https://域名:49382──►  贡献者门户(创建/管理节点)
-中继          ──wss://域名:443──►     osmium-server(经公网,地址由 control-origin.json 下发)
-客户端        ──wss://节点IP:49383──► osmium-relay(数据中转)
+中继          ──HTTPS/WSS:443─────►   osmium-server（控制通道）
+客户端        ──HTTPS:49383───────►   osmium-relay（公网用户端口）
 ```
 
 - 中继与主服务端同机部署时,中继同样经公网连接主服务端(节点来源 IP 必须等于登记的公网 IPv4,这是服务端的安全校验,与部署位置无关)
@@ -66,10 +85,10 @@ deploy/
 | `SERVER_PORT`(默认 443) | 主服务端(`osmium-server`) | 入站 | 公网放行 | 主服务端 HTTPS(客户端信令) |
 | `PORTAL_PORT`(默认 49382) | 主服务端(`osmium-server`) | 入站 | 公网放行 | 贡献者门户(创建/管理节点) |
 | `ADMIN_PORT`(默认 49384) | 主服务端(`osmium-server`) | 入站 | 仅宿主机回环 | 管理后台,建议不对公网开放 |
-| `RELAY_USER_PORT`(默认 49383) | 中继节点(`osmium-relay`) | 入站 | 公网放行 | 中继用户端口(客户端数据中转) |
+| `RELAY_USER_PORT`（默认49383） | 中继节点（`osmium-relay`） | 入站 | 公网放行 | 节点验证和客户端数据中转 |
 | `managementPort`(默认 49382,见 `node.json`) | 中继节点(`osmium-relay`) | — | 不开放 | 中继管理端口,仅在**中继容器内** 127.0.0.1 监听,不映射宿主机;与门户的 `PORTAL_PORT` 互不冲突,用 `docker exec` 访问 |
 
-> 以上端口均为 **TCP**,无需放行 UDP。
+> 主站与中继的公网用户端口都需要放行TCP。使用HTTP/3时，还需放行对应端口的UDP。
 
 ### 部署步骤
 
@@ -91,7 +110,7 @@ openssl rand -hex 48
 
 - `DOMAIN`:你的域名(证书 SAN 须包含该域名),如 `osmium.example.com`
 - `GEETEST_CAPTCHA_ID` / `GEETEST_CAPTCHA_KEY`:门户登录/注册必需的极验人机验证(geetest.com 免费申请);未配置时登录接口返回 503、登录按钮不可用
-- 端口:所有端口集中在 .env 的「端口与绑定」一节(默认 443/49382/49383),仅控制宿主机映射,容器内端口保持默认不动
+- 端口请按[中继端口怎么填](#中继端口怎么填)核对。主站和门户使用各自的公网端口。
 - 注册策略:门户默认关闭网页注册;推荐用仓库自带的本地预置工具创建账号,跳过注册环节(见第 7 步),如确需网页注册,开启 `OSMIUM_REGISTRATION_ENABLED=true`(见[配置参数说明](#配置参数说明));两种方式登录均需已配置极验(见上方必改项)
 
 #### 第 2 步:初始化数据目录
@@ -126,7 +145,7 @@ chmod 644 deploy/data/certs/*.pem   # 中继容器以非 root 运行,证书与�
 
 #### 第 5 步:配置中继控制通道入口
 
-编辑 `deploy/data/server-data/control-origin.json`,把 `address` 改为**服务器公网 IPv4**(内网地址会被服务端拒绝):
+编辑`deploy/data/server-data/control-origin.json`。将`address`设为主服务端的公网IPv4地址，`port`设为主服务端对外提供HTTPS的端口，与`SERVER_PORT`一致。
 
 ```json
 { "address": "203.0.113.10", "port": 443, "ca": "" }
@@ -153,9 +172,9 @@ docker compose logs -f osmium-server
    ```
 
    输出 `account.id` 即创建成功。也可在第 1 步开启 `OSMIUM_REGISTRATION_ENABLED=true` 走网页注册(需配置 Turnstile 密钥)。
-2. 浏览器打开 `https://<域名>:49382`,用邮箱 + 密码登录
-3. 进入「我的节点」→「创建节点」,填写:节点名称、公网 IPv4(服务器公网 IP)、管理端口 `49382`、用户端口 `49383`(保持默认;宿主机映射由 .env 的 `RELAY_USER_PORT` 控制)、最高上行/下行带宽
-4. 创建成功后立即点击「复制节点配置」,把其中的 `id` 与 `password` 填入 `deploy/data/relay-data/node.json`,`ip`、端口与门户登记保持一致
+2. 打开`https://<域名>:<PORTAL_PORT>`并登录，门户端口默认为49382。
+3. 在「我的节点」中点击「创建节点」。填写节点名称、公网IPv4、管理端口、上行和下行带宽。公网用户端口填写`RELAY_USER_PORT`的值。
+4. 点击「复制节点配置」，将完整配置保存到`deploy/data/relay-data/node.json`。保留平台生成的`userPort`。
 
 #### 第 8 步:启动中继
 
@@ -164,7 +183,7 @@ docker compose up -d osmium-relay
 docker compose logs -f osmium-relay
 ```
 
-日志出现 `Public endpoint verified` 即注册与公网验证通过。
+日志中出现`"operation":"registration"`及`"stage":"verified"`表示注册和公网验证已通过。新版本还会显示公网端口`publicPort`和本机监听端口`listenPort`。
 
 #### 第 9 步:验证
 
@@ -172,11 +191,10 @@ docker compose logs -f osmium-relay
 # 主服务端健康检查(输出 200 即正常;容器内 443 为 HTTPS,故本地探针关闭证书校验)
 docker exec osmium-server node -e "const h=require('node:https');h.get({host:'127.0.0.1',port:443,path:'/health',rejectUnauthorized:false},r=>{console.log(r.statusCode)})"
 
-# 中继健康检查(输出 204 即正常;镜像内未安装 curl)
-docker exec osmium-relay node -e "fetch('http://127.0.0.1:49382/health').then(r => console.log(r.status))"
+docker exec osmium-relay node src/node.mjs --health
 ```
 
-门户「我的节点」中节点状态显示「可用」即部署完成。compose 已为两个服务内置健康检查,`docker compose ps` 的 STATUS 列可实时查看(healthy/unhealthy)。
+中继的健康检查退出码为0表示正常。执行`docker compose ps`可查看两个服务的健康状态。
 
 ### 配置参数说明
 
@@ -187,9 +205,10 @@ docker exec osmium-relay node -e "fetch('http://127.0.0.1:49382/health').then(r 
 | `DOMAIN` | 必改 | 服务器域名,证书 SAN 须包含;`PUBLIC_ORIGIN`、`RELAY_MAIN_ORIGIN`、门户地址均由它拼出 |
 | `APP_SECRET` | 必改 | 至少 32 位随机字符;账户会话、节点鉴权、路由签发均依赖它,泄露需更换 |
 | `GEETEST_CAPTCHA_ID` / `GEETEST_CAPTCHA_KEY` | 必改 | 门户登录/注册必需的极验人机验证(geetest.com 免费申请);未配置时登录接口返回 503、登录按钮不可用 |
-| `SERVER_PORT` | `443` | 主服务端 HTTPS 端口(宿主机侧;容器内固定 443);`PUBLIC_ORIGIN`、`RELAY_MAIN_ORIGIN` 由它拼出,改端口只改这一处 |
+| `SERVER_PORT` | `443` | 主服务端的公网HTTPS端口。调整后同步更新`control-origin.json`中的`port`。 |
 | `PORTAL_PORT` | `49382` | 贡献者门户端口(宿主机侧;门户应用固定监听容器内 49382) |
-| `RELAY_USER_PORT` | `49383` | 中继用户端口(宿主机侧;容器内固定 49383,`node.json` 的 `userPort` 保持默认即可) |
+| `RELAY_USER_PORT` | `49383` | 公网用户端口，须与平台登记值及`node.json`的`userPort`一致。 |
+| `RELAY_LISTEN_PORT` | `49383` | 容器内监听端口，映射右侧使用此值。 |
 | `ADMIN_PORT` | `49384` | 管理后台端口(宿主机侧;容器内固定 49384) |
 | `ADMIN_BIND` | `127.0.0.1` | 管理后台绑定地址:默认仅宿主机回环可访问,外部不可达;确需公网访问时改为 `0.0.0.0` |
 | `OSMIUM_REGISTRATION_ENABLED` | 注释(默认关) | 开启后门户允许网页注册新账号;本地预置账号(见部署步骤第 7 步)不受此开关影响 |
@@ -227,7 +246,7 @@ docker exec osmium-relay node -e "fetch('http://127.0.0.1:49382/health').then(r 
 |---|---|---|
 | `"${SERVER_PORT}:443"` | 开放 | 主服务端 HTTPS,宿主机端口取自 .env 的 `SERVER_PORT`,容器内固定 443 |
 | `"${PORTAL_PORT}:49382"` | 开放 | 贡献者门户(容器内固定 49382) |
-| `"${RELAY_USER_PORT}:49383"` | 开放 | 中继用户端口,宿主机端口取自 .env,容器内固定 49383(与 `node.json` 的 `userPort` 一致) |
+| `"${RELAY_USER_PORT}:${RELAY_LISTEN_PORT}"` | 开放 | TCP与UDP分别映射，左侧为公网用户端口，右侧为容器内监听端口。 |
 | `"${ADMIN_BIND}:${ADMIN_PORT}:49384"` | 默认仅回环 | 管理后台:默认绑定 `127.0.0.1`,外部不可达;改 .env 的 `ADMIN_BIND=0.0.0.0` 即公网开放,无需动 compose |
 
 > 中继管理端口未做映射:应用把管理服务绑定在容器内 `127.0.0.1`,宿主机映射无法生效,统一用 `docker exec` 访问。
@@ -240,8 +259,8 @@ docker exec osmium-relay node -e "fetch('http://127.0.0.1:49382/health').then(r 
 | `name` | 节点名称,须与门户登记一致 |
 | `ip` | 节点公网 IPv4,须与门户登记一致 |
 | `hostname` / `ddns` | 使用域名时的替代字段(域名须解析到节点唯一公网 IPv4) |
-| `managementPort` | 管理端口,仅在容器内 127.0.0.1 监听:本机健康检查(`/health`)与凭证轮换(`/control`,凭每次启动随机本地密钥);不对外,用 `docker exec` 访问 |
-| `userPort` | 用户端口,保持默认 `49383`(容器内固定,与 compose 映射一致) |
+| `managementPort` | 管理端口，仅在容器内的`127.0.0.1`监听，不对外开放。 |
+| `userPort` | 客户端访问的公网用户端口，与平台登记值和`RELAY_USER_PORT`一致。 |
 | `password` | 64 位十六进制节点凭证,由门户生成,与 `id` 配套使用 |
 
 #### `server-data/control-origin.json`
@@ -249,33 +268,33 @@ docker exec osmium-relay node -e "fetch('http://127.0.0.1:49382/health').then(r 
 | 字段 | 说明 |
 |---|---|
 | `address` | 中继控制通道实际连接的服务器**公网 IPv4**(内网地址会被拒绝) |
-| `port` | 控制通道端口,默认 `443` |
+| `port` | 主服务端的公网HTTPS端口，与`SERVER_PORT`一致，默认443。 |
 | `ca` | 留空按标准校验证书;自签时填完整证书链做固定 |
 
 ### 常见问题
 
 - **门户显示错误码 CP-503 / 登录按钮灰色**:未配置极验人机验证,在 .env 填入 `GEETEST_CAPTCHA_ID` / `GEETEST_CAPTCHA_KEY` 后重启 osmium-server
 - **门户没有注册入口**:默认关闭网页注册,用 `docker exec -i osmium-server node src/provision-local.mjs contributor` 本地预置账号后登录(见部署步骤第 7 步)
-- **节点一直无法 verified**:核对 `node.json` 的 `id`/`password`/`ip` 与门户生成的一致,`userPort` 与 compose 映射一致;确认 `control-origin.json` 的 `address` 为服务器公网 IPv4
+- **中继无法上线**时，核对[公网端口与容器映射](#中继端口怎么填)，检查`node.json`的接入设置与平台登记是否一致，并确认`control-origin.json`指向主服务端的公网IPv4和HTTPS端口。
 - **节点一直显示测速中**:检查服务器出站 443 可达性,确认 `RELAY_SPEED_PROBES` 端点可用
 - **中继报权限错误**:执行 `chown -R 1000:1000 deploy/data/relay-data`
 - **中继报 cannot read certs/privkey.pem(权限错误)**:执行 `chmod 644 deploy/data/certs/*.pem`,中继容器以非 root 运行,证书须可读
 - **中继与主服务端同机但连不上**:中继经公网连接主服务端,确认服务器能访问自身公网 IP(hairpin),且防火墙放行回环
 - **修改 .env 后不生效**:重新执行 `docker compose up -d` 使容器重建
 - **数据备份**:停止容器后备份整个 `deploy/data/`(主服务端数据在 `server-data/`,中继配置与凭证在 `relay-data/`)
-- **怎么访问管理后台/中继管理端口**:管理后台在宿主机本机访问 `https://127.0.0.1:<ADMIN_PORT>`(HTTPS,与主站共用证书;回环访问时证书不匹配 IP 属正常,忽略警告即可);中继管理端口未映射,用 `docker exec osmium-relay node -e "fetch('http://127.0.0.1:49382/health').then(r => console.log(r.status))"` 访问
+- 管理后台在宿主机本机访问`https://127.0.0.1:<ADMIN_PORT>`。中继健康检查请使用`docker exec osmium-relay node src/node.mjs --health`。
 
 ## 官方社区中继(方式二)
 
-仅部署 `osmium-relay` 一个服务,接入**官方 Osmium 社区**:主服务端与门户由官方运营(osmiumremote.org),节点创建、带宽与配额均在贡献平台管理,无需自建任何服务端组件。
+只部署`osmium-relay`，接入官方社区。通过贡献平台创建节点、管理带宽与配额，无需自建主服务端。
 
-> 原始官方部署文档: https://contrib.osmiumremote.org/deploy 。本节按仓库当前实现整理,与原始文档内容等价;官方文档覆盖 Node.js 与 Docker 两种运行方式,本节仅提供 Docker Compose 方式。
+> 本节适用于Docker Compose。直接使用Node.js或Docker时，请参阅[贡献平台部署指南](https://contrib.osmium.org.cn/deploy)。
 
 ### 架构与网络
 
 ```
-中继    ──wss://api.osmiumremote.org──►   官方主服务端(控制通道,地址由官方下发)
-客户端  ──wss://节点IP:49383──►           osmium-relay(数据中转)
+中继    ──HTTPS/WSS:443──►   官方主服务端（接入地址由官方下发）
+客户端  ──HTTPS:49383────►   osmium-relay（公网用户端口）
 ```
 
 - 中继通过官方主服务端完成节点注册、公网验证与凭证轮换,控制通道地址由官方下发,无需(也不能)自行指定
@@ -286,9 +305,9 @@ docker exec osmium-relay node -e "fetch('http://127.0.0.1:49382/health').then(r 
 - Linux 服务器,公网 IPv4,Docker Engine + Docker Compose v2
 - **一个域名或公网 IPv4**:域名仅 DNS 解析、移除 AAAA 记录,解析到节点唯一公网 IPv4(或直接登记公网 IPv4)
 - **受信任 CA 签发的 TLS 证书**,SAN 须匹配登记的域名或公网 IPv4
-- 已在 [Osmium 贡献平台](https://contrib.osmiumremote.org) 注册账号
+- 已在[Osmium贡献平台](https://contrib.osmium.org.cn)注册账号。
 - 可访问互联网(构建镜像需拉取 npm 依赖;节点需出站访问官方主服务端与测速地址)
-- 防火墙/安全组:放行**用户端口**(默认 49383)入站;**管理端口严禁对公网开放**(仅在容器内 127.0.0.1 监听,不映射宿主机)
+- 防火墙和安全组须放行公网用户端口的TCP入站流量，使用HTTP/3时还需放行同端口的UDP入站流量。管理端口仅在容器内监听，不对公网开放。
 
 ### 部署步骤
 
@@ -296,8 +315,8 @@ docker exec osmium-relay node -e "fetch('http://127.0.0.1:49382/health').then(r 
 
 #### 第 1 步:在贡献平台创建节点
 
-1. 登录 [Osmium 贡献平台](https://contrib.osmiumremote.org),进入「我的节点」
-2. 点击「创建节点」,填写:节点名称、公网 IPv4(或域名/DDNS)、管理端口(如 `49382`)、用户端口(默认 `49383`)、最高上行/下行带宽
+1. 登录[Osmium贡献平台](https://contrib.osmium.org.cn)，进入「我的节点」。
+2. 点击「创建节点」，填写节点名称、公网IPv4或域名、管理端口、上行和下行带宽。公网用户端口填客户端从公网访问的端口，默认49383。
 3. 创建成功后立即点击「复制节点配置」,妥善保存(含 `id` 与 `password`)
 
 #### 第 2 步:复制编排文件并配置环境变量
@@ -307,7 +326,7 @@ cp deploy/compose.community.yaml deploy/compose.yaml   # 编排文件复制为�
 cp deploy/.env.community.example deploy/.env           # 模板复制为实际配置文件(.env 不入版本控制)
 ```
 
-默认无需修改;用户端口与门户登记不一致时,调整 `RELAY_USER_PORT`(仅控制宿主机映射,容器内固定 49383)。
+在`deploy/.env`中将`RELAY_USER_PORT`设为平台登记的公网用户端口。`RELAY_LISTEN_PORT`通常可保留49383。参见[自定义公网端口示例](#中继端口怎么填)。
 
 #### 第 3 步:初始化数据目录并写入节点配置
 
@@ -318,7 +337,7 @@ chmod 700 deploy/data   # 目录内含证书与节点凭证,仅限当前用户�
 chown -R 1000:1000 deploy/data/relay-data
 ```
 
-编辑 `deploy/data/relay-data/node.json`,把第 1 步复制的节点配置填入:`id`、`password`,`ip`(或 `hostname`/`ddns`)、`managementPort`、`userPort` 与门户登记保持一致。字段说明见[完整私有部署](#完整私有部署方式一)的 `node.json` 字段表。
+将第1步复制的完整配置保存到`deploy/data/relay-data/node.json`，保留平台生成的`userPort`和接入地址。
 
 #### 第 4 步:准备 TLS 证书
 
@@ -340,16 +359,15 @@ docker compose up -d --build osmium-relay
 docker compose logs -f osmium-relay
 ```
 
-日志出现 `Public endpoint verified` 即注册与公网验证通过。
+日志中出现`"operation":"registration"`及`"stage":"verified"`表示注册和公网验证已通过。新版本还会显示公网端口`publicPort`和本机监听端口`listenPort`。
 
 #### 第 6 步:验证
 
 ```bash
-# 中继健康检查(输出 204 即正常;镜像内未安装 curl;管理端口用门户登记值,如 49382)
-docker exec osmium-relay node -e "fetch('http://127.0.0.1:49382/health').then(r => console.log(r.status))"
+docker exec osmium-relay node src/node.mjs --health
 ```
 
-贡献平台「我的节点」中节点状态显示「可用」即部署完成。compose 已内置健康检查,`docker compose ps` 的 STATUS 列可实时查看(healthy/unhealthy)。
+健康检查退出码为0表示正常。可执行`docker compose ps`查看容器状态。
 
 ### 配置参数说明
 
@@ -357,13 +375,14 @@ docker exec osmium-relay node -e "fetch('http://127.0.0.1:49382/health').then(r 
 
 | 参数 | 默认值 | 说明 |
 |---|---|---|
-| `RELAY_USER_PORT` | `49383` | 中继用户端口(宿主机侧;容器内固定 49383,`node.json` 的 `userPort` 保持默认即可) |
+| `RELAY_USER_PORT` | `49383` | 公网用户端口，须与平台登记值及`node.json`的`userPort`一致。 |
+| `RELAY_LISTEN_PORT` | `49383` | 容器内监听端口，映射右侧使用此值。 |
 
 #### compose.yaml 内置环境变量(由 compose.community.yaml 复制而来,固定值,无需调整)
 
 | 变量 | 值 | 说明 |
 |---|---|---|
-| `RELAY_MAIN_ORIGIN` | `https://api.osmiumremote.org` | 官方社区主服务端接入地址(固定,勿改动) |
+| `RELAY_MAIN_ORIGIN` | `https://api.osmium.org.cn` | 官方社区中继的接入发现地址。 |
 | `RELAY_CONFIG_FILE` | `/app/data/node.json` | 节点配置文件(容器内路径) |
 | `RELAY_TLS_CERT` / `RELAY_TLS_KEY` | `/app/certs/*.pem` | 中继用户端口证书(容器内路径) |
 | `RELAY_DATA_DIR` | `/app/data` | 由 `Dockerfile.relay` 内置,未在 compose 重复定义 |
@@ -372,18 +391,18 @@ docker exec osmium-relay node -e "fetch('http://127.0.0.1:49382/health').then(r 
 
 | 映射 | 状态 | 说明 |
 |---|---|---|
-| `"${RELAY_USER_PORT}:49383"` | 开放 | 中继用户端口,宿主机端口取自 .env,容器内固定 49383(与 `node.json` 的 `userPort` 一致) |
+| `"${RELAY_USER_PORT}:${RELAY_LISTEN_PORT}"` | 开放 | TCP与UDP分别映射，左侧为公网用户端口，右侧为容器内监听端口。 |
 
 > 中继管理端口未做映射:应用把管理服务绑定在容器内 `127.0.0.1`,宿主机映射无法生效,统一用 `docker exec` 访问。`node.json` 字段说明与完整私有部署一致,见上文表格。
 
 ### 常见问题
 
-- **节点一直无法 verified**:核对 `node.json` 的 `id`/`password`/`ip` 与门户生成的一致;确认证书 SAN 匹配登记的域名或公网 IPv4;确认用户端口已放行,且节点出站公网 IPv4 与登记一致
+- **中继无法上线**时，先核对[公网端口和容器映射](#中继端口怎么填)，再检查防火墙、证书和节点接入设置。
 - **节点一直显示测速中**:检查节点 DNS 解析与出站 HTTPS 可达性
 - **中继报权限错误**:执行 `chown -R 1000:1000 deploy/data/relay-data`
 - **中继报 cannot read certs/privkey.pem(权限错误)**:执行 `chmod 644 deploy/data/certs/*.pem`,中继容器以非 root 运行,证书须可读
 - **修改 .env 后不生效**:重新执行 `docker compose up -d` 使容器重建
-- **怎么访问中继管理端口**:未映射宿主机,用 `docker exec osmium-relay node -e "fetch('http://127.0.0.1:<管理端口>/health').then(r => console.log(r.status))"` 访问
+- 中继管理端口未对外开放。请使用`docker exec osmium-relay node src/node.mjs --health`检查节点状态。
 
 ## 通用说明
 

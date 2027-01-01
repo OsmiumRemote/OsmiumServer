@@ -141,7 +141,7 @@ function drawNodes(nodes, sessions) {
     const card = make("article", undefined, "node"), action = make("button", "移除", "danger");
     const status = [connectionLabel[n.connection], routeLabel(n), tiers[n.tier]].filter(Boolean).join(" / ");
     card.append(make("h3", n.name), make("p", status, n.connection === "online" ? "good" : "muted"),
-      make("p", `${n.hostname ?? n.ip}${n.ddns ? "（DDNS）" : ""} - 管理 ${n.managementPort} - 用户 ${n.userPort}`),
+      make("p", `${n.hostname ?? n.ip}${n.ddns ? "（DDNS）" : ""} - 本机管理 ${n.managementPort} - 公网用户 ${n.userPort}`),
       make("p", `实时用户 ${n.activeUsers} - 今日用户 ${n.dailyUsers} - 本月用户 ${n.monthlyUsers}`),
       make("p", `入口 ${size(n.inBps, "bit/s")} - 出口 ${size(n.outBps, "bit/s")}`),
       make("p", `CPU ${percent(n.cpuPercent)} - 内存 ${percent(n.memoryPercent)}`),
@@ -383,6 +383,11 @@ function submit(id, operation) {
 
 function nodeFormSettings(form) {
   const fields = form.elements;
+  if (fields.managementPort.valueAsNumber === fields.userPort.valueAsNumber) {
+    message(form, "请为本机管理和公网访问设置不同的端口。");
+    fields.userPort.focus();
+    return null;
+  }
   return { name: fields.name.value, ip: fields.ip.value, ddns: fields.ddns.checked,
     managementPort: fields.managementPort.valueAsNumber, userPort: fields.userPort.valueAsNumber,
     uploadLimitMbps: fields.uploadLimitMbps.valueAsNumber, downloadLimitMbps: fields.downloadLimitMbps.valueAsNumber };
@@ -429,6 +434,7 @@ function bindNodeForms() {
   };
   submit("create-form", async (data, form) => {
     const settings = nodeFormSettings(form);
+    if (!settings) return;
     try {
       const proof = await resolveNodeCaptcha("create-captcha");
       currentCredential = await api("nodes", { ...settings, code: data.code, captcha: proof });
@@ -455,7 +461,9 @@ function bindNodeForms() {
   };
   submit("edit-node-form", async (_, form) => {
     const id = selectedNode;
-    const result = await api("nodes/edit", { id, ...nodeFormSettings(form) });
+    const settings = nodeFormSettings(form);
+    if (!settings) return;
+    const result = await api("nodes/edit", { id, ...settings });
     const dialog = get("node-editor");
     if (dialog.open && selectedNode === id) {
       if (result.endpointChanged) {

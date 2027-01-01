@@ -31,8 +31,8 @@
       <ul class="guide-list">
         <li>准备可直达的<strong>公网IPv4</strong>。使用域名时，设置为仅DNS解析，域名须解析到节点唯一的公网IPv4，移除该域名的AAAA记录。</li>
         <li>公网IPv4会变化时，在DNS服务商设置自动更新，并采用该服务商支持的较短TTL。</li>
-        <li>在防火墙和安全组中放行<strong>用户TCP端口</strong>（如<code>49383</code>）。<strong class="danger">管理端口严禁对公网开放</strong>。</li>
-        <li>允许节点访问主服务端（HTTPS）和测速地址。</li>
+        <li>在防火墙和安全组中放行<strong>公网用户端口</strong>的TCP入站流量（默认<code>49383</code>）。使用HTTP/3时还要放行同一端口的UDP入站流量。<strong class="danger">管理端口严禁对公网开放</strong>。</li>
+        <li>允许节点通过HTTPS和WSS访问主服务端（默认端口<code>443</code>），并允许访问测速地址。</li>
         <li>在Linux或Windows上安装<strong>Node.js 24及以上版本</strong>，或使用<strong>Linux Docker</strong>容器运行。</li>
       </ul>
     </section>
@@ -42,6 +42,7 @@
       <ol class="guide-list">
         <li>登录<a href="/">Osmium贡献平台</a>，进入<strong>我的节点</strong>。</li>
         <li>点击<strong>创建节点</strong>，填写节点名称、公网IPv4或域名、管理端口、用户端口、最高上行带宽和最高下行带宽。使用动态DNS域名时勾选<strong>DDNS节点</strong>。</li>
+        <li>用户端口填客户端从公网访问的端口。比如Docker映射为<code>54443:49383</code>时，登记<code>54443</code>。管理端口默认<code>49382</code>，须与公网端口和本机监听端口都不同。</li>
         <li>创建成功后立即点击<strong>复制节点配置</strong>，妥善保存。</li>
         <li>点击<strong>下载部署包</strong>，将<code>osmium-community-relay.tar.gz</code>解压到部署目录。</li>
         <li>在部署目录下创建<code>data</code>目录，将复制的配置保存为<code>data/node.json</code>。</li>
@@ -99,6 +100,8 @@ Get-ScheduledTask -TaskName 'Osmium Community Relay'</code></pre>
       </div>
       <p>两种方式均会在进程异常退出后重启。进程退出原因保存在<code>data/relay-exit.log</code>，Linux也可用<code>journalctl -u osmium-relay.service</code>查看运行日志。</p>
 
+      <p>直接运行时，节点默认监听<code>node.json</code>中的<code>userPort</code>。若路由器将公网端口转发到不同的本机端口，请在<code>.env</code>中将<code>RELAY_LISTEN_PORT</code>设为本机端口，保留<code>userPort</code>的公网值。</p>
+
       <h3>方式B（Linux Docker）</h3>
       <p>将下方配置保存为部署目录下的<code>.env</code>。确保容器内的<code>node</code>用户（<strong>UID 1000</strong>）可读写<code>data</code>目录，并可读取<code>certs</code>目录中的证书和私钥。</p>
       <div class="code-block">
@@ -109,18 +112,23 @@ RELAY_DATA_DIR=/app/data
 RELAY_TLS_CERT=/app/certs/fullchain.pem
 RELAY_TLS_KEY=/app/certs/privkey.pem</code></pre>
       </div>
-      <p>在部署目录中执行以下命令。将两处<code>49383</code>改为登记的<strong>用户端口</strong>，并将挂载源改为宿主机上的绝对路径。</p>
+      <p>将<code>RELAY_USER_PORT</code>改为平台登记的公网用户端口，与<code>node.json</code>的<code>userPort</code>保持一致。<code>RELAY_LISTEN_PORT</code>是容器内监听端口，通常保留<code>49383</code>。请按实际目录修改挂载路径。</p>
       <div class="code-block">
         <div class="code-head"><span>构建镜像并后台启动容器</span><button class="copy-btn" type="button">复制</button></div>
         <pre><code>chown -R 1000:1000 /opt/osmium-relay/data
 chmod 700 /opt/osmium-relay/data
 
+RELAY_USER_PORT=49383
+RELAY_LISTEN_PORT=49383
 docker build -t osmium-community-relay:local .
 docker run -d \
   --name osmium-relay \
   --restart unless-stopped \
   --env-file .env \
-  -p 49383:49383 \
+  -e RELAY_USER_PORT="$RELAY_USER_PORT" \
+  -e RELAY_LISTEN_PORT="$RELAY_LISTEN_PORT" \
+  -p "$RELAY_USER_PORT:$RELAY_LISTEN_PORT/tcp" \
+  -p "$RELAY_USER_PORT:$RELAY_LISTEN_PORT/udp" \
   --mount "type=bind,source=/opt/osmium-relay/data,target=/app/data" \
   --mount "type=bind,source=/opt/osmium-relay/certs,target=/app/certs,readonly" \
   osmium-community-relay:local</code></pre>
@@ -129,14 +137,16 @@ docker run -d \
 
     <section id="step-verify">
       <h2>4、验证与排查</h2>
-      <p>将命令中的管理端口替换为登记的端口，在节点本机执行。使用Docker时，在容器内执行，或用<code>docker logs osmium-relay</code>查看日志。</p>
+      <p>直接运行的节点在部署目录执行下方命令。Docker用户执行<code>docker exec osmium-relay node src/node.mjs --health</code>。</p>
       <div class="code-block">
         <div class="code-head"><span>本机健康检查</span><button class="copy-btn" type="button">复制</button></div>
         <pre><code>node --env-file-if-exists=.env src/node.mjs --health</code></pre>
       </div>
-      <p>确认健康检查命令的退出码为<code>0</code>，并在贡献平台的<strong>我的节点</strong>中确认状态为<strong>可用</strong>。</p>
+      <p>确认健康检查命令的退出码为<code>0</code>，并在贡献平台的<strong>我的节点</strong>中确认节点已上线且可分配。</p>
 
       <dl class="guide-faq">
+        <dt>默认端口可用，改成其他端口后无法上线</dt>
+        <dd>检查平台登记的用户端口、<code>node.json</code>中的<code>userPort</code>、<code>RELAY_USER_PORT</code>和映射左侧的端口是否相同。映射右侧应与<code>RELAY_LISTEN_PORT</code>相同。更新部署包后请重新构建镜像并重建容器，保留原有数据目录。</dd>
         <dt>节点离线或未通过公网验证</dt>
         <dd>检查安全组和防火墙是否放行用户TCP端口，并确认<code>certs/fullchain.pem</code>的SAN匹配已登记的域名或公网IPv4。</dd>
         <dt>连接主服务端被拒绝</dt>
