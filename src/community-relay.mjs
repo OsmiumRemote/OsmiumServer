@@ -775,15 +775,13 @@ export class CommunityRelay {
       local: selection.local ? describe(selection.local) : null };
   }
 
-  startPathProbe(deviceId, ip, web = false, pathKey = ip, sourceIp = ip, legacyMedia = false, allowWss = false) {
-    const now = this.clock();
-    const prior = this.pathProbes.get(deviceId);
-    if (!ip || prior?.sourceIp === sourceIp && now - prior.at < 30_000) return null;
+  pathProbeCandidates(deviceId, ip, web, pathKey, legacyMedia, allowWss, now) {
+    if (!ip) return [];
     const geo = this.geo(ip);
     const preferMainland = geo.country === mainlandChina;
     const nodes = [...this.nodes.values()].filter(state => this.available(state, now) &&
       supportsMedia(state, legacyMedia, allowWss, web) && (!web || state.browserProbe));
-    if (!nodes.length) return null;
+    if (!nodes.length) return [];
     const ranked = nodes.map(state => ({ state, estimate: this.pathHistory.estimate(state, pathKey, geo, now),
       city: Number(sameMainlandCity(geo, state.geo)), province: Number(sameMainlandProvince(geo, state.geo)),
       distance: this.score(state, geo, {}) })).sort((a, b) => Number(a.estimate?.failed ?? false) -
@@ -798,6 +796,37 @@ export class CommunityRelay {
         .digest().readUInt32BE(0) % rest.length;
       candidates.push(rest[index].state);
     }
+    return candidates;
+  }
+
+  diagnosticPage(peer, scope, offset, allowWss) {
+    const now = this.clock();
+    const legacy = peer.info.legacySignal === true;
+    const { ip, pathKey } = this.routingEndpoint(peer);
+    const selected = this.pathProbeCandidates(peer.info.deviceId, ip, false, pathKey, legacy, allowWss, now);
+    const size = 24;
+    const rows = scope === "all" ? this.db.prepare(
+      "SELECT id, name, ip, paused FROM community_nodes ORDER BY id LIMIT ? OFFSET ?"
+    ).all(size + 1, offset) : selected.map(state => state.node);
+    const nodes = rows.slice(0, size).map(row => {
+      const state = this.nodes.get(row.id);
+      const region = locationName(this.geo(row.ip), true) || "";
+      const item = { name: row.name, region, candidate: selected.includes(state) };
+      if (row.paused) return { ...item, status: "paused" };
+      if (!state || !this.connected(state, now)) return { ...item, status: "offline" };
+      if (!this.available(state, now) || !supportsMedia(state, legacy, allowWss, false) ||
+          state.node.ip !== row.ip || !isPublicIPv4(row.ip)) return { ...item, status: "unavailable" };
+      return { ...item, status: "online", url: relayEndpoint(state.node, "video"), address: row.ip };
+    });
+    return { nodes, next: rows.length > size ? offset + size : null };
+  }
+
+  startPathProbe(deviceId, ip, web = false, pathKey = ip, sourceIp = ip, legacyMedia = false, allowWss = false) {
+    const now = this.clock();
+    const prior = this.pathProbes.get(deviceId);
+    if (!ip || prior?.sourceIp === sourceIp && now - prior.at < 30_000) return null;
+    const candidates = this.pathProbeCandidates(deviceId, ip, web, pathKey, legacyMedia, allowWss, now);
+    if (!candidates.length) return null;
     const entries = candidates.map(state => ({
       state, endpoint: this.pathHistory.endpoint(state),
       url: relayEndpoint(state.node, "video", state.legacyMedia && web),

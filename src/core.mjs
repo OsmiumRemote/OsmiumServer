@@ -6162,6 +6162,25 @@ var OsmiumSignalingHub = class extends DurableObject {
         }
         case "relay_route_status":
           return await this._handleRelayRouteStatus(msg, deviceId, now);
+        case "relay_diagnostics_request": {
+          const peer = this.devices.get(deviceId);
+          const { requestId, scope, offset } = msg;
+          if (!peer || peer.ws !== ws || isWebWsSession || peer.info.tokenScope === "web" ||
+              typeof requestId !== "string" || !/^[0-9a-f]{32}$/.test(requestId) ||
+              !["candidates", "all"].includes(scope) || !Number.isSafeInteger(offset) ||
+              offset < 0 || offset > 24 * 255 || offset % 24 || (scope === "candidates" && offset)) break;
+          const reply = { type: "relay_diagnostics", requestId, scope, offset };
+          const community = this.env.COMMUNITY_RELAY;
+          if (!community) return void sendJson(ws, { ...reply, status: "unavailable" });
+          if (scope === "all" && !peer.info.userId) return void sendJson(ws, { ...reply, status: "login" });
+          if (!this._checkIpRate("relay_diag:" + (peer.info.userId || deviceId), 12, 10_000, now).ok ||
+              !this._checkIpRate("relay_diag_ip:" + meta.observedIp, 120, 10_000, now).ok)
+            return void sendJson(ws, { ...reply, status: "busy" });
+          const allowWss = normalizeTransportCaps(msg.transportCaps).includes("community-relay-wss-v1");
+          const page = community.diagnosticPage(peer, scope, offset, allowWss);
+          sendJson(ws, { ...reply, status: "ok", ...page });
+          break;
+        }
         case "relay_path_request":
         case "relay_path_result": {
           const peer = this.devices.get(deviceId);
