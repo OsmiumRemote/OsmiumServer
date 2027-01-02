@@ -17,6 +17,7 @@ function failed(id) {
 const deadline = setTimeout(() => failed('client1'), 30000);
 
 function destination(target) {
+    if (target === 'plugins') return '/plugins';
     if (target === 'suggest') return '/suggest';
     return target === 'mine' || target === true ? '/mine' : '/new';
 }
@@ -45,7 +46,7 @@ window.osmiumFeedbackLogin = async (credential, target) => {
     submitted = true;
     clearTimeout(deadline);
     const next = destination(target);
-    if (next === '/suggest' && size) return failed('client4');
+    if ((next === '/suggest' || next === '/plugins') && size) return failed('client4');
     manual.onclick = () => {
         try { sessionStorage.setItem('feedbackReturn', next); } catch {}
     };

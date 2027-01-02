@@ -20,6 +20,41 @@ x-base: &base
       max-size: 8m
       max-file: "3"
 services:
+  plugins:
+    <<: *base
+    image: osmium/feedback:${PLUGIN_IMAGE:-local}
+    entrypoint: ["/usr/sbin/php-fpm8.3", "-F", "-y", "/opt/feedback/plugin-fpm.conf"]
+    mem_limit: 448m
+    cpus: 0.8
+    pids_limit: 12
+    healthcheck:
+      test: ["CMD", "php", "-r", "exit(file_exists('/ipc/plugins.sock') ? 0 : 1);"]
+      interval: 15s
+      timeout: 4s
+      retries: 3
+  plugin-bot:
+    <<: *base
+    image: osmium/feedback:${PLUGIN_IMAGE:-local}
+    profiles: ["plugin-intake"]
+    entrypoint: ["php", "/opt/feedback/plugin-bot.php"]
+    volumes:
+      - ./data/plugins:/data/plugins
+      - ./plugin-credentials/app.pem:/run/plugin-credentials/app.pem:ro
+      - type: bind
+        source: ./wiki-credentials/github-egress.sock
+        target: /run/wiki-credentials/github-egress.sock
+        read_only: true
+        bind:
+          create_host_path: false
+    mem_limit: 192m
+    cpus: 0.35
+    pids_limit: 6
+    healthcheck:
+      test: ["CMD","php","-r","exit(is_file('/data/plugins/pulse') && filemtime('/data/plugins/pulse') > time()-150 ? 0 : 1);"]
+      interval: 25s
+      timeout: 4s
+      retries: 3
+      start_period: 60s
   catalogue:
     <<: *base
     entrypoint: ["php","/opt/feedback/github-catalogue.php"]

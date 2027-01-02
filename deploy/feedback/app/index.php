@@ -80,6 +80,11 @@ $translations = preg_match('~^/d/[1-9][0-9]{0,11}$~D',$path) ? ' https://transla
 $uploads = $translations ? ' https://github.com/user-attachments/ https://github.com/OsmiumRemote/Osmium/assets/ https://github.com/OsmiumRemote/Osmium/files/ https://user-images.githubusercontent.com https://private-user-images.githubusercontent.com https://github-production-user-asset-6210df.s3.amazonaws.com https://objects.githubusercontent.com' : '';
 header("Content-Security-Policy: default-src 'none'; frame-ancestors 'none'; style-src 'self'; script-src 'self'; font-src 'self'; connect-src 'self'".$translations."; img-src 'self' data: blob:".$uploads."; frame-src 'self'; base-uri 'none'; form-action 'self'; object-src 'none'");
 
+if ($path === '/plugins' || $path === '/plugins/' || str_starts_with($path, '/plugins/') ||
+    str_starts_with($path, '/feedback/plugins/')) {
+    require_once __DIR__.'/plugin-routes.php';
+}
+
 if (in_array($method, ['HEAD','GET'], true)) {
     if ($path === '/osmium-ui.js' || preg_match('~^/osmium-ui/(?:de-DE|en-US|es-ES|es-MX|fr-FR|hi-IN|id-ID|it-IT|ja-JP|ko-KR|pt-BR|ru-RU|zh-CN|zh-HK|zh-TW)\.js$~D', $path)) {
         header('Content-Type: text/javascript; charset=utf-8');

@@ -17,7 +17,7 @@ final class GithubActionAuth
         return $binary;
     }
 
-    public static function verify(string $body): array
+    public static function verify(string $body, bool $plugins = false): array
     {
         try {
             $envelope = json_decode($body, true, 4, JSON_THROW_ON_ERROR);
@@ -37,19 +37,26 @@ final class GithubActionAuth
                 throw new FeedbackError(403,'denied');
             }
             $claims = json_decode(self::bytes($p), true, 8, JSON_THROW_ON_ERROR);
-            $audience = 'urn:osmium:feedback:'.hash('sha256', $payload);
+            $repo = $plugins ? 'OsmiumRemote/OsmiumPlugins' : self::REPO;
+            $workflow = $plugins ? $repo.'/.github/workflows/plugins.yml@refs/heads/main' : self::WORKFLOW;
+            $events = $plugins ? ['push','workflow_dispatch'] : ['schedule','workflow_dispatch','push','issues','issue_comment','pull_request_target'];
+            $audience = ($plugins ? 'urn:osmium:plugins:' : 'urn:osmium:feedback:').hash('sha256', $payload);
             if (($claims['iss'] ?? '') !== 'https://token.actions.githubusercontent.com' ||
-                ($claims['aud'] ?? '') !== $audience || ($claims['repository'] ?? '') !== self::REPO ||
-                ($claims['repository_id'] ?? '') !== '1466886638' || ($claims['repository_owner_id'] ?? '') !== '359910785' ||
-                ($claims['workflow_ref'] ?? '') !== self::WORKFLOW || ($claims['ref'] ?? '') !== 'refs/heads/master' ||
-                ($claims['job_workflow_ref'] ?? self::WORKFLOW) !== self::WORKFLOW ||
+                ($claims['aud'] ?? '') !== $audience || ($claims['repository'] ?? '') !== $repo ||
+                ($claims['repository_id'] ?? '') !== ($plugins ? '1521571756' : '1466886638') || ($claims['repository_owner_id'] ?? '') !== '359910785' ||
+                ($claims['workflow_ref'] ?? '') !== $workflow || ($claims['ref'] ?? '') !== ($plugins ? 'refs/heads/main' : 'refs/heads/master') ||
+                ($claims['job_workflow_ref'] ?? $workflow) !== $workflow ||
                 ($claims['runner_environment'] ?? '') !== 'github-hosted' ||
-                !in_array($claims['event_name'] ?? '', ['schedule','workflow_dispatch','push','issues','issue_comment','pull_request_target'],true) ||
+                !in_array($claims['event_name'] ?? '', $events,true) ||
                 !is_int($claims['exp'] ?? null) || !is_int($claims['iat'] ?? null) || !is_int($claims['nbf'] ?? null) ||
                 $claims['exp'] <= $now || $claims['nbf'] > $now+30 || $claims['iat'] > $now+30 ||
                 $claims['iat'] < $now-180 || $claims['exp'] > $claims['iat']+600) throw new FeedbackError(403,'denied');
             $message = json_decode(self::bytes($payload),true,10,JSON_THROW_ON_ERROR);
             if (!is_array($message)) throw new FeedbackError(400,'invalid');
+            if ($plugins && (($claims['repository_visibility'] ?? '') !== 'public' || ($claims['sha'] ?? '') !== ($message['sha'] ?? null) ||
+                ($claims['workflow_sha'] ?? '') !== $claims['sha'] || ($claims['run_id'] ?? '') !== (string)($message['run'] ?? 0))) {
+                throw new FeedbackError(403, 'denied');
+            }
             return [$message, hash('sha256',$token), $claims['exp']];
         } catch (JsonException) {
             throw new FeedbackError(403,'denied');

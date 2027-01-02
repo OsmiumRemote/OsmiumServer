@@ -1165,7 +1165,7 @@ async function start() {
                 target = sessionStorage.getItem('feedbackReturn');
                 sessionStorage.removeItem('feedbackReturn');
             } catch {}
-            if (address.pathname === '/' && /^\/(?:mine|new|suggest|following|featured|mentions|moderation|docs\/|d\/\d+)(?:\?[^#]*)?$/.test(target || '')) {
+            if (address.pathname === '/' && /^\/(?:mine|new|suggest|following|featured|mentions|moderation|plugins|docs\/|d\/\d+)(?:\?[^#]*)?$/.test(target || '')) {
                 location.replace(target);
                 return;
             }

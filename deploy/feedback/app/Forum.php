@@ -234,6 +234,14 @@ final class Forum
         }
     }
 
+    public function pluginDeveloper(array $input): int
+    {
+        $this->validateWrite($_SERVER['HTTP_X_CSRF_TOKEN'] ?? '');
+        $this->rate('plugin', 10, 600);
+        $this->verifyDocumentRequest($input);
+        return (int)$this->actor->id;
+    }
+
     public function write(string $path, array $input): array
     {
         $this->validateWrite($_SERVER['HTTP_X_CSRF_TOKEN'] ?? '');

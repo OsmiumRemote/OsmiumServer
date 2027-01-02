@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<meta name="referrer" content="no-referrer">
+<script src="/osmium-ui.js" data-site="forum"></script>
+<script src="/plugins/theme.js"></script>
+<title data-ui="pluginStore">Osmium</title>
+<link rel="icon" href="/logo.png">
+<link rel="stylesheet" href="/blueaka.css">
+<link rel="stylesheet" href="/scrollbars.css">
+<link rel="stylesheet" href="/credits.css">
+<link rel="stylesheet" href="/plugins/style.css">
+<script src="/plugins/store.js" type="module"></script>
+<script src="/plugins/credits.js" type="module"></script>
+</head>
+<body>
+<header>
+  <a class="brand" href="/plugins"><img width="34" height="34" src="/logo.png" alt="">Osmium <span data-ui="pluginStore"></span></a>
+  <div class="tools">
+    <a href="/" data-ui="community"></a><a href="/docs/" data-ui="markupindex2"></a>
+    <button id="theme"><svg viewBox="0 0 24 24"><path d="M20.7 14.2A9 9 0 0 1 9.8 3.3 9 9 0 1 0 20.7 14.2Z"/></svg><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1 1m12 12 1 1M5 19l1-1M18 6l1-1"/></svg></button>
+  </div>
+</header>
+<aside>
+  <nav>
+    <a href="#explore"><svg viewBox="0 0 24 24"><path d="M3 10V5a2 2 0 0 1 2-2h5v7zm11 0V3h5a2 2 0 0 1 2 2v5zm-11 4h7v7H5a2 2 0 0 1-2-2zm11 0h7v5a2 2 0 0 1-2 2h-5z"/></svg><span data-ui="storeExplore"></span></a>
+    <a href="#developer"><svg viewBox="0 0 24 24"><path d="m7 7-5 5 5 5m10-10 5 5-5 5M14 4l-4 16"/></svg><span data-ui="storeStudio"></span></a>
+    <a href="#review" hidden><svg viewBox="0 0 24 24"><path d="M12 2 3 6v6q0 5 9 10 9-5 9-10V6Zm-4 10 3 3 5-6"/></svg><span data-ui="storeReview"></span></a>
+  </nav>
+  <a class="repository" href="https://github.com/OsmiumRemote/OsmiumPlugins" target="_blank" rel="noopener noreferrer"><svg viewBox="0 0 24 24"><path d="M8 5H4v15h15v-4M11 13l9-9m-7 0h7v7"/></svg>GitHub</a>
+  <div id="profile"></div>
+</aside>
+<main>
+  <section id="view" aria-live="polite"><div class="skeleton"></div></section>
+  <footer><a href="https://beian.miit.gov.cn/" class="filing" target="_blank" rel="noopener noreferrer">吉ICP备2026012278号-2</a></footer>
+</main>
+<dialog id="verification"><div id="captcha"></div><button data-ui="markupindex6"></button></dialog>
+<dialog id="confirm"><h2 data-ui="storeConfirm"></h2><p></p><div class="row"><button data-ui="app186"></button><button class="primary"></button></div></dialog>
+</body>
+</html>

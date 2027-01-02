@@ -1,0 +1,20 @@
+PRAGMA journal_mode=WAL;
+BEGIN IMMEDIATE;
+CREATE TABLE IF NOT EXISTS developers(user INTEGER PRIMARY KEY, created INTEGER NOT NULL DEFAULT(unixepoch()));
+CREATE TABLE IF NOT EXISTS submissions(
+ id INTEGER PRIMARY KEY, user INTEGER NOT NULL, plugin TEXT NOT NULL, repo TEXT NOT NULL, sha TEXT NOT NULL,
+ state TEXT NOT NULL DEFAULT 'queued', pr INTEGER, due INTEGER NOT NULL DEFAULT 0, attempts INTEGER NOT NULL DEFAULT 0,
+ created INTEGER NOT NULL DEFAULT(unixepoch())
+);
+CREATE INDEX IF NOT EXISTS submissions_user ON submissions(user,id);
+CREATE INDEX IF NOT EXISTS submissions_queue ON submissions(state,due);
+CREATE TABLE IF NOT EXISTS versions(
+ digest TEXT PRIMARY KEY, id TEXT NOT NULL, version TEXT NOT NULL, pr INTEGER NOT NULL, metadata TEXT NOT NULL,
+ search TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'review', created INTEGER NOT NULL DEFAULT(unixepoch()),
+ published INTEGER, UNIQUE(id,version)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS one_public_version ON versions(id) WHERE state='live';
+CREATE TABLE IF NOT EXISTS decisions(admin INTEGER NOT NULL,digest TEXT NOT NULL,state TEXT NOT NULL,created INTEGER NOT NULL DEFAULT(unixepoch()));
+CREATE TABLE IF NOT EXISTS uploads(keyhash TEXT PRIMARY KEY, proof TEXT UNIQUE NOT NULL, meta TEXT NOT NULL, expires INTEGER NOT NULL, done INTEGER NOT NULL DEFAULT 0);
+PRAGMA user_version=1;
+COMMIT;
