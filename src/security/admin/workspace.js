@@ -39,7 +39,7 @@ export function mount({ root, state, request, exit }) {
       else link.setAttribute("aria-current", "location");
     }
     item("workspace-title").textContent =
-      { accounts: "贡献者账户", bandwidth: "节点带宽", config: "主服务设置", runtime: "主服务热更新", access: "管理证书" }[selected];
+      { accounts: OsmiumUI.text('markupworkspace3'), bandwidth: OsmiumUI.text('markupworkspace4'), config: OsmiumUI.text('markupworkspace5'), runtime: OsmiumUI.text('markupworkspace6'), access: OsmiumUI.text('markupworkspace7') }[selected];
   }
 
   function showBandwidth() {
@@ -51,9 +51,9 @@ export function mount({ root, state, request, exit }) {
     for (const option of options.children) option.setAttribute("aria-selected", String(option.dataset.id === node.id));
     bandwidthForm.elements.uploadLimitMbps.value = node.uploadLimitMbps;
     bandwidthForm.elements.downloadLimitMbps.value = node.downloadLimitMbps;
-    const rate = (node.outBps / 1_000_000).toLocaleString("zh-CN", { maximumFractionDigits: 2 });
-    const live = node.applied ? "已应用" : node.online ? "待应用" : "节点离线";
-    item("bandwidth-usage").textContent = `当前转发 ${rate} Mbit/s - ${live}`;
+    const rate = (node.outBps / 1_000_000).toLocaleString(OsmiumUI.locale, { maximumFractionDigits: 2 });
+    const live = node.applied ? OsmiumUI.text('workspace1') : node.online ? OsmiumUI.text('workspace2') : OsmiumUI.text('workspace3');
+    item("bandwidth-usage").textContent = OsmiumUI.text('workspace4', rate, live);
   }
 
   function closeOptions(restore = false) {
@@ -118,7 +118,7 @@ export function mount({ root, state, request, exit }) {
       return option;
     }));
     if (nodes.some(node => node.id === previous)) nodePicker.value = previous;
-    item("queue-count").textContent = `当前排队连接 ${result.queueCount}`;
+    item("queue-count").textContent = OsmiumUI.text('workspace5', result.queueCount);
     showBandwidth();
   }
 
@@ -128,7 +128,7 @@ export function mount({ root, state, request, exit }) {
     configInputs = fields.map(field => {
       const label = document.createElement("label");
       const input = document.createElement("input");
-      label.textContent = field.label;
+      label.textContent = OsmiumUI.text(field.key) || field.label;
       const boolean = field.kind === "boolean";
       const numeric = field.kind === "integer" || field.kind === "port";
       input.type = boolean ? "checkbox" : numeric ? "number" : field.kind === "secret" ? "password" : "text";
@@ -147,12 +147,12 @@ export function mount({ root, state, request, exit }) {
       }
       label.append(input);
       if (field.kind === "secret" && field.configured) {
-        input.placeholder = "已配置";
+        input.placeholder = OsmiumUI.text('workspace6');
         const clear = document.createElement("input");
         clear.type = "checkbox";
         const clearLabel = document.createElement("label");
         clearLabel.className = "config-toggle";
-        clearLabel.textContent = "清除已保存值";
+        clearLabel.textContent = OsmiumUI.text('workspace7');
         clearLabel.append(clear);
         const wrapper = document.createElement("div");
         wrapper.append(label, clearLabel);
@@ -178,7 +178,7 @@ export function mount({ root, state, request, exit }) {
       await operation();
     } catch (error) {
       if (error.message === "AP-401") exit();
-      else notify(`错误码 ${/^AP-\d{3}$/.test(error?.message) ? error.message : "AP-000"}`, true);
+      else notify(OsmiumUI.text('workspace8', /^AP-\d{3}$/.test(error?.message) ? error.message : "AP-000"), true);
     } finally {
       button.disabled = false;
       if (button.form?.id === "runtime-form") updateRuntimeActions();
@@ -202,7 +202,7 @@ export function mount({ root, state, request, exit }) {
     void perform(event.submitter, async () => {
       await post("bandwidth", { id, uploadLimitMbps, downloadLimitMbps });
       await loadBandwidth();
-      notify("带宽设置已保存");
+      notify(OsmiumUI.text('workspace9'));
     });
   };
   configLink.onclick = event => {
@@ -218,32 +218,30 @@ export function mount({ root, state, request, exit }) {
     runtimeForm.querySelector('[value="rollback"]').disabled = !runState?.previous || !["idle", "probation"].includes(runState.phase);
   }
   const events = {
-    baseline: "安装基础版本", checking: "正在验证签名包", canary: "正在小流量验证", switched: "已切换，正在观察",
-    committed: "更新已生效", rejected: "更新未通过检查", automatic_rollback: "自动回退", manual_rollback: "手动回退",
-    restored: "已恢复上次版本", recovered: "已恢复可用版本", uncommitted: "观察期内停机，保留原版本",
-    settings: "配置已更新", settings_rejected: "配置未通过检查", reloaded: "配置已重载", tls_reloaded: "证书已更新",
-    tls_rejected: "证书未通过检查", reload_failed: "重载失败", rollback_failed: "回退失败", started: "运行中",
-    persistence_failed: "持久化失败", health_failed: "健康检查失败"
+    baseline: OsmiumUI.text('workspace10'), checking: OsmiumUI.text('workspace11'), canary: OsmiumUI.text('workspace12'), switched: OsmiumUI.text('workspace13'),
+    committed: OsmiumUI.text('workspace14'), rejected: OsmiumUI.text('workspace15'), automatic_rollback: OsmiumUI.text('workspace16'), manual_rollback: OsmiumUI.text('workspace17'),
+    restored: OsmiumUI.text('workspace18'), recovered: OsmiumUI.text('workspace19'), uncommitted: OsmiumUI.text('workspace20'),
+    settings: OsmiumUI.text('workspace21'), settings_rejected: OsmiumUI.text('workspace22'), reloaded: OsmiumUI.text('workspace23'), tls_reloaded: OsmiumUI.text('workspace24'),
+    tls_rejected: OsmiumUI.text('workspace25'), reload_failed: OsmiumUI.text('workspace26'), rollback_failed: OsmiumUI.text('workspace27'), started: OsmiumUI.text('workspace28'),
+    persistence_failed: OsmiumUI.text('workspace29'), health_failed: OsmiumUI.text('workspace30')
   };
   async function loadRuntime() {
     clearTimeout(refreshTimer);
     const info = await (await request("/api/runtime")).json();
     if (!root.isConnected || item("runtime").hidden) return;
     const { metrics, config, phase } = info;
-    item("runtime-version").textContent = "当前版本 " + info.current.slice(0, 12) +
-      (info.previous ? "  上一版 " + info.previous.slice(0, 12) : "");
-    item("runtime-phase").textContent = (info.signatureReady ? "" : "未设置验签公钥 - ") +
-      (phase === "probation" ? "正在观察，剩余" + info.remaining + "秒" :
-        phase === "rolling_back" ? "正在回退" : events[info.lastEvent] ?? info.lastEvent);
-    item("runtime-metrics").textContent = "在线设备 " + metrics.devices + " - 远控会话 " + metrics.sessions +
-      " - 在线节点 " + metrics.nodes + " - 请求失败 " + metrics.failures + "/" + metrics.requests;
-    item("runtime-config").textContent = (config.rejected ? "配置有误，沿用上次配置" : "配置修订 " + config.version) +
-      (config.pendingRestart.length ? " - 需重启生效 " + config.pendingRestart.join(", ") : "");
+    item("runtime-version").textContent = OsmiumUI.text('workspace32', info.current.slice(0, 12), info.previous ? ' ' + OsmiumUI.text('workspace31', info.previous.slice(0, 12)) : "");
+    item("runtime-phase").textContent = (info.signatureReady ? "" : OsmiumUI.text('workspace33') + ' ') +
+      (phase === "probation" ? OsmiumUI.text('workspace34', info.remaining) :
+        phase === "rolling_back" ? OsmiumUI.text('workspace35') : events[info.lastEvent] ?? info.lastEvent);
+    item("runtime-metrics").textContent = OsmiumUI.text('workspace36', metrics.devices, metrics.sessions, metrics.nodes, metrics.failures, metrics.requests);
+    item("runtime-config").textContent = (config.rejected ? OsmiumUI.text('workspace37') : OsmiumUI.text('workspace38', config.version)) +
+      (config.pendingRestart.length ? ' ' + OsmiumUI.text('workspace39', config.pendingRestart.join(", ")) : "");
     runState = info;
     updateRuntimeActions();
     item("runtime-events").replaceChildren(...info.events.map(row => {
       const line = document.createElement("p");
-      line.textContent = new Date(row.at).toLocaleString() + " - " + (events[row.kind] ?? row.kind) +
+      line.textContent = new Date(row.at).toLocaleString(OsmiumUI.locale) + " - " + (events[row.kind] ?? row.kind) +
         " - " + row.revision.slice(0, 12) + (row.details ? " - " + row.details : "");
       return line;
     }));
@@ -262,8 +260,8 @@ export function mount({ root, state, request, exit }) {
     event.preventDefault();
     const action = event.submitter.value;
     const file = item("runtime-file").files[0];
-    if (action === "apply" && (!file || file.size > 8 * 1024 * 1024)) return notify("请选择8MB以内的签名包", true);
-    if (action === "rollback" && !confirm("确认回退主服务到上一版？")) return;
+    if (action === "apply" && (!file || file.size > 8 * 1024 * 1024)) return notify(OsmiumUI.text('workspace40'), true);
+    if (action === "rollback" && !confirm(OsmiumUI.text('workspace41'))) return;
     const verification = item("runtime-key").value;
     item("runtime-key").value = "";
     void perform(event.submitter, async () => {
@@ -271,7 +269,7 @@ export function mount({ root, state, request, exit }) {
         "Content-Type": "application/octet-stream", "X-Osmium-Verification": verification
       }, body: action === "apply" ? file : null });
       item("runtime-file").value = "";
-      notify("已提交，请查看运行状态");
+      notify(OsmiumUI.text('workspace42'));
       await loadRuntime();
     });
   };
@@ -290,7 +288,7 @@ export function mount({ root, state, request, exit }) {
     void perform(event.submitter, async () => {
       await post("config", { values, verificationKey });
       await loadConfig();
-      notify("配置已保存并生效");
+      notify(OsmiumUI.text('workspace43'));
     });
   };
   item("create-form").onsubmit = event => {
@@ -301,7 +299,7 @@ export function mount({ root, state, request, exit }) {
       form.elements.password.value = "";
       const { email } = await post("contributors", input);
       form.reset();
-      notify(`已创建 ${email}`);
+      notify(OsmiumUI.text('workspace44', email));
     });
   };
   item("leave").onclick = () => {

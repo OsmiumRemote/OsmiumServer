@@ -3,23 +3,21 @@ import { isIP } from "node:net";
 import { HISTORY_RETENTION_MS, STORAGE_HOT_LIMIT } from "./storage-protocol.mjs";
 import { sqliteTransaction } from "./storage-records.mjs";
 import { locationName, placeName } from "./relay-geo.mjs";
+import { t } from "./i18n.mjs";
 
 const noticeLifetime = 30 * 86400_000;
 const methods = {
-  login: ["邮箱密码", "Email and password"],
-  login_key: ["登录密钥", "Login key"],
-  passkey: ["硬件密钥", "Passkey"],
-  login_2fa: ["两步验证", "Two-factor authentication"],
-  qr_login: ["扫码登录", "QR code"],
-  qr_login_external: ["外部扫码登录", "External QR code"],
-  oauth_google: ["Google登录", "Google"],
-  oauth_github: ["GitHub登录", "GitHub"],
-  oauth_microsoft: ["Microsoft登录", "Microsoft"],
-  oauth_apple: ["Apple登录", "Apple"],
-  oauth_qq: ["QQ登录", "QQ"],
-  oauth_wechat: ["微信登录", "WeChat"],
-  recovery_login: ["保密邮箱验证码", "Recovery email code"]
+  login: "password",
+  login_key: "loginKey",
+  passkey: "passkey",
+  login_2fa: "second",
+  qr_login: "scan",
+  qr_login_external: "scanExternal",
+  oauth_wechat: "wechat",
+  recovery_login: "recovery"
 };
+const providers = new Map([["oauth_google", "Google"], ["oauth_github", "GitHub"],
+  ["oauth_microsoft", "Microsoft"], ["oauth_apple", "Apple"], ["oauth_qq", "QQ"]]);
 
 function canonicalIp(value) {
   if (typeof value !== "string" || value.length > 64) return "";
@@ -55,30 +53,27 @@ function localizedPlace(value) {
   return [...new Set(field(value, 160).split(" / ").map(placeName).filter(Boolean))].join(" / ");
 }
 
-export function qrLoginLocation(relay, address, hint) {
+export function qrLoginLocation(relay, address, hint, language) {
   const ip = canonicalIp(address);
   const place = ip && locationOf(relay, ip).location;
-  return place || localizedPlace(hint) || "未知位置";
+  const previous = hint === t("zh-CN", "placeUnknown") ? "" : localizedPlace(hint);
+  return place || previous || t(language, "placeUnknown");
 }
 
-function render(data, english) {
-  const pick = (zh, en) => english ? en : zh;
-  const index = Number(english);
-  const unknown = pick("未知", "Unknown");
-  const method = Object.hasOwn(methods, data.method) ? methods[data.method][index] : unknown;
+function render(data, language) {
+  const label = key => t(language, key);
+  const unknown = label("unknown");
+  const method = Object.hasOwn(methods, data.method) ? label(methods[data.method]) : providers.get(data.method) ?? unknown;
   const device = [data.device, data.os].filter(Boolean).join(" / ");
-  const line = (label, text) => ({ kind: "paragraph", runs: [{ text: label, bold: true }, { text: text || unknown }] });
+  const line = (key, text) => ({ kind: "paragraph", runs: [{ text: label(key) + "  ", bold: true }, { text: text || unknown }] });
   return [
-    line(pick("登录IP片段　", "IP address  "), data.mask),
-    line(pick("IP归属地　", "Approximate location  "), data.location || localizedPlace(data.places?.[0] || data.places?.[1])),
-    line(pick("网络运营商　", "Network  "), data.network),
-    line(pick("登录方式　", "Sign-in method  "), method + (data.secondFactor ? pick(" + 两步验证", " + two-factor authentication") : "")),
-    line(pick("登录设备　", "Device  "), device),
-    ...(data.deviceId ? [line(pick("设备ID　", "Device ID  "), data.deviceId)] : []),
-    { kind: "paragraph", runs: [{ text: pick(
-      "IP归属地仅供参考。若非本人登录，请在账户与安全中移除陌生设备、更改密码并检查两步验证。",
-      "IP location is approximate. If this was not you, remove unfamiliar devices, change your password and check two-factor authentication in Account & Security."
-    ) }] }
+    line("ip", data.mask),
+    line("area", data.location || localizedPlace(data.places?.[0] || data.places?.[1])),
+    line("isp", data.network),
+    line("method", method + (data.secondFactor ? " + " + label("second") : "")),
+    line("device", device),
+    ...(data.deviceId ? [line("deviceId", data.deviceId)] : []),
+    { kind: "paragraph", runs: [{ text: label("ipAdvice") }] }
   ];
 }
 
@@ -136,16 +131,14 @@ export function openLoginAlerts(db, secret, seal, open) {
   }
 
   function message(uid, row, language, detail = false) {
-    const english = language === "en";
     const summary = {
       id: -row.seq, kind: "login_ip", publishedAt: row.created,
-      title: english ? "Sign-in from a new IP address" : "新IP登录提醒",
-      preview: english ? "Your account was accessed from a new IP address. Review the sign-in details." :
-        "你的账户已从新IP地址登录，请核对登录详情。"
+      title: t(language, "newTitle"),
+      preview: t(language, "newPreview")
     };
     if (!detail) return summary;
     const data = open("login:" + uid + ":" + row.created, Buffer.from(row.ref, "base64url"));
-    return { ...summary, blocks: render(data, english) };
+    return { ...summary, blocks: render(data, language) };
   }
 
   return { record, message, prune: now => expire.run(now - HISTORY_RETENTION_MS) };

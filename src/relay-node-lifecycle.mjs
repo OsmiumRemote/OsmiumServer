@@ -148,7 +148,7 @@ export class RelayNodeLifecycle {
       });
       if (!reserved) continue;
       try {
-        await relay.sendOfflineNotice(node.email, node.name, node.offlineSince);
+        await relay.sendOfflineNotice(node.email, node.name, node.offlineSince, node.owner);
         console.info("[community-relay] Offline notice accepted by SMTP");
       }
       catch (error) {

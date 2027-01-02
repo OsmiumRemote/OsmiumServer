@@ -908,6 +908,27 @@ function http3Edge({ bin, host, port, role, cert, key }) {
   };
 }
 
+function relayPorts(env, config) {
+  const port = (value, name) => {
+    const parsed = typeof value === "string" && /^\d{1,5}$/.test(value) ? Number(value) : value;
+    if (!Number.isInteger(parsed) || parsed < 1 || parsed > 65535) {
+      throw new Error(`Invalid ${name}: expected a port from 1 to 65535`);
+    }
+    return parsed;
+  };
+  const managementPort = port(env.RELAY_MANAGEMENT_PORT ?? config.managementPort, "managementPort");
+  const userPort = port(env.RELAY_USER_PORT ?? config.userPort, "userPort");
+  const listenPort = port(env.RELAY_LISTEN_PORT ?? userPort, "RELAY_LISTEN_PORT");
+  if (env.RELAY_LISTEN_PORT != null && env.RELAY_USER_PORT != null && config.userPort != null &&
+      userPort !== port(config.userPort, "node.json userPort")) {
+    throw new Error("RELAY_USER_PORT and node.json userPort must both match the public port registered in the contributor portal");
+  }
+  if (managementPort === userPort || managementPort === listenPort) {
+    throw new Error("The local management port must differ from both the public user port and the relay listen port");
+  }
+  return { managementPort, userPort, listenPort };
+}
+
 export function startNode(env, update) {
   const main = new URL("/internal/community-relay", env.RELAY_MAIN_ORIGIN);
   if (main.protocol !== "https:" || main.username || main.password) throw new Error("RELAY_MAIN_ORIGIN must use HTTPS");
@@ -921,13 +942,12 @@ export function startNode(env, update) {
     ip: env.RELAY_PUBLIC_IP ?? config.ip,
     hostname: env.RELAY_NODE_HOSTNAME ?? config.hostname,
     ddns: (env.RELAY_NODE_DDNS ?? config.ddns) === "true" || (env.RELAY_NODE_DDNS ?? config.ddns) === true,
-    managementPort: Number(env.RELAY_MANAGEMENT_PORT ?? config.managementPort),
-    userPort: Number(env.RELAY_USER_PORT ?? config.userPort)
+    ...relayPorts(env, config)
   };
   if (!/^[0-9a-f-]{36}$/.test(node.id ?? "") || !node.name ||
-      (node.hostname ? !/^[a-z0-9.-]{1,253}$/.test(node.hostname) : node.ddns || isIP(node.ip) !== 4) ||
-      ![node.managementPort, node.userPort].every(p => Number.isInteger(p) && p > 0 && p <= 65535) ||
-      node.managementPort === node.userPort) throw new Error("Invalid node identity or ports");
+      (node.hostname ? !/^[a-z0-9.-]{1,253}$/.test(node.hostname) : node.ddns || isIP(node.ip) !== 4)) {
+    throw new Error("Invalid node identity");
+  }
 
   const data = resolve(env.RELAY_DATA_DIR ?? "data");
   mkdirSync(data, { recursive: true, mode: 0o700 });
@@ -977,7 +997,7 @@ export function startNode(env, update) {
 
   const tls = () => ({ cert: readFileSync(env.RELAY_TLS_CERT), key: readFileSync(env.RELAY_TLS_KEY), minVersion: "TLSv1.2" });
   const h3 = http3Edge({ bin: env.OSMIUM_HTTP3_BIN, host: env.RELAY_BIND_HOST || "0.0.0.0",
-    port: node.userPort, role: "relay", cert: env.RELAY_TLS_CERT, key: env.RELAY_TLS_KEY });
+    port: node.listenPort, role: "relay", cert: env.RELAY_TLS_CERT, key: env.RELAY_TLS_KEY });
   const user = createSecureServer({ ...tls(), allowHTTP1: true }, (req, res) => {
     req.osmiumH3Address = h3.address(req);
     if (h3.ready && !req.osmiumH3Address) res.setHeader("Alt-Svc", 'h3=":' + node.userPort + '"; ma=600');
@@ -1207,7 +1227,7 @@ export function startNode(env, update) {
             probes = readProbes(msg.probes, endpoint.hostname, publicIp);
             listenersReady ??= Promise.all([
               listen(management, node.managementPort, "127.0.0.1"),
-              listen(user, node.userPort, env.RELAY_BIND_HOST || "0.0.0.0")
+              listen(user, node.listenPort, env.RELAY_BIND_HOST || "0.0.0.0")
             ]);
             await listenersReady;
             h3.start();
@@ -1224,7 +1244,8 @@ export function startNode(env, update) {
             heartbeat = setInterval(beat, 1000);
             void speedTest();
             console.log(JSON.stringify({ level: "info", module: "community-relay", operation: "registration",
-              stage: "verified", requestId, transport: useSocket ? "wss" : "https" }));
+              stage: "verified", requestId, transport: useSocket ? "wss" : "https",
+              publicPort: node.userPort, listenPort: node.listenPort }));
             break;
           case "heartbeat_ack":
             if (verified && heartbeatSentAt.has(msg.seq) && msg.seq > lastAckSeq) {

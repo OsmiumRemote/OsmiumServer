@@ -33,7 +33,7 @@ function asset(source,label = '',image = true) {
     const name = url.pathname.split('/').pop();
     let file = label || (!/^[a-f0-9-]{30,}$/i.test(name) ? name : '');
     try { file=decodeURIComponent(file); } catch {}
-    const title = (isUpload(url) ? 'GitHub附件' : url.hostname) + (file ? ' - ' + file.slice(0,130) : '');
+    const title = (isUpload(url) ? OsmiumUI.text('githubMd1') : url.hostname) + (file ? ' - ' + file.slice(0,130) : '');
     return '<a class="' + (image ? 'github-image-link' : 'sync-attachment') + '" href="' + escape(href) + '">' + escape(title) + '</a>';
 }
 
@@ -78,18 +78,18 @@ markdown.core.ruler.after('inline','github-tasks',state => {
 
 function codeTools(pre) {
     const name = /^language-([a-z0-9#+._-]{1,28})$/i.exec(pre.firstElementChild?.className || '');
-    const control = el('button','md-copy','复制代码');
+    const control = el('button','md-copy',OsmiumUI.text('githubMd2'));
     control.type = 'button';
     control.onclick = async () => {
         try {
             await navigator.clipboard.writeText(pre.textContent);
-            control.textContent = '已复制';
+            control.textContent = OsmiumUI.text('githubMd3');
         } catch {
-            control.textContent = '请手动复制';
+            control.textContent = OsmiumUI.text('githubMd4');
         }
-        setTimeout(() => { control.textContent='复制代码'; },1800);
+        setTimeout(() => { control.textContent=OsmiumUI.text('githubMd2'); },1800);
     };
-    pre.before(el('div','md-code-tools',el('span','',name?.[1] || '代码'),control));
+    pre.before(el('div','md-code-tools',el('span','',name?.[1] || OsmiumUI.text('githubMd5')),control));
 }
 
 function previewUpload(link,url) {
@@ -98,15 +98,16 @@ function previewUpload(link,url) {
     const likelyImage=/\.(?:gif|png|jpe?g|webp|avif|bmp)$/i.test(url.pathname);
     if (!likelyImage && !link.classList.contains('github-image-link') && !/^\/user-attachments\/assets\/[0-9a-f-]{36}$/i.test(url.pathname)) return;
     const image=el('img');
-    const label=link.textContent.replace(/^GitHub附件\s*-\s*/,'') || 'GitHub图片';
+    const prefix=OsmiumUI.text('githubMd1') + ' - ';
+    const label=(link.textContent.startsWith(prefix) ? link.textContent.slice(prefix.length) : link.textContent) || OsmiumUI.text('githubMd6');
     const open=el('button','markdown-picture skeleton',image);
     open.type='button';
-    open.setAttribute('aria-label','放大查看图片 - '+label);
+    open.setAttribute('aria-label',OsmiumUI.text('githubMd7', label));
     open.setAttribute('aria-busy','true');
     const box=el('span','markdown-upload',open);
     link.replaceWith(box);
     link.className='markdown-original';
-    link.textContent='查看原图';
+    link.textContent=OsmiumUI.text('githubMd8');
     box.append(link);
     image.alt=label;
     image.referrerPolicy='no-referrer';
@@ -120,7 +121,7 @@ function previewUpload(link,url) {
     image.onerror=() => {
         open.remove();
         link.className='sync-attachment';
-        link.textContent='打开GitHub附件 - '+label;
+        link.textContent=OsmiumUI.text('githubMd9', label);
     };
     image.src=url.href;
 }
@@ -143,7 +144,7 @@ export function renderGithub(text,documents) {
         const url = new URL(href);
         if (isUpload(url)) {
             link.classList.add('sync-attachment');
-            if (link.textContent.trim()===href) link.textContent = '查看GitHub附件';
+            if (link.textContent.trim()===href) link.textContent = OsmiumUI.text('githubMd10');
         }
         link.href = href;
         link.target = '_blank';

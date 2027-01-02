@@ -6,15 +6,15 @@ const parts = [];
 let submitted = false;
 let size = 0;
 
-function failed(text) {
+function failed(id) {
     submitted = true;
     parts.length = 0;
-    message.textContent = text;
+    OsmiumUI.ready.then(() => { message.textContent = OsmiumUI.text(id); });
     document.getElementById('progress').hidden = true;
     manual.hidden = false;
 }
 
-const deadline = setTimeout(() => failed('请从客户端重新打开反馈，或使用Osmium Web登录。'), 30000);
+const deadline = setTimeout(() => failed('client1'), 30000);
 
 function destination(target) {
     if (target === 'suggest') return '/suggest';
@@ -31,10 +31,10 @@ window.osmiumFeedbackManual = target => {
 
 window.osmiumFeedbackChunk = value => {
     if (submitted) return;
-    if (typeof value !== 'string' || value.length > 262144) return failed('日志传输失败，请重试。');
+    if (typeof value !== 'string' || value.length > 262144) return failed('client2');
     const raw = atob(value);
     size += raw.length;
-    if (size > 10000000) return failed('所选日志合计超过10MB，请减少选择后重试。');
+    if (size > 10000000) return failed('client3');
     const buffer = new Uint8Array(raw.length);
     for (let i = 0; i < raw.length; i++) buffer[i] = raw.charCodeAt(i);
     parts.push(buffer);
@@ -45,14 +45,15 @@ window.osmiumFeedbackLogin = async (credential, target) => {
     submitted = true;
     clearTimeout(deadline);
     const next = destination(target);
-    if (next === '/suggest' && size) return failed('功能建议不附带日志，请从客户端重新进入。');
+    if (next === '/suggest' && size) return failed('client4');
     manual.onclick = () => {
         try { sessionStorage.setItem('feedbackReturn', next); } catch {}
     };
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 110000);
     try {
-        if (size) message.textContent = '正在上传选中的日志';
+        await OsmiumUI.ready;
+        if (size) message.textContent = OsmiumUI.text('client5');
         const [ticket, secret] = credential.split('.');
         const raw = atob(secret.replace(/-/g, '+').replace(/_/g, '/') + '=');
         const key = await crypto.subtle.importKey('raw', Uint8Array.from(raw, ch => ch.charCodeAt(0)),
@@ -64,7 +65,7 @@ window.osmiumFeedbackLogin = async (credential, target) => {
             name: 'AES-GCM', iv, additionalData: new TextEncoder().encode(ticket), tagLength: 128
         }, key, content));
         const proof = btoa(String.fromCharCode(...iv, ...sealed.subarray(size)));
-        const response = await fetch('/feedback/client-session', {
+        const response = await OsmiumUI.request('/feedback/client-session', {
             method: 'POST', credentials: 'same-origin', cache: 'no-store', redirect: 'error',
             headers: {
                 'Content-Type': 'application/octet-stream', 'X-Feedback-Request': '1',
@@ -72,15 +73,15 @@ window.osmiumFeedbackLogin = async (credential, target) => {
             },
             signal: controller.signal, body: sealed.subarray(0, size)
         });
-        if (response.status === 413) return failed('所选日志合计超过10MB，请减少选择后重试。');
+        if (response.status === 413) return failed('client3');
         const result = await response.json();
         if (!response.ok || result.ok !== true) {
-            if (result.error === 'suspended') return failed('该账户已被限制登录反馈社区。');
+            if (result.error === 'suspended') return failed('app48');
             throw new Error();
         }
         location.replace(next);
     } catch {
-        failed(size ? '日志上传未完成，请关闭窗口重试。也可手动登录并直接填写反馈。' : '快捷登录未完成，请重试或手动登录。');
+        failed(size ? 'client6' : 'client7');
     } finally {
         clearTimeout(timeout);
     }

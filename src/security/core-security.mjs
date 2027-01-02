@@ -9,7 +9,7 @@ import { diagnosticLabel, requestFailure } from "../relay-observation.mjs";
 import { acceptedAgreements, consentActions, consentPaths, legalManifest, legalRevision } from "../legal.mjs";
 import { qrLoginLocation } from "../login-alerts.mjs";
 import { readContributorOrigin, readPublicOrigin, readServicePolicy } from "../service-policy.mjs";
-import { REGISTRATION_LIMIT_MESSAGE } from "../registration-quota.mjs";
+import { captchaLanguage, matchLanguage, preferredLanguage, t } from "../i18n.mjs";
 import { passwordMatchesAccount } from "./password-policy.mjs";
 import { openLayoutModeration } from "../layout-exchange/moderation.mjs";
 
@@ -284,12 +284,12 @@ export function createCoreSecurity(dependencies) {
     return `otpauth://totp/${label}?secret=${encodeURIComponent(secretBase32)}&issuer=${encodeURIComponent(issuer)}&algorithm=SHA1&digits=6&period=30`;
   }
 
-  function sanitizeLoginKeyName(raw) {
+  function sanitizeLoginKeyName(raw, language) {
     if (raw !== void 0 && raw !== null && typeof raw !== "string") {
       throw new AppError(400, ERR.INVALID_INPUT);
     }
     const s = typeof raw === "string" ? raw.replace(/[\u0000-\u001F\u007F]/g, "").trim().slice(0, 40) : "";
-    return s || "\u767B\u5F55\u5BC6\u94A5";
+    return s || t(language, "loginKey");
   }
 
   const phoneOs = /^(?:ios|android|harmonyos|ohos)(?:$|\s)/i;
@@ -899,7 +899,7 @@ export function createCoreSecurity(dependencies) {
       ]));
       if (action === "options") {
         const mode = passkeyMode(request, auth.scope, parsed);
-        const name = sanitizeLoginKeyName(parsed.name || "Osmium");
+        const name = sanitizeLoginKeyName(parsed.name || "Osmium", cfg.locale);
         if (!user.password_enc || !user.has_password) throw new AppError(403, ERR.ACCOUNT_PROFILE_INCOMPLETE);
         const password = validatePassword(parsed.password);
         const stored = await decryptField(keys.dataAesKey, user.password_enc, id);
@@ -1188,32 +1188,234 @@ export function createCoreSecurity(dependencies) {
     return JSON.stringify(val).replace(/</g, "\\u003c").replace(/>/g, "\\u003e").replace(/&/g, "\\u0026").replace(/\u2028/g, "\\u2028").replace(/\u2029/g, "\\u2029");
   }
 
+  const incomingActions = new Set(["register_send_code", "reset_send_code", "recovery_login_send_code",
+    "login_2fa_send_code", "login_key_send_code", "change_email_send_code", "set_password_send_code",
+    "bind_recovery_email_send_code", "remove_recovery_email_send_code", "account_lock_send_code", "account_unlock_send_code"]);
+
+  function incomingPage(challengeId, token, session) {
+    const nonce = toBase64Url(randomBytes(16));
+    const address = "verify@mail.osmiumremote.org";
+    const language = matchLanguage(session.language) ?? "zh-CN";
+    const label = key => escapeHtmlAttr(t(language, key));
+    const purpose = t(language, otpPurpose(session.data.purpose));
+    const sender = escapeHtmlAttr(maskEmailForDisplay(session.email));
+    const instructions = label("mailHow").replace("{sender}", () => "<b>" + sender + "</b>");
+    const clientLabels = keys => safeJsonForScript(Object.fromEntries(keys.map(key => [key, t(language, key)])));
+    const html = `<!doctype html>
+<html lang="${language}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>${label("mailCheck")} - Osmium</title>
+<style nonce="${nonce}">
+:root{color-scheme:light dark;--fg:#16202b;--bg:#fff;--sub:#52606f;--accent:#1262a0;--soft:#eef5fb;--error:#b22726}
+@media(prefers-color-scheme:dark){:root{--fg:#f5f6fc;--bg:#1c1d22;--sub:#bec6d1;--accent:#9bccff;--soft:#2b3544;--error:#ffadab}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.55 system-ui,sans-serif}
+main{padding:18px 20px;max-width:450px;margin:auto}h1{font-size:19px;margin:0 0 7px}p{margin:7px 0;color:var(--sub)}
+.row{display:flex;align-items:center;justify-content:space-between;gap:8px;background:var(--soft);margin:9px 0;padding:8px 10px;border-radius:11px}
+b{font-weight:600;overflow-wrap:anywhere;user-select:all}#digits{font:600 24px/1.3 ui-monospace,monospace;letter-spacing:.12em}
+button{cursor:pointer;font:inherit;border:0;color:var(--accent);background:transparent;min-height:36px;max-width:48%;overflow-wrap:anywhere;font-weight:600}
+button:disabled{opacity:.55}#next{background:#1469ad;border-radius:10px;color:white;width:100%;max-width:none;min-height:41px}
+#error{color:var(--error)}#status{font-weight:500}small{color:var(--sub)}[hidden]{display:none!important}
+</style></head><body><main>
+<h1>${escapeHtmlAttr(purpose)}</h1>
+<p>${instructions}</p>
+<div class="row"><b id="receiver">${address}</b><button data-copy="receiver">${label("copyAddress")}</button></div>
+<div class="row"><b id="digits">${session.digits}</b><button data-copy="digits">${label("copyDigits")}</button></div>
+<small>${label("mailCaution")} <span id="remaining"></span></small>
+<p role="status" id="status">${label("waitMail")}</p>
+<p id="error" role="alert" hidden></p>
+<form id="mail" method="post" action="/captcha/${escapeHtmlAttr(challengeId)}/mail">
+<input type="hidden" name="token" value="${escapeHtmlAttr(token)}"><input id="action" type="hidden" name="action" value="status">
+<button id="next" type="submit" disabled>${label("waiting")}</button>
+</form>
+</main><script nonce="${nonce}">
+const form=document.getElementById("mail"), next=document.getElementById("next"), op=document.getElementById("action");
+const info=document.getElementById("status"), error=document.getElementById("error");
+const until=Date.now()+${Math.max(0, session.until - Date.now())};
+const messages=${clientLabels(["empty", "length", "format", "multiple", "wrong"])};
+const ui=${clientLabels(["copied", "holdCopy", "expired", "again", "copyReturn", "gotMail", "retryCaptcha", "retryMail",
+      "notReceived", "waitError", "writeDown", "returnNow"])};
+let done=false, timer, busy=false;
+async function copy(id){
+  const el=document.getElementById(id);
+  try {await navigator.clipboard.writeText(el.textContent);return true;} catch {}
+  const selection=window.getSelection(),range=document.createRange();
+  range.selectNodeContents(el);selection.removeAllRanges();selection.addRange(range);
+  try{return document.execCommand("copy");}catch{return false;}
+}
+document.querySelectorAll("[data-copy]").forEach(btn=>btn.onclick=async()=>{
+  const label=btn.textContent;btn.textContent=await copy(btn.dataset.copy)?ui.copied:ui.holdCopy;
+  setTimeout(()=>btn.textContent=label,1500);
+});
+function expire(){
+  done=true;clearTimeout(timer);next.disabled=true;next.textContent=ui.expired;
+  error.hidden=true;info.textContent=ui.again;
+}
+function clock(){
+  const n=Math.max(0,Math.ceil((until-Date.now())/1000));
+  document.getElementById("remaining").textContent=Math.floor(n/60)+":"+String(n%60).padStart(2,"0");
+  if(!n) expire();
+}
+async function poll(){
+  if(done || busy)return;
+  busy=true;
+  try{
+    const r=await fetch(form.getAttribute("action"),{method:"POST",cache:"no-store",credentials:"omit",body:new URLSearchParams(new FormData(form))});
+    if(r.status===410||r.status===403)return expire();
+    if(!r.ok)throw Error();
+    const state=(await r.json()).data.state;
+    if(done)return;
+    if(state==="verified"){
+      done=true;op.value="finish";next.disabled=false;next.textContent=ui.copyReturn;
+      info.textContent=ui.gotMail;
+    }else if(Object.prototype.hasOwnProperty.call(messages,state)){
+      done=true;op.value="retry";next.disabled=false;next.textContent=ui.retryCaptcha;
+      info.textContent=ui.retryMail;
+      error.textContent=messages[state];error.hidden=false;
+    }else info.textContent=ui.notReceived;
+  }catch{if(!done)info.textContent=ui.waitError;}
+  finally{busy=false;if(!done)timer=setTimeout(poll,3000);}
+}
+form.onsubmit=async e=>{
+  e.preventDefault();if(next.disabled||op.value==="status")return;
+  next.disabled=true;
+  if(op.value==="finish"&&!(await copy("digits"))&&next.dataset.ready!=="1"){
+    info.textContent=ui.writeDown;next.textContent=ui.returnNow;
+    next.dataset.ready="1";next.disabled=false;return;
+  }
+  form.submit();
+};
+clock();setInterval(clock,1000);timer=setTimeout(poll,1500);
+document.addEventListener("visibilitychange",()=>{if(!document.hidden){clearTimeout(timer);poll();}});
+</script></body></html>`;
+    return new Response(html, { headers: {
+      "Content-Type": "text/html; charset=utf-8", "Cache-Control": "private, no-store",
+      "Content-Security-Policy": `default-src 'none'; style-src 'nonce-${nonce}'; script-src 'nonce-${nonce}'; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'`,
+      "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer", "X-Frame-Options": "DENY"
+    } });
+  }
+
+  async function issueIncoming(hub, keys, challenge, session, previous = null) {
+    for (let i = 0; i < 4; i++) {
+      const digits = generateNumericOtp6();
+      if (session.digits === digits) continue;
+      session.digits = digits;
+      const sealed = await encryptField(keys.dataAesKey, JSON.stringify(session), "inbound:" + challenge);
+      const token = hub.env.INBOUND_MAIL.begin(session.email, session.digits, challenge, session.until, sealed, previous);
+      if (token) return incomingPage(challenge, token, session);
+      if (previous && previous.item.until <= Date.now()) break;
+    }
+    return errJson(410, ERR.CHALLENGE_EXPIRED);
+  }
+
+  function finishCaptcha(hub, challengeId, secretHash, outcome, web, language) {
+    const ticket = web ? "" : toBase64Url(randomBytes(24));
+    hub._storeChallengeOutcome(challengeId, secretHash, outcome.status, outcome.body, ticket);
+    if (web) return renderWebCaptchaDonePage({
+      language,
+      ok: outcome.status >= 200 && outcome.status < 300,
+      delivery: outcome.body?.data?.delivery,
+      challengeId
+    });
+    return new Response(null, {
+      status: 303,
+      headers: {
+        Location: "/api/auth/result?ticket=" + encodeURIComponent(ticket),
+        "Cache-Control": "no-store, no-cache, must-revalidate, private",
+        "Referrer-Policy": "no-referrer",
+        "X-Content-Type-Options": "nosniff"
+      }
+    });
+  }
+
+  async function incomingRequest(hub, context, challengeId, retrySubmit) {
+    const { cfg, keys, request, clientIp, now } = context;
+    const mail = hub.env.INBOUND_MAIL;
+    const expired = () => errJson(410, ERR.CHALLENGE_EXPIRED);
+    if (!mail || !hub.policy.sendEmailCodes || !cfg.geetestId || !cfg.geetestKey) return expired();
+    const form = await readFormUrlEncodedBody(request, retrySubmit ? 16384 : 512);
+    const action = retrySubmit ? "retry-submit" : form.get("action");
+    const token = form.get(retrySubmit ? "csrf_token" : "token") || "";
+    hub._preFlightCheck(cfg, "incoming:" + clientIp + ":" + challengeId, 90, 60000, now);
+    const pending = mail.readSession(challengeId, token);
+    if (!pending || pending.item.state === "used") return expired();
+    const state = pending.item.state;
+    if (action === "status") return okJson(ERR.OK, { state }, 200, { "Cache-Control": "private, no-store" });
+    const sql = hub.ctx.storage.sql;
+    const challenge = sql.exec("SELECT action, secret_hash, status, expires_at FROM challenges WHERE id = ?", challengeId).toArray()[0];
+    if (!challenge || challenge.status !== "consumed" || Number(challenge.expires_at) <= now ||
+        !incomingActions.has(challenge.action)) return expired();
+    const session = JSON.parse(await decryptField(keys.dataAesKey, pending.item.sealed, "inbound:" + challengeId));
+    const slot = sql.exec("SELECT code_hash, expires_at FROM otp_codes WHERE scope_key = ?", session.scopeKey).toArray()[0];
+    if (!slot || session.until <= Date.now() || Number(slot.expires_at) <= Date.now() ||
+        !timingSafeEqualStr(slot.code_hash, session.marker)) return expired();
+    if (action === "finish" && state === "verified") {
+      const codeHash = await hmacHex(keys.authPepperKey, session.scopeKey + ":" + session.digits);
+      if (!mail.consume(pending)) return expired();
+      const changed = sql.exec("UPDATE otp_codes SET code_hash = ? WHERE scope_key = ? AND code_hash = ? AND expires_at > ?",
+        codeHash, session.scopeKey, session.marker, Date.now());
+      if (Number(changed.rowsWritten) !== 1) return expired();
+      const data = { ...session.data, expires_in: Math.max(1, Math.floor((slot.expires_at - Date.now()) / 1000)) };
+      return finishCaptcha(hub, challengeId, challenge.secret_hash, { status: 200, body: { ok: true, code: ERR.OK, data } }, session.web, session.language);
+    }
+    if (state === "waiting" || state === "verified" || !["retry", "retry-submit"].includes(action)) {
+      return errJson(403, ERR.FORBIDDEN);
+    }
+    const page = () => renderMinimalGeetestPage({ language: session.language, challengeId, csrfToken: token, captchaId: cfg.geetestId, retry: true });
+    if (!retrySubmit) return page();
+    hub._preFlightCheck(cfg, "captcha_submit:" + clientIp, 60, 15 * 6e4, now);
+    try {
+      await verifyGeetestV4(cfg.geetestId, cfg.geetestKey, {
+        lot_number: form.get("lot_number") || "", captcha_output: form.get("captcha_output") || "",
+        pass_token: form.get("pass_token") || "", gen_time: form.get("gen_time") || ""
+      });
+    } catch { return page(); }
+    return issueIncoming(hub, keys, challengeId, session, pending);
+  }
+
   function renderMinimalGeetestPage({
+    language = "zh-CN",
     challengeId,
     csrfToken,
     captchaId,
-    mode = ""
+    mode = "",
+    incoming = false,
+    retry = false
   }) {
     const nonce = toBase64Url(randomBytes(16));
     const safeChallengeId = escapeHtmlAttr(challengeId);
     const safeCsrfToken = escapeHtmlAttr(csrfToken);
     const safeCaptchaId = safeJsonForScript(captchaId);
     const isWebMode = mode === "web";
+    const label = key => escapeHtmlAttr(t(language, key));
     const html = `<!doctype html>
-<html lang="zh-CN">
+<html lang="${language}">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <link rel="icon" type="image/png" href="/assets/logo.png?v=2">
-<title>Osmium - \u5B89\u5168\u9A8C\u8BC1</title>
+<title>Osmium - ${label("checkTitle")}</title>
 <style nonce="${nonce}">
 html,body{margin:0;padding:0;width:100%;height:100%;display:flex;align-items:center;justify-content:center;background:#fff}
 #gt-box{min-height:44px}
+main{display:grid;gap:18px;justify-items:center;padding:16px;max-width:100%;box-sizing:border-box;font:14px/1.5 system-ui,sans-serif;color:#263247}
+fieldset{display:flex;flex-wrap:wrap;justify-content:center;border:none;background:#eff2f7;padding:4px;border-radius:12px;margin:0;gap:4px}
+fieldset label{position:relative;cursor:pointer}
+fieldset label span{display:block;padding:8px 12px;border-radius:9px}
+fieldset label input{position:absolute;width:1px;height:1px;opacity:0;pointer-events:none}
+fieldset label input:checked+span{color:#1261a1;background:white;box-shadow:0 1px 4px #22335220;font-weight:600}
+fieldset label input:focus-visible+span{outline:2px solid #1261a1}
+p{margin:0;text-align:center}
 </style>
 </head>
 <body>
+<main>
+${incoming ? `<fieldset aria-label="${label("verifyMode")}">
+<label><input form="gt-form" type="radio" name="mail_mode" value="receive" checked><span>${label("receive")}</span></label>
+<label><input form="gt-form" type="radio" name="mail_mode" value="send"><span>${label("send")}</span></label>
+</fieldset>` : ""}
+${retry ? `<p>${label("newDigits")}</p>` : ""}
 <div id="gt-box"></div>
-<form id="gt-form" method="POST" action="/captcha/${safeChallengeId}/submit">
+</main>
+<form id="gt-form" method="POST" action="/captcha/${safeChallengeId}/${retry ? "mail-retry" : "submit"}?locale=${language}">
 <input type="hidden" name="csrf_token" value="${safeCsrfToken}">
 ${isWebMode ? '<input type="hidden" name="mode" value="web">' : ""}
 <input type="hidden" name="lot_number" id="f-lot">
@@ -1226,7 +1428,7 @@ ${isWebMode ? '<input type="hidden" name="mode" value="web">' : ""}
 (function(){
   if(typeof initGeetest4!=='function')return;
   let submitted=false;
-  initGeetest4({captchaId:${safeCaptchaId},product:'float',language:'zho'},function(captcha){
+  initGeetest4({captchaId:${safeCaptchaId},product:'float',language:${safeJsonForScript(captchaLanguage(language))}},function(captcha){
     captcha.onSuccess(function(){
       var r=captcha.getValidate();
       if(submitted||!r||!r.lot_number||!r.captcha_output||!r.pass_token||!r.gen_time)return;
@@ -1270,13 +1472,14 @@ ${isWebMode ? '<input type="hidden" name="mode" value="web">' : ""}
   }
 
   function renderWebCaptchaDonePage({
+    language = "zh-CN",
     ok,
     delivery,
     challengeId = ""
   }) {
     const nonce = toBase64Url(randomBytes(16));
-    const title = ok ? "\u5B89\u5168\u9A8C\u8BC1\u5DF2\u5B8C\u6210" : "\u9A8C\u8BC1\u672A\u901A\u8FC7";
-    const desc = ok ? "\u6B63\u5728\u8FD4\u56DEOsmium Web\uFF0C\u60A8\u53EF\u4EE5\u5173\u95ED\u6B64\u7A97\u53E3" : "\u8BF7\u8FD4\u56DEOsmium Web\u91CD\u8BD5";
+    const title = escapeHtmlAttr(t(language, ok ? "checkDone" : "checkFailed"));
+    const desc = escapeHtmlAttr(t(language, ok ? "returnWeb" : "returnRetry", { app: "Osmium Web" }));
     const statusIconSvg = ok ? `<svg class="icon ok" viewBox="0 0 24 24" width="44" height="44" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M8.5 12.5l2.5 2.5 5-5.5"/></svg>` : `<svg class="icon err" viewBox="0 0 24 24" width="44" height="44" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M15 9l-6 6M9 9l6 6"/></svg>`;
     const payloadJson = safeJsonForScript({
       type: "osmium-captcha-done",
@@ -1285,7 +1488,7 @@ ${isWebMode ? '<input type="hidden" name="mode" value="web">' : ""}
       ok: Boolean(ok)
     });
     const html = `<!doctype html>
-<html lang="zh-CN">
+<html lang="${language}">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
@@ -1448,6 +1651,7 @@ ${statusIconSvg}
   }
 
   function renderQrExternalLandingPage({
+    language,
     valid,
     statusCode = 200,
     reason = "",
@@ -1460,19 +1664,20 @@ ${statusIconSvg}
     const nonce = toBase64Url(randomBytes(16));
     const safeDevice = escapeHtmlAttr(pcDeviceName || "Osmium PC");
     const safeLoc = escapeHtmlAttr(pcLocation || "");
-    const safeReason = escapeHtmlAttr(reason || "\u8BF7\u8FD4\u56DE\u7535\u8111\u7AEF\u5237\u65B0\u4E8C\u7EF4\u7801\u540E\u91CD\u65B0\u626B\u63CF\u3002");
+    const label = (key, params) => escapeHtmlAttr(t(language, key, params));
+    const safeReason = label(reason || "qrRefresh");
     const safeIntentHref = escapeHtmlAttr(androidIntentUrl || appSchemeUrl || "#");
     const safeSchemeHref = escapeHtmlAttr(appSchemeUrl || "#");
     const jsonIntent = safeJsonForScript(androidIntentUrl || "");
     const jsonScheme = safeJsonForScript(appSchemeUrl || "");
-    const metaLine = safeLoc ? `${safeDevice} \xB7 ${safeLoc}` : safeDevice;
+    const metaLine = safeLoc ? `${safeDevice} - ${safeLoc}` : safeDevice;
     const html = `<!doctype html>
-<html lang="zh-CN">
+<html lang="${language}">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <link rel="icon" type="image/png" href="/assets/logo.png?v=2">
-<title>Osmium\u626B\u7801\u767B\u5F55</title>
+<title>Osmium - ${label("scan")}</title>
 <style nonce="${nonce}">
 :root{color-scheme:light;--bg:#ffffff;--text:#1b1b1b;--sub:#5f6368;--divider:rgba(0,0,0,.08);--accent:#0067c0;--accent-hover:#1975c5;--accent-active:#3183ca;--accent-fg:#ffffff;--ctrl-bg:#ffffff;--ctrl-border:rgba(0,0,0,.12);--ctrl-bottom:rgba(0,0,0,.35);--hover:rgba(0,0,0,.038);--pressed:rgba(0,0,0,.065);--err:#c42b1c;--ease:cubic-bezier(.1,.9,.2,1)}
 *{box-sizing:border-box}
@@ -1505,17 +1710,16 @@ h1{margin:0 0 8px;font-size:22px;font-weight:600;line-height:1.3;color:var(--tex
 <span class="brand-name">Osmium</span>
 </div>
 ${valid ? `
-<h1>\u5728Osmium\u4E2D\u786E\u8BA4\u767B\u5F55</h1>
-<p class="desc">\u8BF7\u6253\u5F00Osmium\u5BA2\u6237\u7AEF\u786E\u8BA4\u6B64\u6B21\u767B\u5F55\u8BF7\u6C42\u3002</p>
+<h1>${label("qrConfirm")}</h1>
 <div class="meta"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg><span>${metaLine}</span></div>
 <div class="actions">
-<a id="open-app" class="win-btn accent" href="${safeIntentHref}">\u6253\u5F00Osmium</a>
-<a id="open-scheme" class="win-btn" href="${safeSchemeHref}">\u5907\u7528\u65B9\u5F0F\u6253\u5F00</a>
+<a id="open-app" class="win-btn accent" href="${safeIntentHref}">${label("openApp")}</a>
+<a id="open-scheme" class="win-btn" href="${safeSchemeHref}">${label("openBackup")}</a>
 </div>
-<p class="foot">\u7EA6${Math.max(1, Math.floor(expiresInSec))}\u79D2\u5185\u6709\u6548\uFF0C\u672A\u81EA\u52A8\u8DF3\u8F6C\u8BF7\u70B9\u51FB\u4E0A\u65B9\u6309\u94AE</p>
+<p class="foot">${label("qrTimeout", { seconds: Math.max(1, Math.floor(expiresInSec)) })}</p>
 ` : `
 <svg class="err-icon" viewBox="0 0 24 24" width="40" height="40" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M15 9l-6 6M9 9l6 6"/></svg>
-<h1>\u4E8C\u7EF4\u7801\u5DF2\u5931\u6548</h1>
+<h1>${label("qrExpired")}</h1>
 <p class="desc">${safeReason}</p>
 `}
 </main>
@@ -1603,6 +1807,7 @@ ${valid ? `<script nonce="${nonce}">
   }
 
   function renderOAuthResultPage({
+    language,
     ok,
     provider = "",
     platform = "",
@@ -1612,13 +1817,13 @@ ${valid ? `<script nonce="${nonce}">
     clearBindCookie = false
   }) {
     const nonce = toBase64Url(randomBytes(16));
-    const providerLabel = oauthLabels.get(provider) || "\u8D26\u53F7";
+    const providerLabel = provider === "wechat" ? t(language, "wechat") : oauthLabels.get(provider) || t(language, "account");
     const isBind = intent === "bind";
-    const defaultTitle = isBind ? ok ? `${providerLabel}\u7ED1\u5B9A\u6210\u529F` : `${providerLabel}\u7ED1\u5B9A\u5931\u8D25` : ok ? `${providerLabel}\u767B\u5F55\u6210\u529F` : `${providerLabel}\u767B\u5F55\u5931\u8D25`;
-    const safeTitle = escapeHtmlAttr(defaultTitle);
+    const titleKey = isBind ? (ok ? "bindDone" : "bindError") : (ok ? "signDone" : "signError");
+    const safeTitle = escapeHtmlAttr(t(language, titleKey, { provider: providerLabel }));
     const isWebHint = platform === "web";
     const safeDesc = escapeHtmlAttr(
-      message || (ok ? isWebHint ? "\u8BF7\u8FD4\u56DEOsmium Web\u7EE7\u7EED\u4F7F\u7528" : "\u8BF7\u8FD4\u56DEOsmium\u7EE7\u7EED\u4F7F\u7528" : isWebHint ? "\u8BF7\u8FD4\u56DEOsmium Web\u91CD\u8BD5" : "\u8BF7\u8FD4\u56DEOsmium\u91CD\u8BD5")
+      message || t(language, ok ? "returnContinue" : "returnRetry", { app: isWebHint ? "Osmium Web" : "Osmium" })
     );
     const appReturnUrl = `${QR_APP_SCHEME}://oauth-done?state=${encodeURIComponent(state || "")}&ok=${ok ? "1" : "0"}&intent=${encodeURIComponent(intent || "login")}`;
     const safeReturnHref = escapeHtmlAttr(appReturnUrl);
@@ -1631,7 +1836,7 @@ ${valid ? `<script nonce="${nonce}">
     const isAndroidHint = platform === "android";
     const statusIconSvg = ok ? `<svg class="icon ok" viewBox="0 0 24 24" width="44" height="44" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M8.5 12.5l2.5 2.5 5-5.5"/></svg>` : `<svg class="icon err" viewBox="0 0 24 24" width="44" height="44" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M15 9l-6 6M9 9l6 6"/></svg>`;
     const html = `<!doctype html>
-<html lang="zh-CN">
+<html lang="${language}">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
@@ -1658,7 +1863,7 @@ a:hover{text-decoration:underline}
 ${statusIconSvg}
 <h1>${safeTitle}</h1>
 <p>${safeDesc}</p>
-${isAndroidHint ? `<a href="${safeReturnHref}">\u8FD4\u56DEOsmium</a>` : ""}
+${isAndroidHint ? `<a href="${safeReturnHref}">${escapeHtmlAttr(t(language, "returnApp"))}</a>` : ""}
 </main>
 ${isAndroidHint ? `<script nonce="${nonce}">
 (function(){
@@ -2501,44 +2706,39 @@ ${isAndroidHint ? `<script nonce="${nonce}">
     return Promise.race([promise, timeoutPromise]).finally(() => clearTimeout(timer));
   }
 
-  const OTP_EMAIL_TEMPLATES = {
-    register: ["注册验证码", "完成账号注册"],
-    login_second_factor: ["登录验证码", "完成登录时的二步验证", true],
-    reset: ["密码重置验证码", "重置账号密码", true],
-    lock: ["锁定账号验证码", "锁定账号。锁定后将无法发起远控或修改账号配置，解锁时需要验证邮箱", true],
-    unlock: ["解锁账号验证码", "解除账号锁定", true],
-    change_email: ["换绑邮箱验证码", "更换账号绑定的邮箱", true],
-    set_password: ["设置密码验证码", "设置登录密码", true],
-    login_key: ["登录密钥验证码", "创建登录密钥", true],
-    recovery_login: ["保密邮箱登录验证码", "使用保密邮箱登录", true],
-    bind_recovery_email: ["绑定保密邮箱验证码", "将此邮箱设为保密邮箱"],
-    remove_recovery_email: ["移除保密邮箱验证码", "移除保密邮箱", true],
-    release_login: ["发布平台登录验证码", "登录版本发布平台", true],
-    review_login: ["审核平台登录验证码", "登录审核平台", true],
-    contributor_register: ["贡献者注册验证码", "注册贡献者账号"],
-    contributor_reset: ["贡献者密码重置验证码", "重置贡献者账号密码", true],
-    node_create: ["创建中转节点验证码", "在贡献者平台创建中转节点", true]
-  };
+  const otpPurposes = new Set(["register", "login_second_factor", "reset", "lock", "unlock", "change_email",
+    "set_password", "login_key", "recovery_login", "bind_recovery_email", "remove_recovery_email",
+    "release_login", "review_login", "contributor_register", "contributor_reset", "node_create"]);
 
-  function buildOtpEmailMessage({ appName = "Osmium", purpose, otp, seconds = 600 }) {
-    const brand = String(appName).trim() || "Osmium";
+  function otpPurpose(purpose) {
     const aliases = { reset_password: "reset", lock_account: "lock", unlock_account: "unlock" };
-    const [title, action, sensitive] = OTP_EMAIL_TEMPLATES[aliases[purpose] ?? purpose] ?? OTP_EMAIL_TEMPLATES.register;
-    const duration = seconds < 60 ? `${seconds}秒` : seconds % 60
-      ? `${Math.floor(seconds / 60)}分钟${seconds % 60}秒` : `${seconds / 60}分钟`;
+    const key = aliases[purpose] ?? purpose;
+    return otpPurposes.has(key) ? key : "register";
+  }
+
+  function buildOtpEmailMessage({ appName = "Osmium", purpose, otp, seconds = 600, language }) {
+    const locale = matchLanguage(language) ?? "zh-CN";
+    const brand = String(appName).trim() || "Osmium";
+    const key = otpPurpose(purpose);
+    const sensitive = !["register", "bind_recovery_email", "contributor_register"].includes(key);
+    const formatUnit = (value, unit) => new Intl.NumberFormat(locale, { style: "unit", unit, unitDisplay: "long" }).format(value);
+    const duration = [seconds >= 60 && formatUnit(Math.floor(seconds / 60), "minute"),
+      (seconds < 60 || seconds % 60 !== 0) && formatUnit(seconds % 60, "second")]
+      .filter(Boolean).join(locale.startsWith("zh-") || locale === "ja-JP" ? "" : " ");
+    const description = [t(locale, "codeInstructions")];
+    if (key === "lock") description.push(t(locale, "lockCaution"));
     return renderAccountEmail({
+      language: locale,
       appName: brand,
-      headline: brand + title,
-      description: `请在发起请求的页面输入以下验证码，以${action}。`,
+      headline: brand + " - " + t(locale, key),
+      description: description.join("\n\n"),
       otp,
-      reminder: `验证码在${duration}内有效，请勿向任何人透露。`,
-      safety: sensitive
-        ? "如果你没有发起此操作，请不要输入验证码，并在Osmium中检查账号安全。"
-        : "如果你没有发起此操作，请忽略这封邮件。"
+      reminder: t(locale, "codeExpires", { duration }),
+      safety: t(locale, sensitive ? "safety" : "ignore")
     });
   }
 
-  function renderAccountEmail({ appName = "Osmium", headline, description, subject = headline, otp = "",
+  function renderAccountEmail({ language = "zh-CN", appName = "Osmium", headline, description, subject = headline, otp = "",
     reminder, safety, actionUrl, actionLabel, footer }) {
     const logoCid = `logo-${crypto.randomUUID()}@osmium.org.cn`;
     const paragraphs = String(description).split(/\r?\n\s*\r?\n/).filter(Boolean);
@@ -2552,7 +2752,7 @@ ${isAndroidHint ? `<script nonce="${nonce}">
     const body = [headline, ...paragraphs, otp, reminder, safety,
       link && actionLabel + "\n" + link.href, footer].filter(Boolean).join("\n\n");
     const html = `<!doctype html>
-<html lang="zh-CN">
+<html lang="${language}">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -3064,46 +3264,47 @@ ${footer ? `<p style="margin:34px 0 0;color:#686868;font-size:13px;line-height:1
     return id;
   }
 
-  async function sendCommunityVerification(env, to, code, purpose = "register", receipt) {
+  async function sendCommunityVerification(env, to, code, purpose = "register", receipt, language) {
     const { smtp } = getConfig(env);
     const templates = { register: "contributor_register", password_reset: "contributor_reset", node_create: "node_create" };
-    const message = buildOtpEmailMessage({ purpose: templates[purpose], otp: code });
+    const message = buildOtpEmailMessage({ purpose: templates[purpose], otp: code, language });
     await sendViaConfiguredSmtp(env, smtp, { to, ...message }, receipt);
   }
 
-  async function sendCommunityNotice(env, to, headline, description, actionLabel) {
+  function notificationEmail(language, title, description, actionUrl, action, footer) {
+    const headline = t(language, title);
+    return renderAccountEmail({ language, headline, description, subject: "Osmium - " + headline,
+      actionUrl, actionLabel: action && t(language, action), footer: footer && t(language, footer) });
+  }
+
+  async function sendCommunityNotice(env, to, language, title, description, action) {
     const { smtp } = getConfig(env);
     const origin = readContributorOrigin(env);
     if (origin.protocol !== "https:" || origin.username || origin.password) throw new Error("Invalid contributor portal origin");
     const actionUrl = new URL("/workspace/nodes", origin).href;
-    const message = renderAccountEmail({ headline, description,
-      subject: `Osmium${headline}`, actionUrl, actionLabel,
-      footer: "这是一封由Osmium贡献平台自动发送的通知。" });
+    const message = notificationEmail(language, title, description, actionUrl, action, "noticeFooter");
     await sendViaConfiguredSmtp(env, smtp, { to, ...message });
   }
 
-  async function sendCommunityOfflineNotice(env, to, name, offlineSince) {
-    const time = new Intl.DateTimeFormat("zh-CN", {
+  async function sendCommunityOfflineNotice(env, to, name, offlineSince, language) {
+    const locale = matchLanguage(language) ?? "zh-CN";
+    const time = new Intl.DateTimeFormat(locale, {
       timeZone: "Asia/Shanghai", dateStyle: "long", timeStyle: "medium"
     }).format(offlineSince);
-    await sendCommunityNotice(env, to, "社区中继节点离线提醒",
-      `你的中继节点“${name}”自${time}（北京时间）起持续离线。请在贡献平台查看状态并恢复连接。`, "查看我的节点");
+    await sendCommunityNotice(env, to, locale, "offlineTitle", t(locale, "offlineBody", { name, time }), "myNodes");
   }
 
-  async function sendCommunityUpgradeNotice(env, to, version) {
-    await sendCommunityNotice(env, to, "社区中继节点升级通知",
-      `请将你维护的Osmium社区中继节点升级到${version}。请登录贡献平台，在我的节点下载部署包。更新时请保留原有节点配置、数据和证书，完成后重启中继服务。`, "前往贡献平台");
+  async function sendCommunityUpgradeNotice(env, to, version, language) {
+    const locale = matchLanguage(language) ?? "zh-CN";
+    await sendCommunityNotice(env, to, locale, "upgradeTitle", t(locale, "upgradeBody", { version }), "portal");
   }
 
-  async function sendReleaseEmail(env, to, { code = "", url = "", receipt, review = false }) {
+  async function sendReleaseEmail(env, to, { code = "", url = "", receipt, review = false, language }) {
     const { smtp } = getConfig(env);
-    const message = url ? renderAccountEmail({
-      headline: "版本发布有变更待审批",
-      subject: "Osmium版本发布待审批",
-      description: "协作者提交了一项变更。请登录版本发布平台查看详情，再决定是否批准。",
-      actionUrl: url,
-      actionLabel: "查看待审批变更"
-    }) : buildOtpEmailMessage({ purpose: review ? "review_login" : "release_login", otp: code });
+    const locale = matchLanguage(language) ?? "zh-CN";
+    const message = url
+      ? notificationEmail(locale, "pendingRelease", t(locale, "reviewChanges"), url, "viewChanges")
+      : buildOtpEmailMessage({ purpose: review ? "review_login" : "release_login", otp: code, language: locale });
     await sendViaConfiguredSmtp(env, smtp, { to, ...message }, receipt);
   }
 
@@ -3111,11 +3312,8 @@ ${footer ? `<p style="margin:34px 0 0;color:#686868;font-size:13px;line-height:1
     const cfg = getConfig(env);
     const keys = await getKeyRing(cfg.appSecret);
     const to = validateEmail(await decryptField(keys.dataAesKey, encodedAddress, uid));
-    const message = renderAccountEmail({
-      headline: "有新的键位模板待接收",
-      subject: "Osmium键位模板分享",
-      description: "有人向你分享了一个键位模板。请打开Osmium，进入键位模板的收件箱，查看并确认接收。"
-    });
+    const language = env.LANGUAGE_PREFERENCES?.get("account", uid) ?? "zh-CN";
+    const message = notificationEmail(language, "layoutTitle", t(language, "layoutBody"));
     await sendViaConfiguredSmtp(env, cfg.smtp, { to, ...message });
   }
 
@@ -3583,6 +3781,7 @@ ${footer ? `<p style="margin:34px 0 0;color:#686868;font-size:13px;line-height:1
     }), "osmium:feedback:v1");
     feedbackTickets.set(createHash("sha256").update(ticket).digest("hex"),
       { grant, logs, transfer, platform: parsed.platform, version, expires: now + 90000 });
+    hub.env.LANGUAGE_PREFERENCES?.save("account", row.id, cfg.locale);
     const credential = transfer ? ticket + "." + transfer.key : ticket;
     return okJson(ERR.OK, { ticket: credential, expires_in: 90 }, 200, { "Cache-Control": "private, no-store" });
   }
@@ -3675,10 +3874,9 @@ ${footer ? `<p style="margin:34px 0 0;color:#686868;font-size:13px;line-height:1
     try {
       const to = validateEmail(await decryptField(keys.dataAesKey, owner.email_enc, data.recipient));
       const actionUrl = feedbackOrigin + "/d/" + data.topic + "?post=" + data.post;
-      const description = "你的反馈" + feedbackNumber(data) + "“" + data.title + "”收到了管理员回复。\n\n" + data.text;
-      const message = renderAccountEmail({ headline: "管理员回复了你的反馈",
-        subject: "Osmium反馈有新回复", description,
-        actionUrl, actionLabel: "查看反馈进度", footer: "你收到这封邮件是因为你在Osmium反馈论坛提交了问题。" });
+      const language = env.LANGUAGE_PREFERENCES?.get("account", data.recipient) ?? "zh-CN";
+      const description = t(language, "replyBody", { number: feedbackNumber(data), title: data.title }) + "\n\n" + data.text;
+      const message = notificationEmail(language, "replyTitle", description, actionUrl, "progress", "reason");
       await sendViaConfiguredSmtp(env, cfg.smtp, { to, ...message });
       feedbackMail.get(id).sending = false;
       return okJson(ERR.OK, {});
@@ -3725,10 +3923,9 @@ ${footer ? `<p style="margin:34px 0 0;color:#686868;font-size:13px;line-height:1
     try {
       const to = validateEmail(await decryptField(keys.dataAesKey, user.email_enc, recipient));
       const actionUrl = feedbackOrigin + "/d/" + topic + "?post=" + post;
-      const description = "有人在反馈" + feedbackNumber(data) + "的回复中提到了你。打开反馈社区即可查看这条回复。";
-      const message = renderAccountEmail({ headline: "有人在反馈社区提到了你",
-        subject: "Osmium反馈社区提及提醒", description,
-        actionUrl, actionLabel: "查看回复", footer: "每天最多发送一封提及提醒，其他提及可在消息中心查看。" });
+      const language = env.LANGUAGE_PREFERENCES?.get("account", recipient) ?? "zh-CN";
+      const description = t(language, "mentionPreview", { number: feedbackNumber(data) });
+      const message = notificationEmail(language, "mentionTitle", description, actionUrl, "viewReply", "mentionFooter");
       await sendViaConfiguredSmtp(env, cfg.smtp, { to, ...message });
       feedbackMail.get(id).sending = false;
       return okJson(ERR.OK, { delivered: true });
@@ -4940,7 +5137,8 @@ ${footer ? `<p style="margin:34px 0 0;color:#686868;font-size:13px;line-height:1
       const csrfToken = toBase64Url(randomBytes(24));
       const { secret: challengeSecret, hash: secretHash } = await createPollCredential(
         keys.authPepperKey, action === "qr_create" ? plainPayload.webQrChallenge : null);
-      const payloadEnc = await encryptField(keys.dataAesKey, JSON.stringify(plainPayload), challengeId);
+      const payload = cfg.locale ? { ...plainPayload, requestLocale: cfg.locale } : plainPayload;
+      const payloadEnc = await encryptField(keys.dataAesKey, JSON.stringify(payload), challengeId);
       const expiresAt = now + cfg.ttl.challengeMs;
       this.ctx.storage.sql.exec("DELETE FROM challenges WHERE expires_at <= ?", now);
       this.ctx.storage.sql.exec("DELETE FROM challenge_results WHERE expires_at <= ?", now);
@@ -4959,7 +5157,7 @@ ${footer ? `<p style="margin:34px 0 0;color:#686868;font-size:13px;line-height:1
       return {
         challenge_id: challengeId,
         challenge_secret: challengeSecret,
-        captcha_url: `${base}/captcha/${challengeId}`,
+        captcha_url: base + "/captcha/" + challengeId + (cfg.locale ? "?locale=" + cfg.locale : ""),
         poll_url: `${base}/api/auth/challenge/status?challenge_id=${challengeId}`,
         expires_in: Math.floor(cfg.ttl.challengeMs / 1e3)
       };
@@ -4967,13 +5165,14 @@ ${footer ? `<p style="margin:34px 0 0;color:#686868;font-size:13px;line-height:1
 
     _getPendingChallenge(id, now = Date.now()) {
       const rows = this.ctx.storage.sql.exec(
-        "SELECT id, csrf_token, expires_at FROM challenges WHERE id = ? AND status = 'pending' AND expires_at > ?",
+        "SELECT id, action, csrf_token, expires_at FROM challenges WHERE id = ? AND status = 'pending' AND expires_at > ?",
         id,
         now
       ).toArray();
       if (!rows.length) return null;
       return {
         id: String(rows[0].id),
+        action: String(rows[0].action),
         csrf_token: String(rows[0].csrf_token),
         expires_at: Number(rows[0].expires_at)
       };
@@ -5012,6 +5211,7 @@ ${footer ? `<p style="margin:34px 0 0;color:#686868;font-size:13px;line-height:1
         ok: true,
         action: String(row.action),
         payloadEnc: String(row.payload_enc),
+        expiresAt: Number(row.expires_at),
         secretHash: String(row.secret_hash)
       };
     },
@@ -5303,6 +5503,7 @@ ${footer ? `<p style="margin:34px 0 0;color:#686868;font-size:13px;line-height:1
       if (!this._validateLtokenSession(ltokenInfo.ltoken).ok) {
         return { ok: false, status: 403, code: ERR.FORBIDDEN };
       }
+      this.env.LANGUAGE_PREFERENCES?.save("account", userRow.id, cfg.locale);
       this.ctx.waitUntil(this._broadcastAccountDevicesSync(userRow.id));
       return {
         ok: true,
@@ -5339,10 +5540,22 @@ ${footer ? `<p style="margin:34px 0 0;color:#686868;font-size:13px;line-height:1
       toEmail,
       now = Date.now()
     }) {
+      if (!this.policy.sendEmailCodes) throw new AppError(403, ERR.FORBIDDEN);
+      if (cfg.incoming && this.env.INBOUND_MAIL) {
+        const email = validateEmail(toEmail);
+        const marker = secureRandom(32).toString("hex");
+        const expires = now + cfg.ttl.otpMs;
+        const until = Math.min(expires, cfg.incoming.expiresAt, now + 300000);
+        if (until <= now) throw new AppError(410, ERR.CHALLENGE_EXPIRED);
+        const stored = this._checkCooldownAndStoreOtp(scopeKey, marker, cfg.ttl.otpCooldownMs, expires, now);
+        if (!stored.ok) return { status: 429, body: { ok: false, code: ERR.OTP_COOLDOWN } };
+        const data = { purpose, expires_in: Math.floor(cfg.ttl.otpMs / 1000) };
+        return { status: 200, body: { ok: true, code: ERR.OK, data },
+          incoming: { scopeKey, marker, email, until, data, web: cfg.incoming.web, language: cfg.locale ?? "zh-CN" } };
+      }
       if (!isSmtpConfigured(this.env)) {
         throw new AppError(503, ERR.SMTP_NOT_CONFIGURED);
       }
-      if (!this.policy.sendEmailCodes) throw new AppError(403, ERR.FORBIDDEN);
       const otp = generateNumericOtp6();
       const codeHash = await hmacHex(keys.authPepperKey, `${scopeKey}:${otp}`);
       const otpRes = this._checkCooldownAndStoreOtp(
@@ -5364,6 +5577,7 @@ ${footer ? `<p style="margin:34px 0 0;color:#686868;font-size:13px;line-height:1
       const seconds = Math.floor(cfg.ttl.otpMs / 1000);
       const mail = buildOtpEmailMessage({
         appName: cfg.smtp.fromName,
+        language: cfg.locale,
         purpose,
         otp,
         seconds
@@ -5525,6 +5739,13 @@ ${footer ? `<p style="margin:34px 0 0;color:#686868;font-size:13px;line-height:1
       }
       if (action === "reset_send_code") {
         if (payload.syntheticNotFound) {
+          if (cfg.incoming && payload.confirmEmail) {
+            const hash = await hmacHex(keys.emailHmacKey, payload.confirmEmail);
+            return this._sendOtpEmailAfterCaptcha(cfg, keys, {
+              purpose: action === "reset_send_code" ? "reset" : "recovery_login",
+              scopeKey: "incoming-decoy:" + hash, toEmail: payload.confirmEmail, now
+            });
+          }
           const receipt = this.env.MAIL_RECEIPTS?.issue(Math.floor(cfg.ttl.otpMs / 1000), true);
           if (receipt) this.env.MAIL_RECEIPTS.finish(receipt.id, "closed");
           return {
@@ -5624,6 +5845,13 @@ ${footer ? `<p style="margin:34px 0 0;color:#686868;font-size:13px;line-height:1
       }
       if (action === "recovery_login_send_code") {
         if (payload.syntheticNotFound) {
+          if (cfg.incoming && payload.confirmEmail) {
+            const hash = await hmacHex(keys.emailHmacKey, payload.confirmEmail);
+            return this._sendOtpEmailAfterCaptcha(cfg, keys, {
+              purpose: action === "reset_send_code" ? "reset" : "recovery_login",
+              scopeKey: "incoming-decoy:" + hash, toEmail: payload.confirmEmail, now
+            });
+          }
           const receipt = this.env.MAIL_RECEIPTS?.issue(Math.floor(cfg.ttl.otpMs / 1000), true);
           if (receipt) this.env.MAIL_RECEIPTS.finish(receipt.id, "closed");
           return {
@@ -6186,7 +6414,7 @@ ${footer ? `<p style="margin:34px 0 0;color:#686868;font-size:13px;line-height:1
                 device_name: String(qr.pc_device_name || "Osmium PC"),
                 os_version: String(qr.pc_os_version || "Windows"),
                 ip_masked: maskIpForDisplay(String(qr.pc_ip || "")),
-                ip_location: qrLoginLocation(this.env.COMMUNITY_RELAY, qr.pc_ip, qr.pc_geo),
+                ip_location: qrLoginLocation(this.env.COMMUNITY_RELAY, qr.pc_ip, qr.pc_geo, cfg.locale),
                 login_time: createdAtMs,
                 login_time_iso: new Date(createdAtMs).toISOString()
               }
@@ -6976,6 +7204,7 @@ ${footer ? `<p style="margin:34px 0 0;color:#686868;font-size:13px;line-height:1
       const method = request.method.toUpperCase();
       const clientIp = getClientIp(request);
       const cfg = getConfig(this.env);
+      cfg.locale = preferredLanguage(request, null);
       const keys = await getKeyRing(cfg.appSecret);
       const now = Date.now();
       const isPublicBrowserRoute =
@@ -6997,6 +7226,7 @@ ${footer ? `<p style="margin:34px 0 0;color:#686868;font-size:13px;line-height:1
 
     async _handleRestrictedHttpApi(context) {
       const { request, url, pathname, method, clientIp, cfg, keys, now, legacyClient } = context;
+      const language = cfg.locale ?? "zh-CN";
       if (pathname === "/api/auth/email/delivery") {
         if (method !== "POST") return errJson(405, ERR.INVALID_INPUT);
         this._preFlightCheck(cfg, `mail_receipt:${clientIp}`, 120, 60000, now);
@@ -7017,6 +7247,11 @@ ${footer ? `<p style="margin:34px 0 0;color:#686868;font-size:13px;line-height:1
       }
       if (pathname.startsWith("/captcha/")) {
         const rest = pathname.slice("/captcha/".length);
+        const captchaLocale = matchLanguage(url.searchParams.get("locale")) ?? language;
+        const mailbox = /^([^/]+)\/(mail|mail-retry)$/.exec(rest);
+        if (mailbox && method === "POST") {
+          return incomingRequest(this, context, validateOpaqueId(mailbox[1]), mailbox[2] === "mail-retry");
+        }
         if (rest.endsWith("/submit") && method === "POST") {
           const challengeId = validateOpaqueId(rest.slice(0, -"/submit".length));
           this._preFlightCheck(cfg, `captcha_submit:${clientIp}`, 60, 15 * 6e4, now);
@@ -7036,14 +7271,20 @@ ${footer ? `<p style="margin:34px 0 0;color:#686868;font-size:13px;line-height:1
             });
             const plainJson = await decryptField(keys.dataAesKey, consumed.payloadEnc, challengeId);
             const payload = JSON.parse(plainJson);
-            outcome = await this._executePostCaptchaAction(tracker, cfg, keys, consumed.action, payload);
+            const sending = form.get("mail_mode") === "send";
+            if (sending && (!this.env.INBOUND_MAIL || !incomingActions.has(consumed.action))) {
+              throw new AppError(403, ERR.FORBIDDEN);
+            }
+            const incoming = sending ? { expiresAt: consumed.expiresAt, web: form.get("mode") === "web" } : null;
+            const locale = matchLanguage(payload.requestLocale) ?? cfg.locale;
+            outcome = await this._executePostCaptchaAction(tracker, { ...cfg, locale, incoming }, keys, consumed.action, payload);
           } catch (err) {
             if (err instanceof AppError) {
               const body = {
                 ok: false,
                 code: err.code
               };
-              if (err.code === ERR.REGISTRATION_DAILY_LIMIT) body.message = REGISTRATION_LIMIT_MESSAGE;
+              if (err.code === ERR.REGISTRATION_DAILY_LIMIT) body.message = t(captchaLocale, "regLimit");
               if (err.retryAfterSec > 0) {
                 body.data = {
                   retry_after: Math.max(1, Math.trunc(err.retryAfterSec))
@@ -7069,34 +7310,11 @@ ${footer ? `<p style="margin:34px 0 0;color:#686868;font-size:13px;line-height:1
           if (outcome.status >= 400 && !outcome.body.requestId) {
             outcome.body.requestId = requestFailure("auth", consumed.action, outcome.status, outcome.body.code);
           }
-          const submitMode = String(form.get("mode") || "").trim().toLowerCase();
-          const isWebSubmit = submitMode === "web";
-          const ticket = isWebSubmit ? "" : toBase64Url(randomBytes(24));
-
-          this._storeChallengeOutcome(
-            challengeId,
-            consumed.secretHash,
-            outcome.status,
-            outcome.body,
-            ticket
-          );
-          if (isWebSubmit) {
-            return renderWebCaptchaDonePage({
-              ok: outcome.status >= 200 && outcome.status < 300,
-              delivery: outcome.body?.data?.delivery,
-              challengeId
-            });
+          if (outcome.incoming) {
+            return issueIncoming(this, keys, challengeId, outcome.incoming);
           }
-          const redirectTarget = `/api/auth/result?ticket=${encodeURIComponent(ticket)}`;
-          return new Response(null, {
-            status: 303,
-            headers: {
-              Location: redirectTarget,
-              "Cache-Control": "no-store, no-cache, must-revalidate, private",
-              "Referrer-Policy": "no-referrer",
-              "X-Content-Type-Options": "nosniff"
-            }
-          });
+          const web = String(form.get("mode") || "").trim().toLowerCase() === "web";
+          return finishCaptcha(this, challengeId, consumed.secretHash, outcome, web, captchaLocale);
         }
         if (!rest.includes("/") && method === "GET") {
           const challengeId = validateOpaqueId(rest);
@@ -7107,8 +7325,10 @@ ${footer ? `<p style="margin:34px 0 0;color:#686868;font-size:13px;line-height:1
           const pending = this._getPendingChallenge(challengeId, now);
           if (!pending) return errJson(410, ERR.CHALLENGE_EXPIRED);
           return renderMinimalGeetestPage({
+            language: captchaLocale,
             challengeId: pending.id,
             csrfToken: pending.csrf_token,
+            incoming: Boolean(this.env.INBOUND_MAIL && this.policy.sendEmailCodes && incomingActions.has(pending.action)),
             captchaId: cfg.geetestId,
             mode: (url.searchParams.get("mode") || "").trim().toLowerCase()
           });
@@ -7215,32 +7435,36 @@ ${footer ? `<p style="margin:34px 0 0;color:#686868;font-size:13px;line-height:1
         const verified = await parseAndVerifyQrParams(keys.qrSignKey, url.searchParams, now);
         if (!verified.ok) {
           return renderQrExternalLandingPage({
+            language,
             valid: false,
             statusCode: verified.status === 410 ? 410 : 400,
-            reason: verified.code === ERR.QR_EXPIRED ? "\u4E8C\u7EF4\u7801\u5DF2\u8FC7\u671F\uFF0C\u8BF7\u5728\u7535\u8111\u7AEF\u5237\u65B0\u540E\u91CD\u65B0\u626B\u63CF\u3002" : "\u4E8C\u7EF4\u7801\u65E0\u6548\uFF0C\u8BF7\u626B\u63CF\u7535\u8111\u7AEFOsmium\u663E\u793A\u7684\u767B\u5F55\u4E8C\u7EF4\u7801\u3002"
+            reason: verified.code === ERR.QR_EXPIRED ? "qrRefresh" : "qrInvalid"
           });
         }
         const rows = this.ctx.storage.sql.exec("SELECT * FROM qr_login_sessions WHERE qr_id = ?", verified.qrId).toArray();
         if (!rows.length) {
           return renderQrExternalLandingPage({
+            language,
             valid: false,
             statusCode: 410,
-            reason: "\u4E8C\u7EF4\u7801\u5DF2\u5931\u6548\uFF0C\u8BF7\u5728\u7535\u8111\u7AEF\u5237\u65B0\u540E\u91CD\u65B0\u626B\u63CF\u3002"
+            reason: "qrRefresh"
           });
         }
         const qr = rows[0];
         if (Number(qr.expires_at) <= now || String(qr.status) === "consumed" || String(qr.status) === "confirmed" || String(qr.status) === "cancelled") {
           return renderQrExternalLandingPage({
+            language,
             valid: false,
             statusCode: 410,
-            reason: "\u4E8C\u7EF4\u7801\u5DF2\u5931\u6548\u6216\u5DF2\u4F7F\u7528\uFF0C\u8BF7\u5728\u7535\u8111\u7AEF\u91CD\u65B0\u83B7\u53D6\u4E8C\u7EF4\u7801\u3002"
+            reason: "qrUsed"
           });
         }
         if (!timingSafeEqualStr(String(qr.nonce), verified.nonce) || Number(qr.ts_sec) !== verified.tsSec || Number(qr.exp_sec) !== verified.expSec) {
           return renderQrExternalLandingPage({
+            language,
             valid: false,
             statusCode: 403,
-            reason: "\u4E8C\u7EF4\u7801\u5DF2\u5931\u6548\uFF0C\u8BF7\u5728\u7535\u8111\u7AEF\u5237\u65B0\u540E\u91CD\u65B0\u626B\u63CF\u3002"
+            reason: "qrRefresh"
           });
         }
         const extTsSec = Math.floor(now / 1e3);
@@ -7273,12 +7497,13 @@ ${footer ? `<p style="margin:34px 0 0;color:#686868;font-size:13px;line-height:1
         const appSchemeUrl = `${QR_APP_SCHEME}://qr-login?${qs}`;
         const androidIntentUrl = `intent://qr-login?${qs}#Intent;scheme=${QR_APP_SCHEME};package=${QR_ANDROID_PACKAGE};end`;
         return renderQrExternalLandingPage({
+          language,
           valid: true,
           statusCode: 200,
           appSchemeUrl,
           androidIntentUrl,
           pcDeviceName: String(qr.pc_device_name || "Osmium PC"),
-          pcLocation: qrLoginLocation(this.env.COMMUNITY_RELAY, qr.pc_ip, qr.pc_geo),
+          pcLocation: qrLoginLocation(this.env.COMMUNITY_RELAY, qr.pc_ip, qr.pc_geo, cfg.locale),
           expiresInSec: Math.max(1, Math.floor((Number(qr.expires_at) - now) / 1e3))
         });
       }
@@ -7746,16 +7971,18 @@ ${footer ? `<p style="margin:34px 0 0;color:#686868;font-size:13px;line-height:1
         const lt = (url.searchParams.get("lt") || "").trim();
         if (!OPAQUE_ID_RE.test(state) || !OPAQUE_ID_RE.test(lt)) {
           return renderOAuthResultPage({
+            language,
             ok: false,
-            message: "\u94FE\u63A5\u5DF2\u5931\u6548\uFF0C\u8BF7\u8FD4\u56DEOsmium\u91CD\u8BD5",
+            message: t(language, "linkExpired"),
             clearBindCookie: true
           });
         }
         const rows = this.ctx.storage.sql.exec("SELECT * FROM oauth_login_sessions WHERE state = ?", state).toArray();
         if (!rows.length) {
           return renderOAuthResultPage({
+            language,
             ok: false,
-            message: "\u672C\u6B21\u6388\u6743\u5DF2\u8D85\u65F6\uFF0C\u8BF7\u8FD4\u56DEOsmium\u91CD\u8BD5",
+            message: t(language, "linkTimeout"),
             clearBindCookie: true
           });
         }
@@ -7765,24 +7992,26 @@ ${footer ? `<p style="margin:34px 0 0;color:#686868;font-size:13px;line-height:1
         const platform = resolveOAuthPlatform(sessRow.platform, intent);
         if (Number(sessRow.expires_at) <= now || String(sessRow.status) !== "pending" || Number(sessRow.launched || 0) !== 0) {
           return renderOAuthResultPage({
+            language,
             ok: false,
             provider,
             platform,
             state,
             intent,
-            message: "\u94FE\u63A5\u5DF2\u5931\u6548\uFF0C\u8BF7\u8FD4\u56DEOsmium\u91CD\u8BD5",
+            message: t(language, "linkExpired"),
             clearBindCookie: true
           });
         }
         const actualLtHash = await hmacHex(keys.authPepperKey, lt);
         if (!sessRow.launch_token_hash || !timingSafeEqualStr(String(sessRow.launch_token_hash), actualLtHash)) {
           return renderOAuthResultPage({
+            language,
             ok: false,
             provider,
             platform,
             state,
             intent,
-            message: "\u6388\u6743\u94FE\u63A5\u6821\u9A8C\u5931\u8D25\uFF0C\u8BF7\u8FD4\u56DEOsmium\u91CD\u8BD5",
+            message: t(language, "linkInvalid"),
             clearBindCookie: true
           });
         }
@@ -7800,12 +8029,13 @@ ${footer ? `<p style="margin:34px 0 0;color:#686868;font-size:13px;line-height:1
         const provCfg = getOAuthProviderRuntimeConfig(cfg, provider, callbackOrigin, platform);
         if (!provCfg.configured) {
           return renderOAuthResultPage({
+            language,
             ok: false,
             provider,
             platform,
             state,
             intent,
-            message: "\u6682\u4E0D\u652F\u6301\u8BE5\u65B9\u5F0F\uFF0C\u8BF7\u8FD4\u56DEOsmium\u91CD\u8BD5",
+            message: t(language, "linkUnsupported"),
             clearBindCookie: true
           });
         }
@@ -7818,12 +8048,13 @@ ${footer ? `<p style="margin:34px 0 0;color:#686868;font-size:13px;line-height:1
         );
         if (Number(updLaunch.rowsWritten || 0) === 0) {
           return renderOAuthResultPage({
+            language,
             ok: false,
             provider,
             platform,
             state,
             intent,
-            message: "\u94FE\u63A5\u5DF2\u4F7F\u7528\uFF0C\u8BF7\u8FD4\u56DEOsmium\u91CD\u8BD5",
+            message: t(language, "linkUsed"),
             clearBindCookie: true
           });
         }
@@ -7866,14 +8097,14 @@ ${footer ? `<p style="margin:34px 0 0;color:#686868;font-size:13px;line-height:1
           oauthErr = (url.searchParams.get("error") || "").trim();
         }
         const callbackResult = options => {
-          if (!nativeCallback) return renderOAuthResultPage(options);
+          if (!nativeCallback) return renderOAuthResultPage({ ...options, language });
           return options.ok ? okJson(ERR.OK, { submitted: true }) : errJson(400, ERR.OAUTH_FAILED);
         };
         if (!OPAQUE_ID_RE.test(state) || code.length > (cbProvider === "microsoft" ? 8192 : 2048)) {
           return callbackResult({
             ok: false,
             provider: cbProvider,
-            message: "\u94FE\u63A5\u5DF2\u5931\u6548\uFF0C\u8BF7\u8FD4\u56DEOsmium\u91CD\u8BD5"
+            message: t(language, "linkExpired")
           });
         }
         const rows = this.ctx.storage.sql.exec("SELECT * FROM oauth_login_sessions WHERE state = ?", state).toArray();
@@ -7882,7 +8113,7 @@ ${footer ? `<p style="margin:34px 0 0;color:#686868;font-size:13px;line-height:1
             ok: false,
             provider: cbProvider,
             state,
-            message: "\u672C\u6B21\u6388\u6743\u5DF2\u8D85\u65F6\uFF0C\u8BF7\u8FD4\u56DEOsmium\u91CD\u8BD5"
+            message: t(language, "linkTimeout")
           });
         }
         const sessRow = rows[0];
@@ -7898,7 +8129,7 @@ ${footer ? `<p style="margin:34px 0 0;color:#686868;font-size:13px;line-height:1
             platform,
             state,
             intent,
-            message: "\u94FE\u63A5\u5DF2\u5931\u6548\uFF0C\u8BF7\u8FD4\u56DEOsmium\u91CD\u8BD5",
+            message: t(language, "linkExpired"),
             clearBindCookie: true
           });
         }
@@ -7927,7 +8158,7 @@ ${footer ? `<p style="margin:34px 0 0;color:#686868;font-size:13px;line-height:1
             platform,
             state,
             intent,
-            message: "\u6388\u6743\u4F1A\u8BDD\u6821\u9A8C\u5931\u8D25\uFF0C\u8BF7\u4ECE\u539F\u53D1\u8D77\u6D4F\u89C8\u5668\u91CD\u65B0\u53D1\u8D77\u767B\u5F55",
+            message: t(language, "sessionInvalid"),
             clearBindCookie: true
           });
         }
@@ -7942,7 +8173,7 @@ ${footer ? `<p style="margin:34px 0 0;color:#686868;font-size:13px;line-height:1
             platform,
             state,
             intent,
-            message: "\u94FE\u63A5\u5DF2\u5931\u6548\uFF0C\u8BF7\u8FD4\u56DEOsmium\u91CD\u8BD5",
+            message: t(language, "linkExpired"),
             clearBindCookie: true
           });
         }
@@ -7954,7 +8185,7 @@ ${footer ? `<p style="margin:34px 0 0;color:#686868;font-size:13px;line-height:1
             platform,
             state,
             intent,
-            message: "\u5DF2\u53D6\u6D88\u6388\u6743\uFF0C\u8BF7\u8FD4\u56DEOsmium\u91CD\u8BD5",
+            message: t(language, "authCanceled"),
             clearBindCookie: true
           });
         }
@@ -7967,7 +8198,7 @@ ${footer ? `<p style="margin:34px 0 0;color:#686868;font-size:13px;line-height:1
             platform,
             state,
             intent,
-            message: "\u6682\u4E0D\u652F\u6301\u8BE5\u65B9\u5F0F\uFF0C\u8BF7\u8FD4\u56DEOsmium\u91CD\u8BD5",
+            message: t(language, "linkUnsupported"),
             clearBindCookie: true
           });
         }
@@ -8046,7 +8277,8 @@ ${footer ? `<p style="margin:34px 0 0;color:#686868;font-size:13px;line-height:1
                 bindFailCode,
                 state
               );
-              const bindErrMsg = bindFailCode === ERR.OAUTH_ALREADY_BOUND ? "\u8BE5\u8D26\u53F7\u5DF2\u7ED1\u5B9A\u5176\u4ED6Osmium\u8D26\u53F7" : bindFailCode === ERR.OAUTH_PROVIDER_ALREADY_BOUND ? "\u5F53\u524D\u8D26\u6237\u5DF2\u7ED1\u5B9A\u8BE5\u5E73\u53F0\u8D26\u53F7" : "\u7ED1\u5B9A\u672A\u80FD\u5B8C\u6210\uFF0C\u8BF7\u8FD4\u56DEOsmium\u91CD\u8BD5";
+              const bindErrMsg = t(language, bindFailCode === ERR.OAUTH_ALREADY_BOUND ? "otherAccount" :
+                bindFailCode === ERR.OAUTH_PROVIDER_ALREADY_BOUND ? "alreadyBound" : "bindFailed");
               return callbackResult({
                 ok: false,
                 provider: cbProvider,
@@ -8188,7 +8420,7 @@ ${footer ? `<p style="margin:34px 0 0;color:#686868;font-size:13px;line-height:1
               state,
               intent,
               clearBindCookie: true,
-              message: "该账号的两步验证配置不完整，请联系管理员后重试"
+              message: t(language, "factorIncomplete")
             });
           }
           if (Boolean(userRow.totp_enabled) && userRow.totp_secret_enc) {
@@ -8245,7 +8477,7 @@ ${footer ? `<p style="margin:34px 0 0;color:#686868;font-size:13px;line-height:1
               state,
               intent,
               clearBindCookie: true,
-              message: "\u6388\u6743\u6210\u529F\uFF0C\u8BF7\u8FD4\u56DEOsmium\u8F93\u5165\u4E24\u6B65\u9A8C\u8BC1\u7801\u5B8C\u6210\u767B\u5F55"
+              message: t(language, "authSecond")
             });
           }
           const sessRes = await this._issueSessionForDevice(tracker, cfg, keys, userRow, {
@@ -8269,7 +8501,7 @@ ${footer ? `<p style="margin:34px 0 0;color:#686868;font-size:13px;line-height:1
               state,
               intent,
               clearBindCookie: true,
-              message: "\u5F53\u524D\u65E0\u6CD5\u5B8C\u6210\u767B\u5F55\uFF0C\u8BF7\u8FD4\u56DEOsmium\u67E5\u770B\u8BE6\u60C5"
+              message: t(language, "authFailure")
             });
           }
           const encPayload = await encryptField(keys.dataAesKey, JSON.stringify(sessRes.data), state);
@@ -8312,10 +8544,10 @@ ${footer ? `<p style="margin:34px 0 0;color:#686868;font-size:13px;line-height:1
           const errCode = err instanceof AppError ? err.code : ERR.OAUTH_FAILED;
           this.ctx.storage.sql.exec("UPDATE oauth_login_sessions SET status = 'failed', error_code = ? WHERE state = ?", errCode, state);
           const failMsg = errCode === ERR.TWO_FA_REQUIRED
-            ? "\u8BE5\u90AE\u7BB1\u8D26\u6237\u5DF2\u5F00\u542F\u4E24\u6B65\u9A8C\u8BC1\uFF0C\u8BF7\u5148\u4F7F\u7528\u5BC6\u7801\u767B\u5F55\u540E\u5728\u8D26\u6237\u8BBE\u7F6E\u4E2D\u7ED1\u5B9A"
+            ? t(language, "manualBind")
             : errCode === ERR.ACCOUNT_LOCKED
-            ? "\u8BE5\u90AE\u7BB1\u8D26\u6237\u5DF2\u9501\u5B9A\uFF0C\u65E0\u6CD5\u81EA\u52A8\u5173\u8054"
-            : errCode === ERR.REGISTRATION_DAILY_LIMIT ? REGISTRATION_LIMIT_MESSAGE : "";
+            ? t(language, "locked")
+            : errCode === ERR.REGISTRATION_DAILY_LIMIT ? t(language, "regLimit") : "";
           return callbackResult({
             ok: false,
             provider: cbProvider,
@@ -8437,7 +8669,7 @@ ${footer ? `<p style="margin:34px 0 0;color:#686868;font-size:13px;line-height:1
         this.ctx.storage.sql.exec("DELETE FROM oauth_login_sessions WHERE state = ?", state);
         const errStatus = errCode === ERR.REGISTRATION_DAILY_LIMIT ? 429
           : errCode === ERR.OAUTH_NOT_CONFIGURED ? 503 : errCode === ERR.OAUTH_ALREADY_BOUND || errCode === ERR.OAUTH_PROVIDER_ALREADY_BOUND ? 409 : 400;
-        return errJson(errStatus, errCode);
+        return errJson(errStatus, errCode, {}, undefined, language);
       }
       if (pathname === "/api/auth/oauth/cancel" && method === "POST") {
         this._preFlightCheck(cfg, `oauth_cancel:${clientIp}`, 60, 15 * 6e4, now);
@@ -8659,7 +8891,7 @@ ${footer ? `<p style="margin:34px 0 0;color:#686868;font-size:13px;line-height:1
       }
       if (pathname === "/api/auth/register/send-code" && method === "POST") {
         if (!this.policy.registration || !this.policy.sendEmailCodes) return errJson(403, ERR.FORBIDDEN);
-        if (this.env.REGISTRATION_QUOTA?.exhausted) return errJson(429, ERR.REGISTRATION_DAILY_LIMIT);
+        if (this.env.REGISTRATION_QUOTA?.exhausted) return errJson(429, ERR.REGISTRATION_DAILY_LIMIT, {}, undefined, language);
         this._preFlightCheck(cfg, `auth:${clientIp}`, 30, 15 * 6e4, now);
         const {
           parsed
@@ -8687,7 +8919,7 @@ ${footer ? `<p style="margin:34px 0 0;color:#686868;font-size:13px;line-height:1
       }
       if (pathname === "/api/auth/register/confirm" && method === "POST") {
         if (!registrationEnabled(this.env)) return errJson(403, ERR.FORBIDDEN);
-        if (!this.policy.verifyEmail && this.env.REGISTRATION_QUOTA?.exhausted) return errJson(429, ERR.REGISTRATION_DAILY_LIMIT);
+        if (!this.policy.verifyEmail && this.env.REGISTRATION_QUOTA?.exhausted) return errJson(429, ERR.REGISTRATION_DAILY_LIMIT, {}, undefined, language);
         this._preFlightCheck(cfg, `reg_confirm:${clientIp}`, 20, 15 * 6e4, now);
         const {
           parsed
@@ -8714,7 +8946,7 @@ ${footer ? `<p style="margin:34px 0 0;color:#686868;font-size:13px;line-height:1
         const codeHash = await hmacHex(keys.authPepperKey, `${scopeKey}:${code}`);
         const otpCheck = this._verifyAndConsumeOtp(scopeKey, codeHash, now);
         if (otpCheck.code === ERR.OTP_EXPIRED && this.env.REGISTRATION_QUOTA?.exhausted) {
-          return errJson(429, ERR.REGISTRATION_DAILY_LIMIT);
+          return errJson(429, ERR.REGISTRATION_DAILY_LIMIT, {}, undefined, language);
         }
         if (!otpCheck.ok) return errJson(otpCheck.status, otpCheck.code);
         return await this._completeRegistration(cfg, keys, registration);
@@ -8861,7 +9093,7 @@ ${footer ? `<p style="margin:34px 0 0;color:#686868;font-size:13px;line-height:1
             keys,
             "reset_send_code",
             {
-              syntheticNotFound: true
+              syntheticNotFound: true, confirmEmail
             },
             clientIp,
             now
@@ -10745,7 +10977,7 @@ ${footer ? `<p style="margin:34px 0 0;color:#686868;font-size:13px;line-height:1
                   created_at: Number(r.created_at), last_used_at: Number(r.last_used_at) });
                 continue;
               }
-              let name = "\u767B\u5F55\u5BC6\u94A5";
+              let name = t(cfg.locale, "loginKey");
               try {
                 name = await decryptField(keys.dataAesKey, r.name_enc, auth.userId);
               } catch {}
@@ -10820,7 +11052,7 @@ ${footer ? `<p style="margin:34px 0 0;color:#686868;font-size:13px;line-height:1
           } = await readJsonBody(request, 8192);
           validateAuthBody(parsed, ["code", "name"]);
           const code = validateOtpCode(parsed.code);
-          const keyName = sanitizeLoginKeyName(parsed.name);
+          const keyName = sanitizeLoginKeyName(parsed.name, cfg.locale);
           return await this._withAuthorizedWrite(request, auth, async () => {
             const tracker = new D1UsageTracker();
             try {
@@ -10904,6 +11136,7 @@ ${footer ? `<p style="margin:34px 0 0;color:#686868;font-size:13px;line-height:1
     },
 
     _purgeDeletedAccountInDo(userId, emailHmac) {
+      this.env.LANGUAGE_PREFERENCES?.remove("account", userId);
       this.ctx.storage.sql.exec("DELETE FROM system_kv WHERE k=?", "steam-launch:v1:" + userId);
       this._revokeAllUserLtokens(userId);
       this._deleteAllSeenUserDevices(userId);

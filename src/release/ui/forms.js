@@ -40,5 +40,5 @@ export function details(summary, data) {
 }
 
 export function displayDate(time) {
-  return new Date(time).toLocaleString("zh-CN");
+  return new Date(time).toLocaleString(OsmiumUI.locale);
 }

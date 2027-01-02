@@ -1,9 +1,11 @@
 import { el } from './elements.js';
 
-const services = { google:'Google翻译',memory:'MyMemory' };
+await OsmiumUI.ready;
+
+const services = { google:OsmiumUI.text('translate1'),memory:'MyMemory' };
 const languages = {
-    'zh-CN':'简体中文','zh-TW':'繁体中文',en:'英语',ja:'日语',ko:'韩语',ru:'俄语',fr:'法语',de:'德语',
-    es:'西班牙语',pt:'葡萄牙语',it:'意大利语',tr:'土耳其语',vi:'越南语',th:'泰语',id:'印度尼西亚语',ar:'阿拉伯语'
+    'zh-CN':OsmiumUI.text('translate2'),'zh-TW':OsmiumUI.text('translate3'),en:OsmiumUI.text('translate4'),ja:OsmiumUI.text('translate5'),ko:OsmiumUI.text('translate6'),ru:OsmiumUI.text('translate7'),fr:OsmiumUI.text('translate8'),de:OsmiumUI.text('translate9'),
+    es:OsmiumUI.text('translate10'),pt:OsmiumUI.text('translate11'),it:OsmiumUI.text('translate12'),tr:OsmiumUI.text('translate13'),vi:OsmiumUI.text('translate14'),th:OsmiumUI.text('translate15'),id:OsmiumUI.text('translate16'),ar:OsmiumUI.text('translate17')
 };
 const stored = (key,list,defaultValue) => {
     try {
@@ -101,7 +103,7 @@ async function translatePart(provider,text,from,to,signal) {
 }
 
 export function translator(actions, host, sources, picker) {
-    const toggle = el('button','ghost translate-toggle','翻译');
+    const toggle = el('button','ghost translate-toggle',OsmiumUI.text('translate18'));
     toggle.type = 'button';
     toggle.setAttribute('aria-expanded','false');
     let panel;
@@ -112,7 +114,7 @@ export function translator(actions, host, sources, picker) {
         if (panel) {
             panel.hidden = !panel.hidden;
             if (panel.hidden) running?.abort();
-            toggle.textContent = panel.hidden ? '翻译' : '收起翻译';
+            toggle.textContent = panel.hidden ? OsmiumUI.text('translate18') : OsmiumUI.text('translate19');
             toggle.setAttribute('aria-expanded',String(!panel.hidden));
             return;
         }
@@ -121,22 +123,25 @@ export function translator(actions, host, sources, picker) {
         if (!toggle.isConnected) return;
         const text = publicText(sources);
         if (!text) {
-            toggle.textContent='没有可翻译的正文';
+            toggle.textContent=OsmiumUI.text('translate20');
             toggle.disabled=true;
             return;
         }
         const guessed = guess(text);
-        const provider = picker('translator',services,stored('provider',services,'google'),null,'翻译服务');
-        const source = picker('from',{auto:'自动识别',...languages},'auto',null,'原文语言');
-        const target = picker('to',languages,stored('target',languages,guessed.startsWith('zh') ? 'en' : 'zh-CN'),null,'目标语言');
+        const provider = picker('translator',services,stored('provider',services,'google'),null,OsmiumUI.text('translate21'));
+        const source = picker('from',{auto:OsmiumUI.text('translate22'),...languages},'auto',null,OsmiumUI.text('translate23'));
+        const preferred = OsmiumUI.locale === 'zh-HK' ? 'zh-TW' : OsmiumUI.locale;
+        const wanted = Object.hasOwn(languages, preferred) ? preferred : preferred.split('-')[0];
+        const fallback = guessed.startsWith('zh') ? 'en' : 'zh-CN';
+        const target = picker('to',languages,stored('target',languages,wanted !== guessed && Object.hasOwn(languages, wanted) ? wanted : fallback),null,OsmiumUI.text('translate24'));
         const output = el('div','translate-output');
         output.dir = 'auto';
         output.hidden = true;
         const note = el('p','translate-note');
         const status = el('span','translate-state');
         status.setAttribute('role','status');
-        const start = el('button','primary','开始翻译');
-        const switchView = el('button','ghost','查看原文');
+        const start = el('button','primary',OsmiumUI.text('translate25'));
+        const switchView = el('button','ghost',OsmiumUI.text('translate26'));
         start.type=switchView.type='button';
         switchView.hidden=true;
         let parts = [];
@@ -150,9 +155,9 @@ export function translator(actions, host, sources, picker) {
             output.replaceChildren();
             status.textContent='';
             start.hidden=false;
-            start.textContent='开始翻译';
-            note.textContent='点击后，本机仅将待翻译的文字发送至'+services[provider.field.value]+'。';
-            if (provider.field.value==='memory' && source.field.value==='auto') note.textContent+=' 识别为'+languages[guessed]+'，可手动纠正。';
+            start.textContent=OsmiumUI.text('translate25');
+            note.textContent=OsmiumUI.text('translate27', services[provider.field.value]);
+            if (provider.field.value==='memory' && source.field.value==='auto') note.textContent+=' ' + OsmiumUI.text('translate28', languages[guessed]);
         }
         provider.field.onchange=() => { save('provider',provider.field.value);reset(); };
         target.field.onchange=() => { save('target',target.field.value);reset(); };
@@ -160,7 +165,7 @@ export function translator(actions, host, sources, picker) {
         switchView.onclick = () => {
             visible = !visible;
             output.hidden = !visible;
-            switchView.textContent = visible ? '查看原文' : '显示译文';
+            switchView.textContent = visible ? OsmiumUI.text('translate26') : OsmiumUI.text('translate29');
         };
         start.onclick = async () => {
             if (running) { running.abort();return; }
@@ -168,46 +173,46 @@ export function translator(actions, host, sources, picker) {
             const from = source.field.value==='auto' && engine==='memory' ? guessed : source.field.value;
             const to = target.field.value;
             if (from===to) {
-                status.textContent='原文和目标语言相同，请更换语言。';
+                status.textContent=OsmiumUI.text('translate30');
                 return;
             }
             const task = new AbortController();
             running=task;
-            start.textContent='取消';
+            start.textContent=OsmiumUI.text('app186');
             if (!parts.length) parts=chunks(text,engine==='memory' ? 490 : 1200);
             visible=true;
-            switchView.textContent='查看原文';
+            switchView.textContent=OsmiumUI.text('translate26');
             output.lang=to;
             try {
                 for (;cursor<parts.length;cursor++) {
                     if (!panel.isConnected || task.signal.aborted) throw new Error('cancelled');
-                    status.textContent='正在翻译 '+(cursor+1)+' / '+parts.length;
+                    status.textContent=OsmiumUI.text('translate31') + ' '+(cursor+1)+' / '+parts.length;
                     const result = await translatePart(engine,parts[cursor],from,to,task.signal);
                     if (running!==task || task.signal.aborted) throw new Error('cancelled');
                     output.append(el('p','',result));
                     output.hidden=!visible;
                     switchView.hidden=false;
                 }
-                status.textContent='翻译完成';
+                status.textContent=OsmiumUI.text('translate32');
                 start.hidden=true;
             } catch (error) {
                 if (running!==task) return;
-                status.textContent=task.signal.aborted ? '已取消' : error.message==='quota' ? '服务限流，可稍后重试或切换服务。' :
-                    error.message==='language' ? '暂不支持该语言组合，请调整语言或切换服务。' : '服务暂时不可用，请重试或切换服务。';
+                status.textContent=task.signal.aborted ? OsmiumUI.text('translate33') : error.message==='quota' ? OsmiumUI.text('translate34') :
+                    error.message==='language' ? OsmiumUI.text('translate35') : OsmiumUI.text('translate36');
             } finally {
                 if (running===task) {
                     running=null;
-                    start.textContent=cursor ? '继续翻译' : '重试';
+                    start.textContent=cursor ? OsmiumUI.text('translate37') : OsmiumUI.text('app141');
                 }
             }
         };
         const field = (title,choice) => el('div','translate-field',el('span','',title),choice.root);
         panel=el('section','translate-panel',
-            el('div','translate-options',field('翻译服务',provider),field('原文',source),field('译为',target)),note,
+            el('div','translate-options',field(OsmiumUI.text('translate21'),provider),field(OsmiumUI.text('tracking2'),source),field(OsmiumUI.text('translate38'),target)),note,
             el('div','line',start,switchView,status),output);
-        panel.setAttribute('aria-label','文本翻译');
+        panel.setAttribute('aria-label',OsmiumUI.text('translate39'));
         host.append(panel);
-        toggle.textContent='收起翻译';
+        toggle.textContent=OsmiumUI.text('translate19');
         toggle.setAttribute('aria-expanded','true');
         reset();
     };

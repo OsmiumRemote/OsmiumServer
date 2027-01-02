@@ -1,38 +1,39 @@
 <div id="admin-workspace">
   <header class="titlebar">
-    <div class="brand"><img src="/logo.png" alt="">Osmium管理平台</div>
-    <button id="leave" type="button">离开工作台</button>
+    <div class="brand"><img src="/logo.png" alt=""><span data-ui="markupindex1">Osmium管理平台</span></div>
+    <select class="osmium-language"></select>
+    <button id="leave" type="button" data-ui="markupworkspace1">离开工作台</button>
   </header>
   <div class="shell">
-    <nav class="sidebar" aria-label="管理工作台">
-      <a id="accounts-link" href="#accounts" aria-current="location" hidden><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><circle cx="10" cy="6.5" r="3"/><path d="M4 17v-1a6 6 0 0 1 12 0v1z"/></svg>贡献者账户</a>
-      <a id="bandwidth-link" href="#bandwidth" hidden><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><path d="M3 15a7 7 0 1 1 14 0H3zm7-2 3-4m-8 3h1m3-4v1m4 3h2"/></svg>节点带宽</a>
-      <a id="config-link" href="#config" hidden><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><path d="M4 5h12M4 10h12M4 15h12M7 3v4m6 1v4m-6 1v4"/></svg>主服务设置</a>
-      <a id="runtime-link" href="#runtime" hidden><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><path d="M17 9a7 7 0 1 0-2 6M17 4v5h-5M10 14V6m-3 3 3-3 3 3"/></svg>主服务热更新</a>
-      <a id="certificate-link" href="#access"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><circle cx="7" cy="8" r="4"/><path d="M11 8h6v3m-3-3v3"/></svg>管理证书</a>
+    <nav class="sidebar" aria-label="管理工作台" data-ui-aria-label="markupworkspace2">
+      <a id="accounts-link" href="#accounts" aria-current="location" hidden><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><circle cx="10" cy="6.5" r="3"/><path d="M4 17v-1a6 6 0 0 1 12 0v1z"/></svg><span data-ui="markupworkspace3">贡献者账户</span></a>
+      <a id="bandwidth-link" href="#bandwidth" hidden><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><path d="M3 15a7 7 0 1 1 14 0H3zm7-2 3-4m-8 3h1m3-4v1m4 3h2"/></svg><span data-ui="markupworkspace4">节点带宽</span></a>
+      <a id="config-link" href="#config" hidden><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><path d="M4 5h12M4 10h12M4 15h12M7 3v4m6 1v4m-6 1v4"/></svg><span data-ui="markupworkspace5">主服务设置</span></a>
+      <a id="runtime-link" href="#runtime" hidden><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><path d="M17 9a7 7 0 1 0-2 6M17 4v5h-5M10 14V6m-3 3 3-3 3 3"/></svg><span data-ui="markupworkspace6">主服务热更新</span></a>
+      <a id="certificate-link" href="#access"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><circle cx="7" cy="8" r="4"/><path d="M11 8h6v3m-3-3v3"/></svg><span data-ui="markupworkspace7">管理证书</span></a>
     </nav>
     <main class="workspace">
       <div class="content">
-        <header class="page-heading"><h1 id="workspace-title">贡献者账户</h1></header>
+        <header class="page-heading"><h1 id="workspace-title" data-ui="markupworkspace3">贡献者账户</h1></header>
         <p id="admin-status" class="notice" role="status" hidden></p>
         <section class="panel" id="accounts" aria-labelledby="accounts-title" hidden>
-          <h2 id="accounts-title">创建贡献者账户</h2>
+          <h2 id="accounts-title" data-ui="markupworkspace8">创建贡献者账户</h2>
           <form id="create-form" class="form-stack" method="post">
-            <label>电子邮箱<input name="email" type="email" maxlength="254" autocomplete="off" required></label>
-            <label>初始密码<input name="password" type="password" minlength="12" maxlength="128" autocomplete="new-password" required></label>
-            <div class="actions"><button class="primary" type="submit">创建账户</button></div>
+            <label><span data-ui="markupworkspace9">电子邮箱</span><input name="email" type="email" maxlength="254" autocomplete="off" required></label>
+            <label><span data-ui="markupworkspace10">初始密码</span><input name="password" type="password" minlength="12" maxlength="128" autocomplete="new-password" required></label>
+            <div class="actions"><button class="primary" type="submit" data-ui="markupworkspace11">创建账户</button></div>
           </form>
         </section>
         <section class="panel form-stack" id="bandwidth" aria-labelledby="bandwidth-title" hidden>
           <div class="section-heading">
-            <h2 id="bandwidth-title">设置节点上限</h2>
-            <button type="button" id="bandwidth-refresh">刷新</button>
+            <h2 id="bandwidth-title" data-ui="markupworkspace12">设置节点上限</h2>
+            <button type="button" id="bandwidth-refresh" data-ui="markupworkspace13">刷新</button>
           </div>
           <p id="queue-count" class="muted"></p>
-          <p id="bandwidth-empty" class="muted" hidden>暂无节点。</p>
+          <p id="bandwidth-empty" class="muted" hidden data-ui="markupworkspace14">暂无节点。</p>
           <form id="bandwidth-form" class="form-stack" method="post" hidden>
             <div class="form-field">
-              <span id="node-picker-label">中继节点</span>
+              <span id="node-picker-label" data-ui="markupworkspace15">中继节点</span>
               <div class="node-combo" id="node-combo">
                 <select name="id" hidden aria-hidden="true"></select>
                 <button class="combo-trigger" type="button" id="node-trigger" aria-labelledby="node-picker-label node-value"
@@ -44,40 +45,40 @@
               </div>
             </div>
             <p id="bandwidth-usage" class="muted"></p>
-            <label>最高上行带宽（Mbit/s）<input name="uploadLimitMbps" type="number" min="1" max="100000" step="1" required></label>
-            <label>最高下行带宽（Mbit/s）<input name="downloadLimitMbps" type="number" min="1" max="100000" step="1" required></label>
-            <div class="actions"><button type="submit" class="primary">保存带宽上限</button></div>
+            <label><span data-ui="markupworkspace16">最高上行带宽（Mbit/s）</span><input name="uploadLimitMbps" type="number" min="1" max="100000" step="1" required></label>
+            <label><span data-ui="markupworkspace17">最高下行带宽（Mbit/s）</span><input name="downloadLimitMbps" type="number" min="1" max="100000" step="1" required></label>
+            <div class="actions"><button type="submit" class="primary" data-ui="markupworkspace18">保存带宽上限</button></div>
           </form>
         </section>
-        <section class="panel" id="config" aria-label="主服务设置" hidden>
+        <section class="panel" id="config" aria-label="主服务设置" data-ui-aria-label="markupworkspace5" hidden>
           <form class="form-stack" id="config-form" method="post" hidden>
             <div id="config-fields" class="form-stack"></div>
-            <label>配置验证密钥<input id="config-key" type="password" maxlength="64" spellcheck="false" autocomplete="off" required></label>
-            <div class="actions"><button class="primary" type="submit">保存并应用</button></div>
+            <label><span data-ui="markupworkspace19">配置验证密钥</span><input id="config-key" type="password" maxlength="64" spellcheck="false" autocomplete="off" required></label>
+            <div class="actions"><button class="primary" type="submit" data-ui="markupworkspace20">保存并应用</button></div>
           </form>
         </section>
-        <section class="panel form-stack" id="runtime" aria-label="主服务热更新" hidden>
-          <div class="section-heading"><h2>主服务热更新</h2><button id="runtime-refresh" type="button">刷新</button></div>
+        <section class="panel form-stack" id="runtime" aria-label="主服务热更新" data-ui-aria-label="markupworkspace6" hidden>
+          <div class="section-heading"><h2 data-ui="markupworkspace6">主服务热更新</h2><button id="runtime-refresh" type="button" data-ui="markupworkspace13">刷新</button></div>
           <p id="runtime-version"></p>
           <p id="runtime-phase" role="status"></p>
           <p id="runtime-metrics" class="muted"></p>
           <p id="runtime-config"></p>
           <form class="form-stack" id="runtime-form" method="post">
-            <label>主服务签名包<input type="file" id="runtime-file" accept=".ohp"></label>
-            <label>配置验证密钥<input id="runtime-key" type="password" maxlength="64" spellcheck="false" autocomplete="off" required></label>
+            <label><span data-ui="markupworkspace21">主服务签名包</span><input type="file" id="runtime-file" accept=".ohp"></label>
+            <label><span data-ui="markupworkspace19">配置验证密钥</span><input id="runtime-key" type="password" maxlength="64" spellcheck="false" autocomplete="off" required></label>
             <div class="actions">
-              <button class="primary" type="submit" value="apply" disabled>部署更新</button>
-              <button type="submit" value="reload">重载配置</button>
-              <button type="submit" value="rollback" disabled>回退上一版</button>
+              <button class="primary" type="submit" value="apply" disabled data-ui="markupworkspace22">部署更新</button>
+              <button type="submit" value="reload" data-ui="markupworkspace23">重载配置</button>
+              <button type="submit" value="rollback" disabled data-ui="markupworkspace24">回退上一版</button>
             </div>
           </form>
-          <h2>最近操作</h2><div class="form-stack" id="runtime-events"></div>
+          <h2 data-ui="markupworkspace25">最近操作</h2><div class="form-stack" id="runtime-events"></div>
         </section>
-        <section class="panel form-stack" id="access" aria-label="管理证书" hidden>
-          <h2>已通过双向TLS验证</h2>
-          <p class="muted">客户端证书SHA-256指纹</p>
+        <section class="panel form-stack" id="access" aria-label="管理证书" data-ui-aria-label="markupworkspace7" hidden>
+          <h2 data-ui="markupworkspace26">已通过双向TLS验证</h2>
+          <p class="muted" data-ui="markupworkspace27">客户端证书SHA-256指纹</p>
           <code id="fingerprint"></code>
-          <p class="muted">离开工作台后，请关闭SSH隧道以结束管理访问。</p>
+          <p class="muted" data-ui="markupworkspace28">离开工作台后，请关闭SSH隧道以结束管理访问。</p>
         </section>
       </div>
     </main>

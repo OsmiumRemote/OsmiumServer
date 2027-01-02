@@ -2,8 +2,9 @@
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8">
+  <script src="/release/osmium-ui.js" data-site="release"></script>
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Osmium版本发布</title>
+  <title data-ui="markupindex2">Osmium版本发布</title>
   <link rel="icon" href="/release/logo.png">
   <link rel="stylesheet" href="/release/base.css">
   <link rel="stylesheet" href="/release/workspace.css">
@@ -11,13 +12,13 @@
 </head>
 <body>
   <header class="topbar">
-    <a class="brand" href="/release/workspace"><img src="/release/logo.png" alt="">Osmium版本发布</a>
-    <div class="account"><span id="account"></span><button id="logout" type="button">退出登录</button></div>
+    <a class="brand" href="/release/workspace"><img src="/release/logo.png" alt=""><span data-ui="markupindex2">Osmium版本发布</span></a>
+    <div class="account"><span id="account"></span><select class="osmium-language"></select><button id="logout" type="button" data-ui="markupworkspace1">退出登录</button></div>
   </header>
   <div class="layout">
-    <nav id="navigation" class="sidebar" aria-label="发布管理"></nav>
+    <nav id="navigation" class="sidebar" aria-label="发布管理" data-ui-aria-label="markupworkspace2"></nav>
     <main>
-      <h1 id="page-title">版本更新</h1>
+      <h1 id="page-title" data-ui="publishing3">版本更新</h1>
       <p id="status" class="message" role="status"></p>
       <div id="content" class="sections"></div>
     </main>

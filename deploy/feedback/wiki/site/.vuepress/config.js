@@ -7,7 +7,7 @@ export default defineUserConfig({
     lang: 'zh-CN',
     title: 'Osmium文档',
     description: '查阅远控指南、参与文档编写，并关联反馈社区中的问题。',
-    head: [['link', { rel: 'icon', href: '/logo.png' }], ['link', { rel: 'stylesheet', href: '/blueaka.css?v=2' }]],
+    head: [['script', { src: '/osmium-ui.js', 'data-site': 'wiki' }], ['link', { rel: 'icon', href: '/logo.png' }], ['link', { rel: 'stylesheet', href: '/blueaka.css?v=2' }]],
     bundler: viteBundler({
         viteOptions: {
             ssr: { noExternal: [/^@vuepress\//] },
@@ -41,7 +41,7 @@ export default defineUserConfig({
         externalLinkIcon: false,
         plugins: { git: false, seo: false, sitemap: false },
         footer: [
-            '<span>基于<a href="https://vuejs.press/zh/" target="_blank" rel="noopener noreferrer">VuePress</a>和<a href="https://theme-hope.vuejs.press/zh/" target="_blank" rel="noopener noreferrer">Theme Hope</a>运行</span>',
+            '<span data-powered-by>基于<a href="https://vuejs.press/zh/" target="_blank" rel="noopener noreferrer">VuePress</a>和<a href="https://theme-hope.vuejs.press/zh/" target="_blank" rel="noopener noreferrer">Theme Hope</a>运行</span>',
             '<a href="https://beian.miit.gov.cn/" target="_blank" rel="noopener noreferrer">吉ICP备2026012278号-2</a>'
         ].join(''),
         displayFooter: true,

@@ -2,6 +2,7 @@ import { createHash, createPrivateKey, createPublicKey, sign } from "node:crypto
 import { readFileSync } from "node:fs";
 import { requireRelease } from "./data.mjs";
 import { normalizeMessageChange } from "../message-center.mjs";
+import { supportedLanguages } from "../i18n.mjs";
 
 const platformDownloadKinds = Object.freeze({
   windows: ["installer", "portable"],
@@ -154,7 +155,10 @@ function manifest(platform, input, fullPackageArch) {
   const result = {
     version: releaseVersion(input?.version),
     downloads: downloads(input.downloads, kinds, platform === "linux" || fullPackageArch === "arm64"),
-    notes: { "zh-CN": text(input.notes?.["zh-CN"] ?? "", 12000), "en-US": text(input.notes?.["en-US"] ?? "", 12000) }
+    notes: Object.fromEntries(supportedLanguages.map(tag => {
+      const alias = tag === "zh-CN" ? "zh" : tag === "en-US" ? "en" : tag;
+      return [tag, text(input.notes?.[tag] ?? input.notes?.[alias] ?? "", 12000)];
+    }))
   };
   if (releaseUsesArchDownloads(platform)) {
     const arm = downloads(input.arm64?.downloads, kinds, true);

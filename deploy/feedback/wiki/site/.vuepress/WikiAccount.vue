@@ -1,4 +1,5 @@
 <script setup>
+import { uiLabel } from './language.js';
 import { computed, nextTick, ref, watch } from 'vue';
 import { useRoute } from 'vuepress/client';
 import { api, login } from './client-api.js';
@@ -63,7 +64,7 @@ async function logout() {
         await api('logout', {}, props.session.csrf);
     } catch (reason) {
         pending.value = false;
-        error.value = reason.name === 'Error' ? reason.message : '退出登录失败，请检查网络后重试。';
+        error.value = reason.name === 'Error' ? reason.message : uiLabel('WikiAccount6');
         return;
     }
     try { sessionStorage.removeItem('feedbackReturn'); } catch {}
@@ -77,7 +78,7 @@ async function logout() {
   <div ref="root" class="wiki-account" @keydown.esc="escape">
     <template v-if="session.user">
       <button ref="trigger" class="wiki-nav-link wiki-account-trigger" type="button" aria-haspopup="menu"
-        :aria-expanded="expanded" aria-controls="wiki-account-menu" :aria-label="session.user.name + '的账户菜单'"
+        :aria-expanded="expanded" aria-controls="wiki-account-menu" :aria-label="uiLabel('WikiAccount1', session.user.name)"
         @click="expanded ? close() : open()" @keydown.down.prevent="open" @keydown.up.prevent="open">
         <img v-if="avatar" class="wiki-avatar" width="24" height="24" :src="avatar" alt=""
           @load="$event.target.classList.add('ready')" @error="avatarFailed = true">
@@ -86,15 +87,15 @@ async function logout() {
         <WikiIcon name="chevron" />
       </button>
       <Transition name="wiki-account-pop">
-        <div v-show="expanded" id="wiki-account-menu" class="wiki-account-menu" role="menu" aria-label="账户菜单">
+        <div v-show="expanded" id="wiki-account-menu" class="wiki-account-menu" role="menu" :aria-label="uiLabel('WikiAccount2')">
           <button ref="action" type="button" role="menuitem" tabindex="-1" class="wiki-nav-link" :aria-busy="pending"
             :aria-disabled="pending" @click="logout" @keydown.tab="close">
-            <WikiIcon name="logout" />{{ pending ? '正在退出…' : '退出登录' }}
+            <WikiIcon name="logout" />{{ pending ? uiLabel('WikiAccount3') : uiLabel('WikiAccount4') }}
           </button>
           <p v-if="error" class="wiki-error" role="alert">{{ error }}</p>
         </div>
       </Transition>
     </template>
-    <button v-else type="button" class="wiki-nav-link" @click="login"><WikiIcon name="user" />登录Osmium</button>
+    <button v-else type="button" class="wiki-nav-link" @click="login"><WikiIcon name="user" />{{ uiLabel('WikiAccount5') }}</button>
   </div>
 </template>

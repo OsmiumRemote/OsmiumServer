@@ -1,3 +1,5 @@
+import { releaseLanguageAssets } from "../portal-languages.mjs";
+import { preferredLanguage } from "../i18n.mjs";
 import { readAsset } from "../hot/shared.mjs";
 import { randomUUID } from "node:crypto";
 import { pipeline } from "node:stream/promises";
@@ -85,6 +87,7 @@ export function openReleasePortal(db, env, { origin, secure, peerIp, host,
   const publicOrigin = new URL(origin);
   if (publicOrigin.protocol !== "https:" || publicOrigin.origin !== origin) throw new Error("Invalid release origin");
   const files = new Map([
+    ...releaseLanguageAssets(base),
     ...assets("./ui/", [["/", "index.html"], ["/login.js", "login.js"], ["/common.js", "common.js"]]),
     ...assets("../portal-ui/", [["/logo.png", "logo.png"], ["/base.css", "base.css"], ["/auth.css", "auth.css"]]),
     ...assets("./ui/", [["/workspace", "workspace.html"], ["/workspace.js", "workspace.js"], ["/workspace.css", "workspace.css"],
@@ -146,7 +149,8 @@ export function openReleasePortal(db, env, { origin, secure, peerIp, host,
         continue;
       }
       try {
-        await helpers.sendReleaseEmail(env, store.publicUser(recipient).email, { url: origin + base + "/?next=approvals" });
+        await helpers.sendReleaseEmail(env, store.publicUser(recipient).email, { url: origin + base + "/?next=approvals",
+          language: env.LANGUAGE_PREFERENCES?.get("release", recipient.id) });
         db.prepare("UPDATE release_mail SET status='sent' WHERE id=?").run(item.id);
         store.audit("approval.email.sent", item.recipient, 200, { id: item.request_id });
       } catch {
@@ -259,6 +263,7 @@ export function openReleasePortal(db, env, { origin, secure, peerIp, host,
   add("GET", "publishing/captcha", ready, () => ({ required: true }), { audit: false });
 
   add("GET", "workspace", ready, async ctx => {
+    env.LANGUAGE_PREFERENCES?.save("release", ctx.auth.account.id, preferredLanguage(ctx.req, null));
     await objects.sync?.();
     const account = ready(ctx);
     return { ...auth.view(ctx.auth), ...releases.snapshot(),

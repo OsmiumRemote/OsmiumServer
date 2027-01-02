@@ -2,10 +2,11 @@
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
+  <script src="/osmium-ui.js" data-site="forum"></script>
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="color-scheme" content="light dark">
 <meta name="referrer" content="no-referrer">
-<title>Osmium反馈社区</title>
+<title data-ui="markupclient1">Osmium反馈社区</title>
 <link rel="icon" href="/logo.png">
 <script src="/theme.js"></script>
 <link rel="stylesheet" href="/blueaka.css?v=2">
@@ -25,19 +26,20 @@
 <img class="wallpaper" data-src="/background?v=WALLPAPER_ID" alt="" aria-hidden="true" decoding="async" fetchpriority="low">
 <header>
   <div class="bar">
-    <a class="brand" href="/"><img class="skeleton" width="32" height="32" src="/logo.png" alt=""><span>Osmium</span><span>反馈社区</span></a>
-    <nav aria-label="反馈视图">
-      <a href="/">全部反馈</a><a href="/featured">精选问题</a><a href="/mine">我的反馈</a><a href="/following">我关注的</a><a href="/docs/">文档</a>
+    <a class="brand" href="/"><img class="skeleton" width="32" height="32" src="/logo.png" alt=""><span>Osmium</span><span data-ui="markupcrashes9">反馈社区</span></a>
+    <nav aria-label="反馈视图" data-ui-aria-label="markupindex1">
+      <a href="/" data-ui="app1">全部反馈</a><a href="/featured" data-ui="app2">精选问题</a><a href="/mine" data-ui="app3">我的反馈</a><a href="/following" data-ui="app4">我关注的</a><a href="/docs/" data-ui="markupindex2">文档</a>
     </nav>
     <div class="account-tools">
-      <button type="button" class="bar-toggle" id="pointer-effects" aria-label="鼠标特效" aria-pressed="false">
+      <select class="osmium-language"></select>
+      <button type="button" class="bar-toggle" id="pointer-effects" aria-label="鼠标特效" data-ui-aria-label="markupindex3" aria-pressed="false">
         <svg width="19" height="19" viewBox="0 0 24 24" aria-hidden="true">
           <path class="glow" d="M9.3 5.8Q10 3.4 10.7 5.8C11.8 10.2 12.8 11.2 17.2 12.3Q19.6 13 17.2 13.7C12.8 14.8 11.8 15.8 10.7 20.2Q10 22.6 9.3 20.2C8.2 15.8 7.2 14.8 2.8 13.7Q.4 13 2.8 12.3C7.2 11.2 8.2 10.2 9.3 5.8Z"/>
           <path class="spark" d="M18.5 2.5Q19 5.5 22 6Q19 6.5 18.5 9.5Q18 6.5 15 6Q18 5.5 18.5 2.5Z"/>
           <path class="off" d="M3 3l18 18"/>
         </svg>
       </button>
-      <button type="button" class="bar-toggle" id="theme" aria-label="切换亮暗主题">
+      <button type="button" class="bar-toggle" id="theme" aria-label="切换亮暗主题" data-ui-aria-label="markupindex4">
         <svg class="sun" width="19" height="19" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m7.07.93-1.42 1.42M22 12h-2m-.93 7.07-1.42-1.42M12 22v-2m-7.07-.93 1.42-1.42M2 12h2m.93-7.07 1.42 1.42"/></svg>
         <svg class="moon" width="19" height="19" viewBox="0 0 24 24" aria-hidden="true"><path d="M20.7 13A8.8 8.8 0 0 1 11 3.3 8.8 8.8 0 1 0 20.7 13Z"/></svg>
       </button>
@@ -49,20 +51,20 @@
 <footer>
   <span class="licenses"><a href="/THEME-LICENSES">Blue Archive / OXO</a> - <a href="/EFFECT-LICENSES">ba-click-fx</a></span>
   <a class="filing" href="https://beian.miit.gov.cn/" target="_blank" rel="noopener noreferrer">吉ICP备2026012278号-2</a>
-  <span>Powered by Flarum</span>
+  <span data-ui="poweredForum">基于Flarum运行</span>
 </footer>
 <div id="toast" role="alert" hidden></div>
-<dialog id="verify"><div class="heading"><h2>发布前请完成人机验证</h2><button type="button" id="cancel-check" aria-label="关闭验证">取消</button></div><div id="challenge"></div></dialog>
-<dialog id="private"><div class="heading"><h2>脱敏日志</h2><button type="button" id="close-logs">关闭</button></div><div id="log-body"></div></dialog>
+<dialog id="verify"><div class="heading"><h2 data-ui="markupindex5">发布前请完成人机验证</h2><button type="button" id="cancel-check" aria-label="关闭验证" data-ui="app186" data-ui-aria-label="markupindex6">取消</button></div><div id="challenge"></div></dialog>
+<dialog id="private"><div class="heading"><h2 data-ui="markupindex7">脱敏日志</h2><button type="button" id="close-logs" data-ui="markupcrashes30">关闭</button></div><div id="log-body"></div></dialog>
 <dialog id="remove" aria-labelledby="remove-title" aria-describedby="remove-description">
   <h2 id="remove-title"></h2>
   <p id="remove-description"></p>
-  <div class="actions"><button type="button" id="cancel-remove" autofocus>取消</button><button type="button" id="accept-remove" class="danger">确认删除</button></div>
+  <div class="actions"><button type="button" id="cancel-remove" autofocus data-ui="app186">取消</button><button type="button" id="accept-remove" class="danger" data-ui="app200">确认删除</button></div>
 </dialog>
-<dialog id="picture" aria-label="图片预览">
-  <button type="button" id="close-picture" aria-label="关闭图片预览">关闭</button>
-  <img alt="反馈图片">
+<dialog id="picture" aria-label="图片预览" data-ui-aria-label="markupindex8">
+  <button type="button" id="close-picture" aria-label="关闭图片预览" data-ui="markupcrashes30" data-ui-aria-label="markupindex9">关闭</button>
+  <img alt="反馈图片" data-ui-alt="markupindex10">
 </dialog>
-<noscript>请开启JavaScript后使用反馈社区。</noscript>
+<noscript>ENABLE_FORUM_SCRIPT</noscript>
 </body>
 </html>

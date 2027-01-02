@@ -1,3 +1,5 @@
+import { languageAssets } from "./portal-languages.mjs";
+import { preferredLanguage } from "./i18n.mjs";
 import { readAsset } from "./hot/shared.mjs";
 import { readContributorOrigin } from "./service-policy.mjs";
 import { relayNodeHistory, requestFailure } from "./relay-observation.mjs";
@@ -28,6 +30,7 @@ const loginAssets = assets([
   ["/deploy.css", css, "./contributor/deploy.css"],
   ["/deploy.js", js, "./contributor/deploy.js"]
 ]);
+for (const [path, resource] of languageAssets()) loginAssets.set(path, resource);
 loginAssets.set("/base.css", [css, portalStyles.base]);
 loginAssets.set("/auth.css", [css, portalStyles.auth]);
 loginAssets.set("/logo.png", ["image/png", portalStyles.logo]);
@@ -90,12 +93,13 @@ export function openContributorPortal(relay, env, extractIp, { verifyCaptcha = v
     const now = Date.now();
     if (req.method === "GET") {
       const { account } = access.identify(req, now);
-      if (path === "/" && account) return res.writeHead(303, { Location: "/workspace" }).end();
-      const publicAsset = loginAssets.get(path);
+      const pagePath = path.replace(/^(\/(?:deploy|workspace(?:\/[a-z]+)?)?)\?lang=[a-z]{2}-[A-Z]{2}$/, "$1");
+      if (pagePath === "/" && account) return res.writeHead(303, { Location: "/workspace" }).end();
+      const publicAsset = loginAssets.get(pagePath);
       if (publicAsset) return res.writeHead(200, { "Content-Type": publicAsset[0] }).end(publicAsset[1]);
       if (!access.allowRead(ip)) return fail(429);
       if (path === "/api/config") return send(200, access.loginConfig());
-      const page = workspacePages.get(path);
+      const page = workspacePages.get(pagePath);
       if (page && !account && req.headers["sec-fetch-mode"] === "navigate") {
         return res.writeHead(303, { Location: "/" }).end();
       }
@@ -114,7 +118,10 @@ export function openContributorPortal(relay, env, extractIp, { verifyCaptcha = v
         res.on("close", () => stream.destroy());
         return stream.pipe(res);
       }
-      if (path === "/api/workspace") return send(200, access.dashboardConfig(account));
+      if (path === "/api/workspace") {
+        env.LANGUAGE_PREFERENCES?.save("contributor", account.id, preferredLanguage(req, null));
+        return send(200, access.dashboardConfig(account));
+      }
       if (path === "/api/stats") return send(200, relay.snapshot(account.id));
       const observation = /^\/api\/observations\/([a-f0-9-]{36})$/.exec(path);
       if (observation) {

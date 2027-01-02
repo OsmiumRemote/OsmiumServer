@@ -1,12 +1,14 @@
+await OsmiumUI.ready;
+
 const byId = id => document.getElementById(id);
 const form = byId("auth-form");
 const button = byId("submit");
 const sendCode = byId("send-code");
 const tabs = byId("auth-tabs").querySelectorAll("button[data-mode]");
 const modes = {
-  login: { title: "登录", intro: "使用贡献者账户登录。", path: "login" },
-  register: { title: "注册", intro: "创建贡献者账户。", path: "register", success: "注册成功，请登录。" },
-  reset: { title: "重置密码", intro: "使用注册邮箱验证身份并设置新密码。", path: "password-reset/confirm", success: "密码已重置，请重新登录。" }
+  login: { title: OsmiumUI.text('loginAction'), intro: OsmiumUI.text('markupindex2'), path: "login" },
+  register: { title: OsmiumUI.text('markupindex4'), intro: OsmiumUI.text('login1'), path: "register", success: OsmiumUI.text('login2') },
+  reset: { title: OsmiumUI.text('markupindex5'), intro: OsmiumUI.text('login3'), path: "password-reset/confirm", success: OsmiumUI.text('login4') }
 };
 let mode = "login";
 let captchaId;
@@ -25,7 +27,7 @@ async function request(path, input) {
   const options = input === undefined ? {} : {
     method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(input)
   };
-  const response = await fetch("/api/" + path, options);
+  const response = await OsmiumUI.request("/api/" + path, options);
   if (!response.ok) {
     const error = [400, 429].includes(response.status) ? await response.json().catch(() => null) : null;
     const code = error?.code;
@@ -35,9 +37,9 @@ async function request(path, input) {
 }
 
 function showError(error) {
-  if (error?.message === "CP-4026") return showMessage("今日注册用户已达上限", true);
-  if (error?.message === "CP-1015") return showMessage("密码不能与邮箱相同。", true);
-  showMessage(`错误码${/^CP-\d{3}$/.test(error?.message) ? error.message : "CP-000"}`, true);
+  if (error?.message === "CP-4026") return showMessage(OsmiumUI.text('login5'), true);
+  if (error?.message === "CP-1015") return showMessage(OsmiumUI.text('login6'), true);
+  showMessage(OsmiumUI.text('login7', /^CP-\d{3}$/.test(error?.message) ? error.message : "CP-000"), true);
 }
 
 function loadCaptchaScript() {
@@ -83,7 +85,7 @@ async function verifyHuman() {
       };
       const deadline = setTimeout(() => finish(null, "CP-503"), 120000);
       try {
-        window.initGeetest4({ captchaId, product: "bind", language: "zho" }, instance => {
+        window.initGeetest4({ captchaId, product: "bind", language: OsmiumUI.captchaLanguage }, instance => {
           if (settled) return instance.destroy();
           widget = instance;
           instance.onSuccess(() => finish(instance.getValidate()));
@@ -109,7 +111,7 @@ function changeMode(next) {
   const needsCode = mode === "reset" || (mode === "register" && verifyEmail);
   byId("auth-title").textContent = title;
   byId("intro").textContent = intro;
-  byId("password-label").textContent = mode === "reset" ? "新密码" : "密码";
+  byId("password-label").textContent = mode === "reset" ? OsmiumUI.text('login8') : OsmiumUI.text('markupindex7');
   for (const tab of tabs) tab.setAttribute("aria-pressed", String(tab.dataset.mode === mode));
   byId("verification").hidden = !needsCode;
   form.elements.code.required = needsCode;
@@ -133,7 +135,7 @@ sendCode.onclick = async () => {
   setBusy(true);
   try {
     const response = await request(reset ? "password-reset/send-code" : "send-code", { email, captcha: await verifyHuman() });
-    showMessage(reset ? "若该邮箱已注册，你将收到验证码。" : "请检查邮箱中的验证码。");
+    showMessage(reset ? OsmiumUI.text('login9') : OsmiumUI.text('login10'));
     if (response.delivery) void import("/mail-receipts.js").then(({ watchDelivery }) =>
       watchDelivery(response.delivery, data => request("email/delivery", data),
         () => attempt === deliveryAttempt && form.elements.email.value === email, text => showMessage(text, true))

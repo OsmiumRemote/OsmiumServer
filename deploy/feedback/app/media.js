@@ -102,7 +102,7 @@ export function showPicture(src,label) {
     fullImage.referrerPolicy='no-referrer';
     imageLoading(fullImage, picture, () => {
         fullImage.hidden = true;
-        picture.append(el('p', 'picture-error', '图片加载失败，请关闭后重试。'));
+        picture.append(el('p', 'picture-error', OsmiumUI.text('media1')));
     });
     fullImage.src = src;
     picture.showModal();
@@ -117,7 +117,7 @@ function pictureButton(src, label) {
     open.type = 'button';
     open.onclick = () => showPicture(src,label);
     imageLoading(image, open, () => {
-        open.textContent = '重新加载';
+        open.textContent = OsmiumUI.text('app142');
         open.onclick = () => open.replaceWith(pictureButton(src, label));
     });
     image.src = src;
@@ -128,7 +128,7 @@ export function imageEditor(form, notice) {
     const files = [];
     const input = el('input');
     Object.assign(input, { type: 'file', hidden: true, multiple: true, accept: 'image/png,image/jpeg,image/webp' });
-    const choose = el('button', 'choose-image', '添加图片');
+    const choose = el('button', 'choose-image', OsmiumUI.text('media2'));
     choose.type = 'button';
     const list = el('div', 'photos');
     const hint = el('small', 'hint');
@@ -143,8 +143,8 @@ export function imageEditor(form, notice) {
             reply.required = required;
             reply.dispatchEvent(new Event('input', { bubbles: true }));
         }
-        hint.textContent = processing ? '正在压缩图片…' : files.length ?
-            '已添加' + files.length + '/' + maxImages + '张，审核通过后公开显示。' : '最多4张，自动压缩至每张5MB以下。';
+        hint.textContent = processing ? OsmiumUI.text('media3') : files.length ?
+            OsmiumUI.text('media4', files.length, maxImages) : OsmiumUI.text('media5');
         for (const button of list.querySelectorAll('.remove-image')) button.disabled = sending || processing;
     }
     form.addEventListener('attachmentschange', render);
@@ -155,7 +155,7 @@ export function imageEditor(form, notice) {
         try {
             for (const file of picked) {
                 if (files.length >= maxImages) {
-                    notice('每次最多添加4张图片。');
+                    notice(OsmiumUI.text('media6'));
                     break;
                 }
                 const placeholder = el('div', 'skeleton sk-compress');
@@ -166,8 +166,8 @@ export function imageEditor(form, notice) {
                     const entry = { blob, url: URL.createObjectURL(blob), tile: null };
                     const remove = el('button', 'remove-image', '×');
                     remove.type = 'button';
-                    remove.setAttribute('aria-label', '移除这张图片');
-                    const tile = el('div', 'preview-photo', pictureButton(entry.url, '待上传图片'), remove);
+                    remove.setAttribute('aria-label', OsmiumUI.text('media7'));
+                    const tile = el('div', 'preview-photo', pictureButton(entry.url, OsmiumUI.text('media8')), remove);
                     entry.tile = tile;
                     remove.onclick = () => {
                         if (processing || sending) return;
@@ -181,7 +181,7 @@ export function imageEditor(form, notice) {
                     render();
                 } catch {
                     placeholder.remove();
-                    notice('图片压缩失败，请选择不超过48MB的PNG、JPEG或WebP图片。');
+                    notice(OsmiumUI.text('media9'));
                 }
             }
         } finally {
@@ -211,7 +211,7 @@ export function imageEditor(form, notice) {
             const ids = [];
             for (const file of files) {
                 if (!file.id || Date.now() >= file.expires) {
-                    send.textContent = '正在上传图片' + (ids.length + 1) + '/' + files.length + '…';
+                    send.textContent = OsmiumUI.join(OsmiumUI.text('media10'), ids.length + 1) + '/' + files.length + '…';
                     file.tile.setAttribute('aria-busy', 'true');
                     let result;
                     try {
@@ -234,10 +234,10 @@ export function imageGallery(images, post) {
     if (!images?.length) return null;
     const gallery = el('div', 'photos');
     gallery.dataset.post = post;
-    const labels = { pending: '图片审核中', rejected: '图片未通过审核', unavailable: '图片审核失败' };
+    const labels = { pending: OsmiumUI.text('media11'), rejected: OsmiumUI.text('media12'), unavailable: OsmiumUI.text('media13') };
     for (const [index, entry] of images.entries()) {
         if (entry.state === 'approved' && /^[a-f0-9]{32}$/.test(entry.id)) {
-            gallery.append(pictureButton('/feedback/images/' + entry.id, '查看反馈图片' + (index + 1)));
+            gallery.append(pictureButton('/feedback/images/' + entry.id, OsmiumUI.join(OsmiumUI.text('media14'), index + 1)));
         } else if (labels[entry.state]) {
             const status = el('span', 'image-state', labels[entry.state]);
             status.dataset.review = entry.state;

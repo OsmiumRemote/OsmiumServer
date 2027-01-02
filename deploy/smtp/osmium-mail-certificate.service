@@ -1,0 +1,6 @@
+[Unit]
+Description=Refresh the verification mailbox TLS credentials
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/systemctl try-restart osmium-mail-inbound.service

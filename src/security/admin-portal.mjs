@@ -1,3 +1,5 @@
+import { languageAssets } from "../portal-languages.mjs";
+import { preferredLanguage, t } from "../i18n.mjs";
 import { maxPackage } from "../hot/bundle.mjs";
 import { createHash, randomBytes, timingSafeEqual, X509Certificate } from "node:crypto";
 import { mkdtempSync, readFileSync, rmdirSync, unlinkSync, writeFileSync } from "node:fs";
@@ -51,6 +53,7 @@ export function openAdminPortal(relay, env, styles, { clock = Date.now, log = co
   }
   if (!Number.isInteger(port) || port < 0 || port > 65535) throw new Error("Invalid admin port");
   const assets = new Map([
+    ...languageAssets(),
     ["/", ["text/html; charset=utf-8", workspace]],
     ["/workspace", ["text/html; charset=utf-8", workspace]],
     ["/login.js", ["text/javascript; charset=utf-8", asset("login.js")]],
@@ -128,8 +131,13 @@ export function openAdminPortal(relay, env, styles, { clock = Date.now, log = co
     if (typeof path !== "string" || path.length > 2048) return fail(400);
     const now = clock();
     if (req.method === "GET") {
-      const resource = assets.get(path);
-      if (resource) return res.writeHead(200, { "Content-Type": resource[0] }).end(resource[1]);
+      const resource = assets.get(path.replace(/^(\/(?:workspace)?)\?lang=[a-z]{2}-[A-Z]{2}$/, "$1"));
+      if (resource) {
+        const body = resource[1] === workspace
+          ? workspace.replace("ENABLE_ADMIN_SCRIPT", () => t(preferredLanguage(req), "enableAdminScript"))
+          : resource[1];
+        return res.writeHead(200, { "Content-Type": resource[0] }).end(body);
+      }
       if (path === "/api/session") return send(200, { authentication: "mtls", fingerprint: client.fingerprint256 });
       if (path === "/api/bandwidth") return send(200, relay.bandwidthSettings());
       if (path === "/api/runtime") {

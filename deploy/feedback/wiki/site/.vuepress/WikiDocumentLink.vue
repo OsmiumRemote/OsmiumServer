@@ -1,4 +1,5 @@
 <script setup>
+import { uiLabel } from './language.js';
 import { docRoute } from './directory.js';
 import WikiIcon from './WikiIcon.vue';
 
@@ -14,7 +15,7 @@ defineEmits(['menu']);
       <WikiIcon v-if="outside" name="guide" />{{ item.title }}
     </RouterLink>
     <button class="wiki-document-actions" type="button" aria-haspopup="menu"
-      :aria-label="item.title + '的文档操作'" title="文档操作" @click="$emit('menu', $event, item)"
+      :aria-label="uiLabel('WikiDocumentLink1', item.title)" :title="uiLabel('WikiDocumentLink2')" @click="$emit('menu', $event, item)"
       @contextmenu.prevent="$emit('menu', $event, item)">
       <WikiIcon name="ellipsis" />
     </button>

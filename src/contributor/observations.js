@@ -1,4 +1,4 @@
-const observationClock = new Intl.DateTimeFormat("zh-CN", { hour: "2-digit", minute: "2-digit", timeZone: "Asia/Shanghai" });
+const observationClock = new Intl.DateTimeFormat(OsmiumUI.locale, { hour: "2-digit", minute: "2-digit", timeZone: "Asia/Shanghai" });
 let shownHistory, historyNodeId;
 const historyElements = ["observation-traffic", "observation-rtt", "observation-events"];
 
@@ -17,7 +17,7 @@ function observationChart(canvas, { now, windowMs, intervalMs, samples }, series
   const values = online.flatMap(sample => series.map(({ field }) => sample[field])).filter(Number.isFinite);
   if (!values.length) {
     ctx.textAlign = "center";
-    ctx.fillText("暂无有效样本", width / 2, height / 2);
+    ctx.fillText(OsmiumUI.text('observations1'), width / 2, height / 2);
     return;
   }
   const peak = Math.max(1, ...values), step = 10 ** Math.floor(Math.log10(peak));
@@ -83,22 +83,22 @@ async function drawObservations(stats) {
   detail.hidden = !node;
   const version = get("observation-version");
   version.hidden = !node;
-  if (node) version.textContent = "运行版本 " + relayRevisionLabel(node);
-  if (!node) { status.textContent = "尚未创建节点"; shownHistory = null; historyNodeId = null; return; }
+  if (node) version.textContent = OsmiumUI.text('observations2', relayRevisionLabel(node));
+  if (!node) { status.textContent = OsmiumUI.text('observations3'); shownHistory = null; historyNodeId = null; return; }
   if (historyNodeId !== node.id) {
     shownHistory = null;
     for (const id of historyElements) get(id).hidden = true;
   }
-  const recent = node.heartbeatAt ? `最近心跳 ${time.format(node.heartbeatAt)}` : "暂无心跳记录";
+  const recent = node.heartbeatAt ? OsmiumUI.text('observations4', time.format(node.heartbeatAt)) : OsmiumUI.text('observations5');
   const rate = value => node.connection === "online" ? size(value, "bit/s") : "—";
-  const at = node.onlineSince ? `上线于 ${time.format(node.onlineSince)}` : "";
+  const at = node.onlineSince ? OsmiumUI.text('observations6', time.format(node.onlineSince)) : "";
   drawMetrics(get("observation-summary"), [
-    ["心跳", connectionLabel[node.connection], recent], ["新连接分配", routeLabel(node), at],
-    ["转发状态", forwardingLabel(node), `实时用户 ${number.format(node.activeUsers)}`],
-    ["入口", rate(node.inBps), `下行上限 ${node.downloadLimitMbps} Mbit/s`],
-    ["出口", rate(node.outBps), `上行上限 ${node.uploadLimitMbps} Mbit/s`],
-    ["主服务往返延迟", node.pingMs === null ? "—" : `${number.format(node.pingMs)} ms`,
-      `CPU ${percent(node.cpuPercent)} / 内存 ${percent(node.memoryPercent)}`]
+    [OsmiumUI.text('observations7'), connectionLabel[node.connection], recent], [OsmiumUI.text('observations8'), routeLabel(node), at],
+    [OsmiumUI.text('observations9'), forwardingLabel(node), OsmiumUI.text('observations10', number.format(node.activeUsers))],
+    [OsmiumUI.text('observations11'), rate(node.inBps), OsmiumUI.text('observations12', node.downloadLimitMbps)],
+    [OsmiumUI.text('observations13'), rate(node.outBps), OsmiumUI.text('observations14', node.uploadLimitMbps)],
+    [OsmiumUI.text('observations15'), node.pingMs === null ? "—" : `${number.format(node.pingMs)} ms`,
+      OsmiumUI.text('observations16', percent(node.cpuPercent), percent(node.memoryPercent))]
   ]);
   const history = await api(`observations/${node.id}`);
   if (select.value !== node.id) return;
@@ -108,10 +108,10 @@ async function drawObservations(stats) {
   const events = history.samples.filter((sample, index, samples) => index > 0 &&
     (samples[index - 1].connection !== sample.connection || samples[index - 1].health !== sample.health));
   if (events.length) {
-    table(get("observation-events"), ["观测时间（北京时间）", "心跳", "新连接分配"],
+    table(get("observation-events"), [OsmiumUI.text('observations17'), OsmiumUI.text('observations7'), OsmiumUI.text('observations8')],
       events.slice(-10).reverse().map(sample => [time.format(sample.at), connectionLabel[sample.connection], routeLabel(sample)]));
   } else {
-    get("observation-events").replaceChildren(make("p", history.samples.length ? "暂无状态变化" : "暂无有效样本", "empty"));
+    get("observation-events").replaceChildren(make("p", history.samples.length ? OsmiumUI.text('observations18') : OsmiumUI.text('observations1'), "empty"));
   }
   renderObservationCharts();
 }

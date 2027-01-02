@@ -102,8 +102,8 @@
     box-sizing:border-box;width:var(--check-size);height:var(--check-size);border:2px solid var(--wiki-accent);
     border-radius:30%;background:var(--wiki-bg);
 }
-.wiki-text li.md-checked::before {content:"" / "已选中";background:var(--wiki-accent)}
-.wiki-text li.md-unchecked::before {content:"" / "未选中"}
+.wiki-text li.md-checked::before {content:"" / attr(data-check-state);background:var(--wiki-accent)}
+.wiki-text li.md-unchecked::before {content:"" / attr(data-check-state)}
 .wiki-text li.md-checked::after {
     content:"";position:absolute;left:calc(-1.6em + var(--check-size) / 2);top:.88em;
     box-sizing:border-box;width:calc(var(--check-size) * .34);height:calc(var(--check-size) * .6);

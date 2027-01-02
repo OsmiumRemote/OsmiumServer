@@ -2,23 +2,23 @@ import { el, link, authorAvatar, reveal } from './elements.js';
 
 export function contributor(registry, id) {
     if (registry?.[id] !== true) return null;
-    const badge = el('span', 'badge contributor', '贡献者');
-    badge.title = 'GitHub项目贡献者';
+    const badge = el('span', 'badge contributor', OsmiumUI.text('community1'));
+    badge.title = OsmiumUI.text('community2');
     return badge;
 }
 
 export function featuredTag(active = true) {
-    return el('span', active ? 'badge featured' : 'badge archived', active ? '精选' : '历史精选');
+    return el('span', active ? 'badge featured' : 'badge archived', active ? OsmiumUI.text('community3') : OsmiumUI.text('app127'));
 }
 
 export function profileMenu(user, logout) {
     const name = el('span', 'who', user.name);
-    const toggle = el('summary', '', name, el('span', 'short-name', '我的'));
-    toggle.setAttribute('aria-label', '账户菜单');
+    const toggle = el('summary', '', name, el('span', 'short-name', OsmiumUI.text('community4')));
+    toggle.setAttribute('aria-label', OsmiumUI.text('community5'));
     authorAvatar(user.avatar, user.name, name, 'account-avatar');
     const menu = el('details', 'profile', toggle, el('div', 'profile-list',
-        link('/mentions', '@我的'), user.admin ? link('/crashes', '错误监控') : null,
-        user.admin ? link('/moderation', '小黑屋') : null, logout));
+        link('/mentions', OsmiumUI.text('app209')), user.admin ? link('/crashes', OsmiumUI.text('community6')) : null,
+        user.admin ? link('/moderation', OsmiumUI.text('app208')) : null, logout));
     document.addEventListener('click', event => {
         if (!menu.contains(event.target)) menu.open = false;
     });
@@ -36,15 +36,15 @@ export function profileMenu(user, logout) {
 export function mentionEditor(input, topic, request, notice) {
     const selected = new Map();
     const tags = el('div', 'line selected-people');
-    const open = el('button', 'mention-toggle', '@提及');
+    const open = el('button', 'mention-toggle', OsmiumUI.text('community7'));
     open.type = 'button';
     open.setAttribute('aria-expanded', 'false');
     const search = el('input');
-    Object.assign(search, { type: 'search', maxLength: 60, placeholder: '输入完整用户名查找其他用户', autocomplete: 'off' });
-    search.setAttribute('aria-label', '查找要提及的用户');
+    Object.assign(search, { type: 'search', maxLength: 60, placeholder: OsmiumUI.text('community8'), autocomplete: 'off' });
+    search.setAttribute('aria-label', OsmiumUI.text('community9'));
     const results = el('div', 'people-results');
     results.setAttribute('aria-live', 'polite');
-    const close = el('button', 'ghost', '收起');
+    const close = el('button', 'ghost', OsmiumUI.text('community10'));
     close.type = 'button';
     const panel = el('div', 'people-picker', el('div', 'line', search, close), results);
     panel.hidden = true;
@@ -65,13 +65,13 @@ export function mentionEditor(input, topic, request, notice) {
 
     function pick(person) {
         if (selected.has(person.id)) return hide();
-        if (selected.size >= 5) return notice('每条回复最多提及5人。');
+        if (selected.size >= 5) return notice(OsmiumUI.text('community11'));
         selected.set(person.id, person.proof);
         const label = el('span', 'chip-label', '@' + person.name);
         const chip = el('button', 'person-chip', label, el('span', '', '×'));
         if (person.avatar) authorAvatar(person.avatar, person.name, label, 'candidate-avatar');
         chip.type = 'button';
-        chip.setAttribute('aria-label', '移除对' + person.name + '的提及');
+        chip.setAttribute('aria-label', OsmiumUI.text('community12', person.name));
         chip.onclick = () => {
             selected.delete(person.id);
             chip.remove();
@@ -112,7 +112,7 @@ export function mentionEditor(input, topic, request, notice) {
                 const buttons = current.map(person => {
                     const label = el('span', 'candidate-name', person.name);
                     const option = el('button', 'candidate', label,
-                        el('small', '', (person.participant ? '本帖' : '全站') + ' #' + person.id));
+                        el('small', '', (person.participant ? OsmiumUI.text('community13') : OsmiumUI.text('community14')) + ' #' + person.id));
                     option.dataset.person = String(person.id);
                     option.type = 'button';
                     if (person.avatar) authorAvatar(person.avatar, person.name, label, 'candidate-avatar');
@@ -120,12 +120,12 @@ export function mentionEditor(input, topic, request, notice) {
                     return option;
                 });
                 if (!buttons.length) buttons.push(el('small', 'hint', name ?
-                    '未找到可提及的用户，请核对完整用户名。' : '暂无可提及的本帖用户，可输入完整用户名查找。'));
+                    OsmiumUI.text('community15') : OsmiumUI.text('community16')));
                 reveal(results, ...buttons);
                 if (background) results.scrollTop = scroll;
                 if (focused) (buttons.find(item => item.dataset.person === focused) || search).focus({ preventScroll: true });
             } catch {
-                if (version === generation && !background) reveal(results, el('small', 'hint', '候选人加载失败，请稍后重试。'));
+                if (version === generation && !background) reveal(results, el('small', 'hint', OsmiumUI.text('community17')));
             } finally {
                 if (version === generation) {
                     results.removeAttribute('aria-busy');
@@ -135,7 +135,7 @@ export function mentionEditor(input, topic, request, notice) {
         }, delay);
     }
     function show(at = -1) {
-        if (selected.size >= 5) return notice('每条回复最多提及5人。');
+        if (selected.size >= 5) return notice(OsmiumUI.text('community11'));
         trigger = at;
         panel.hidden = false;
         open.setAttribute('aria-expanded', 'true');
