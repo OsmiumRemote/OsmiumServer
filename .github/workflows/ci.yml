@@ -1,0 +1,33 @@
+name: Server CI
+
+on:
+  pull_request:
+  push:
+    branches: [main, 'ci/**']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: Node.js 24
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - run: npm test
+      - name: Check the hot-update module graph
+        run: |
+          node --experimental-vm-modules --input-type=module <<'NODE'
+          import { installed } from "./src/hot/bundle.mjs";
+          import { loadBusiness } from "./src/hot/loader.mjs";
+          await loadBusiness(installed().files);
+          NODE

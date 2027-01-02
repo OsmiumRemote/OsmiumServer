@@ -26,14 +26,21 @@ export function diagnosticLabel(error) {
   return diagnosticCode(error?.code) ?? errorClass(error);
 }
 
+const diagnosticMessages = new Set([
+  "Invalid update file", "Invalid update size", "Invalid update format", "Invalid update digest",
+  "Invalid relay targets", "Invalid Windows release signing key", "Invalid setting", "Settings file too large"
+]);
+
 function safeException(error, depth = 0) {
-  if (!error || depth > 2) return undefined;
+  if (error == null || depth > 2) return undefined;
   const name = errorClass(error);
   const code = diagnosticCode(error.code);
-  const stack = typeof error.stack === "string" ? error.stack.split("\n", 14).slice(1)
+  const raw = error.message;
+  const message = diagnosticMessages.has(raw) ? raw : undefined;
+  const stack = typeof error.stack === "string" ? error.stack.slice(0, 16384).split("\n", 14).slice(1)
     .map(line => line.match(/^\s+at .{0,512}?[\\/ (]([a-zA-Z0-9._-]{1,80}\.[cm]?js):([0-9]+):([0-9]+)\)?$/))
     .filter(Boolean).slice(0, 8).map(match => match[1] + ":" + match[2] + ":" + match[3]) : [];
-  return { name, code, stack, cause: safeException(error.cause, depth + 1) };
+  return { name, code, message, stack, cause: safeException(error.cause, depth + 1) };
 }
 
 const failureRates = new Map();
@@ -59,11 +66,17 @@ export function logFailure({ module, operation, requestId, stage, code, status, 
   if (rate.count > 30 && rate.count % 250 !== 0) return;
   const transient = typeof retryable === "boolean" ? retryable : (status ? [408, 425, 429].includes(status) || status >= 500 :
     !["authentication", "tls", "configuration", "decryption", "response-validation"].includes(stage));
-  const detail = safeException(error);
+  let detail, smtpCode;
+  try {
+    detail = safeException(error);
+    const smtp = error?.smtpCode;
+    if (Number.isInteger(smtp) && smtp >= 100 && smtp < 600) smtpCode = smtp;
+  } catch {
+    detail = { name: "Error" };
+  }
   console[level](JSON.stringify({ level, module, operation, requestId, stage, node, version,
     code: diagnosticCode(code) ?? detail?.code ?? detail?.cause?.code, httpStatus: status, retryable: transient, exception: detail,
-    smtpCode: Number.isInteger(error?.smtpCode) && error.smtpCode >= 100 && error.smtpCode < 600 ? error.smtpCode : undefined,
-    count: rate.count }));
+    smtpCode, count: rate.count }));
 }
 
 export function requestIdFor(value) {

@@ -1,3 +1,4 @@
+import { logFailure } from "../relay-observation.mjs";
 import { createHash, createPrivateKey, createPublicKey, sign } from "node:crypto";
 import { createReadStream, createWriteStream, readFileSync } from "node:fs";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
@@ -113,7 +114,7 @@ export function windowsPackagePath(metadata, id) {
 export function openWindowsUpdates(store, env) {
   let signer;
   try { signer = signingKey(env); }
-  catch { console.error("[Release] Windows release signing key could not be loaded"); }
+  catch (error) { logFailure({ module: "release", operation: "update-signing", stage: "configuration", error, retryable: false }); }
   const working = new Set();
   const renewed = new Map();
 

@@ -1,7 +1,7 @@
 import nodeCrypto from "node:crypto";
 import tls from "node:tls";
 import net from "node:net";
-
+import { logFailure } from "./relay-observation.mjs";
 
 if (globalThis.crypto?.subtle && typeof globalThis.crypto.subtle.timingSafeEqual !== "function") {
     globalThis.crypto.subtle.timingSafeEqual = function timingSafeEqualPolyfill(a, b) {
@@ -65,8 +65,8 @@ export class NodeWebSocketAdapter {
                 this._inboxBytes -= bytes;
                 try {
                     await hub.webSocketMessage(this, text);
-                } catch {
-                    console.error("[OsmiumServer] Signaling message failed");
+                } catch (error) {
+                    logFailure({ module: "signaling", operation: "message", stage: "dispatch", error });
                 }
             }
         } finally {
@@ -74,16 +74,17 @@ export class NodeWebSocketAdapter {
         }
     }
 
-    _notifyClosed(hub, ctx, isError, code = 1006, reason = "") {
+    async _notifyClosed(hub, ctx, isError, code = 1006, reason = "") {
         if (this._closeNotified) return;
         this._closeNotified = true;
         this._closing = true;
         this._clearQueues();
         ctx._removeSocket(this);
-        if (isError) {
-            Promise.resolve(hub.webSocketError(this)).catch(() => {});
-        } else {
-            Promise.resolve(hub.webSocketClose(this, code, String(reason || ""))).catch(() => {});
+        try {
+            if (isError) await hub.webSocketError(this);
+            else await hub.webSocketClose(this, code, String(reason || ""));
+        } catch (error) {
+            logFailure({ module: "signaling", operation: isError ? "error" : "close", stage: "disconnect", error });
         }
     }
 
