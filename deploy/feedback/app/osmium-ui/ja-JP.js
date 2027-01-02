@@ -27,6 +27,7 @@
     "storeChanged": "バージョンが変わりました。再読み込みしてお試しください。",
     "storeExplore": "見つける",
     "storeStudio": "開発者センター",
+    "storeUploadGuide": "プラグイン投稿ガイド",
     "storeReview": "公開審査",
     "storeInstalledLabel": "インストール済み",
     "storeEmptyStore": "該当するプラグインはありません",

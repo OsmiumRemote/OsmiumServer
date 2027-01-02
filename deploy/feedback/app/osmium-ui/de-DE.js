@@ -27,6 +27,7 @@
     "storeChanged": "Die Version hat sich geändert. Aktualisiere die Seite und versuche es erneut.",
     "storeExplore": "Entdecken",
     "storeStudio": "Entwicklerbereich",
+    "storeUploadGuide": "Plug-ins einreichen",
     "storeReview": "Freigaben",
     "storeInstalledLabel": "Installiert",
     "storeEmptyStore": "Keine passenden Plug-ins",

@@ -27,6 +27,7 @@
     "storeChanged": "Versi berubah. Muat ulang lalu coba lagi.",
     "storeExplore": "Jelajahi",
     "storeStudio": "Pusat pengembang",
+    "storeUploadGuide": "Panduan pengiriman plugin",
     "storeReview": "Tinjauan",
     "storeInstalledLabel": "Terinstal",
     "storeEmptyStore": "Tidak ada plugin yang cocok",

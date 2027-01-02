@@ -27,6 +27,7 @@
     "storeChanged": "버전이 변경되었습니다. 새로 고침한 후 다시 시도하세요.",
     "storeExplore": "둘러보기",
     "storeStudio": "개발자 센터",
+    "storeUploadGuide": "플러그인 제출 안내",
     "storeReview": "등록 심사",
     "storeInstalledLabel": "설치됨",
     "storeEmptyStore": "일치하는 플러그인이 없습니다",

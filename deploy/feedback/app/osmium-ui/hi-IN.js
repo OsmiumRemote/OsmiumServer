@@ -27,6 +27,7 @@
     "storeChanged": "संस्करण बदल गया। पेज रीफ़्रेश करके फिर कोशिश करें।",
     "storeExplore": "खोजें",
     "storeStudio": "डेवलपर केंद्र",
+    "storeUploadGuide": "प्लगइन सबमिट करने की गाइड",
     "storeReview": "प्रकाशन की समीक्षा",
     "storeInstalledLabel": "इंस्टॉल है",
     "storeEmptyStore": "कोई प्लगइन नहीं मिला",

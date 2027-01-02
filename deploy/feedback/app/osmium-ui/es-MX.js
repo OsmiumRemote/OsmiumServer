@@ -27,6 +27,7 @@
     "storeChanged": "La versión cambió. Actualiza la página y vuelve a intentarlo.",
     "storeExplore": "Explorar",
     "storeStudio": "Centro de desarrolladores",
+    "storeUploadGuide": "Guía para enviar complementos",
     "storeReview": "Revisión",
     "storeInstalledLabel": "Instalado",
     "storeEmptyStore": "No se encontraron complementos",

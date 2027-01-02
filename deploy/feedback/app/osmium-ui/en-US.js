@@ -27,6 +27,7 @@
     "storeChanged": "The version changed. Refresh and try again.",
     "storeExplore": "Explore",
     "storeStudio": "Developer center",
+    "storeUploadGuide": "Plugin submission guide",
     "storeReview": "Listing review",
     "storeInstalledLabel": "Installed",
     "storeEmptyStore": "No matching plugins",

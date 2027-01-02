@@ -27,6 +27,7 @@
     "storeChanged": "外掛程式版本已變更，請重新整理後再試。",
     "storeExplore": "探索外掛程式",
     "storeStudio": "開發者中心",
+    "storeUploadGuide": "外掛程式上載指南",
     "storeReview": "上架審核",
     "storeInstalledLabel": "已安裝",
     "storeEmptyStore": "暫無符合條件的外掛程式",

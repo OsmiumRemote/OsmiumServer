@@ -27,6 +27,7 @@
     "storeChanged": "A versão mudou. Atualize a página e tente de novo.",
     "storeExplore": "Explorar",
     "storeStudio": "Central do desenvolvedor",
+    "storeUploadGuide": "Guia de envio de plugins",
     "storeReview": "Análise",
     "storeInstalledLabel": "Instalado",
     "storeEmptyStore": "Nenhum plugin encontrado",

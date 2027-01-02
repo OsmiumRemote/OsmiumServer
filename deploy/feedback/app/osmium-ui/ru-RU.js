@@ -27,6 +27,7 @@
     "storeChanged": "Версия изменилась. Обновите страницу и повторите попытку.",
     "storeExplore": "Обзор",
     "storeStudio": "Центр разработчика",
+    "storeUploadGuide": "Как отправить плагин на проверку",
     "storeReview": "Проверка публикаций",
     "storeInstalledLabel": "Установлен",
     "storeEmptyStore": "Подходящих плагинов нет",

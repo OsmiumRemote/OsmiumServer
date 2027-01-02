@@ -27,6 +27,7 @@
     "storeChanged": "插件版本已变更，请刷新后重试。",
     "storeExplore": "发现插件",
     "storeStudio": "开发者中心",
+    "storeUploadGuide": "插件上传指南",
     "storeReview": "上架审核",
     "storeInstalledLabel": "已安装",
     "storeEmptyStore": "暂无符合条件的插件",

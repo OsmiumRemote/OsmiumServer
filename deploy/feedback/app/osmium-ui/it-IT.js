@@ -27,6 +27,7 @@
     "storeChanged": "La versione è cambiata. Ricarica la pagina e riprova.",
     "storeExplore": "Esplora",
     "storeStudio": "Area sviluppatori",
+    "storeUploadGuide": "Guida all’invio delle estensioni",
     "storeReview": "Revisione",
     "storeInstalledLabel": "Installata",
     "storeEmptyStore": "Nessuna estensione trovata",

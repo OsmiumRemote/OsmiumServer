@@ -1,8 +1,8 @@
 'use strict';
 
-await OsmiumUI.ready;
 const $ = id => document.getElementById(id);
 const view = $('view');
+const skeletonDelay = 200;
 const repo = 'https://github.com/OsmiumRemote/OsmiumPlugins';
 const t = key => OsmiumUI.text('store' + key) || OsmiumUI.text(key);
 const idPattern = /^[a-z][a-z0-9]*(?:[.-][a-z0-9]+)*$/;
@@ -261,17 +261,25 @@ function field(id,title,placeholder,pattern,max) {
     return el('label','',title,input);
 }
 async function studio(revision) {
-    const box=el('div','stack',el('div','listfoot',el('h1','',t('Studio')),link(repo,'GitHub ↗','action')));
+    const guide=$('upload-guide').content.firstElementChild.cloneNode(true);
+    guide.append(t('UploadGuide'));
+    if (!window.chrome?.webview) {
+        guide.target='_blank';
+        guide.rel='noopener noreferrer';
+    }
+    const heading=el('div','row studio-title',el('h1','',t('Studio')),guide);
+    const box=el('div','stack studio',el('div','listfoot',heading,link(repo,'GitHub ↗','action')));
     if (!session.user) {
-        box.append(el('div','empty',el('p','',t('SourceHint')),login()));
+        box.append(el('p','',t('SourceHint')),el('div','row',login()));
         return show(box);
     }
     const developer=await api('plugins/developer');
     if (version!==revision) return;
     const enrolled=developer.enrolled;
-    const form=el('form','panel stack',el('h2','',t(enrolled?'Revise':'Join')),el('p','',t('SourceHint')));
+    const intro=el('div','stack studio-intro',el('h2','',t(enrolled?'Revise':'Join')),el('p','',t('SourceHint')));
+    const form=el('form','stack',intro);
     form.noValidate=true;
-    if (enrolled) form.append(field('id','ID','sample.quicklaunch','[a-z][a-z0-9]*(?:[.\\-][a-z0-9]+)*',80),
+    if (enrolled) form.append(field('id','ID','demo.language','[a-z][a-z0-9]*(?:[.\\-][a-z0-9]+)*',80),
         field('repo',t('Source'),'https://github.com/owner/repository','https://github[.]com/[a-zA-Z0-9\\-]+/[a-zA-Z0-9_.\\-]+/?',160),
         field('sha',t('Commit'),'0123456789abcdef0123456789abcdef01234567','[0-9a-f]{40}',40));
     const agree=el('input');
@@ -335,24 +343,42 @@ async function render() {
     const revision=++version;
     clearTimeout(timer);
     focusPlugin=null;
-    const [area, id, digest]=location.hash.slice(1).split('/');
-    const admin=area==='review' && session.user?.admin;
-    const selected=admin?'review':area==='developer'?'developer':'explore';
-    document.querySelectorAll('nav a').forEach(a=>a.toggleAttribute('aria-current',a.hash==='#'+selected));
-    view.replaceChildren(el('div','skeleton'));
+    view.inert=true;
+    view.setAttribute('aria-busy','true');
+    const loading=setTimeout(()=>{
+        if (revision===version) view.replaceChildren(el('div','skeleton'));
+    },skeletonDelay);
     try {
+        await sessionReady;
+        if (revision!==version) return;
+        const [area, id, digest]=location.hash.slice(1).split('/');
+        const admin=area==='review' && session.user?.admin;
+        const selected=admin?'review':area==='developer'?'developer':'explore';
+        document.querySelectorAll('nav a').forEach(a=>a.toggleAttribute('aria-current',a.hash==='#'+selected));
         if (area==='developer') await studio(revision);
         else if (id && (area==='item'||admin)) await detail(id,admin?digest:null,revision);
         else await list(admin,revision);
-    } catch(e) {if (revision===version) problem(e);}
+    } catch(e) {
+        if (revision===version) problem(e);
+    } finally {
+        clearTimeout(loading);
+        if (revision===version) {
+            view.inert=false;
+            view.removeAttribute('aria-busy');
+        }
+    }
 }
-try {
-    Object.assign(session,await api('session?docs=1'));
-    const resume=sessionStorage.getItem('storeReturn');
-    sessionStorage.removeItem('storeReturn');
-    if (!location.hash && session.user && resume==='#developer') history.replaceState(null,'','#developer');
-} catch {}
-account();
+async function initializeSession() {
+    await OsmiumUI.ready;
+    try {
+        Object.assign(session,await api('session?docs=1'));
+        const resume=sessionStorage.getItem('storeReturn');
+        sessionStorage.removeItem('storeReturn');
+        if (!location.hash && session.user && resume==='#developer') history.replaceState(null,'','#developer');
+    } catch {}
+    account();
+}
+const sessionReady=initializeSession();
 window.addEventListener('hashchange',()=>{
     if (location.hash==='#developer'||location.hash==='#review' ||location.hash==='#explore') {
         search='';

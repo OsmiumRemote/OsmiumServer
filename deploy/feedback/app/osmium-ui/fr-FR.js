@@ -27,6 +27,7 @@
     "storeChanged": "La version a changé. Actualisez la page et réessayez.",
     "storeExplore": "Découvrir",
     "storeStudio": "Espace développeur",
+    "storeUploadGuide": "Guide de soumission des extensions",
     "storeReview": "Validation",
     "storeInstalledLabel": "Installée",
     "storeEmptyStore": "Aucune extension correspondante",
