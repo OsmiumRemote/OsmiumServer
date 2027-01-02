@@ -1,3 +1,4 @@
+import { logFailure } from "./relay-observation.mjs";
 import { liveKeys } from "./hot/config.mjs";
 import { randomUUID } from "node:crypto";
 import { readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
@@ -129,7 +130,9 @@ export function createRuntimeSettings(env, { file = env.DOTENV_CONFIG_PATH || ".
 
   function record(result, keys) {
     rejected = result !== 200;
-    try { audit(result, keys); } catch {}
+    try { audit(result, keys); } catch (error) {
+      logFailure({ module: "runtime-settings", operation: "audit", stage: "persistence", error });
+    }
     return result;
   }
 
@@ -159,7 +162,11 @@ export function createRuntimeSettings(env, { file = env.DOTENV_CONFIG_PATH || ".
       } catch (error) {
         Object.assign(env, oldValues);
         policy = previous;
-        if (source === undefined) save(last);
+        if (source === undefined) {
+          try { save(last); } catch (rollbackError) {
+            logFailure({ module: "runtime-settings", operation: "rollback", stage: "persistence", error: rollbackError });
+          }
+        }
         throw error;
       }
       last = text;
@@ -167,7 +174,7 @@ export function createRuntimeSettings(env, { file = env.DOTENV_CONFIG_PATH || ".
       if (entries.length) version++;
       return record(200, keys);
     } catch (error) {
-      console.error("[RuntimeSettings] Failed to update runtime settings", error);
+      logFailure({ module: "runtime-settings", operation: "apply", stage: "configuration", error, status: 400 });
       return record(400, keys);
     } finally {
       busy = false;
@@ -197,7 +204,7 @@ export function createRuntimeSettings(env, { file = env.DOTENV_CONFIG_PATH || ".
         .filter(([key, value]) => (allowed.has(key) || liveKeys.has(key)) && value !== prior[key]);
       return await commit(entries, text);
     } catch (error) {
-      console.error("[RuntimeSettings] Failed to update release storage settings", error);
+      logFailure({ module: "runtime-settings", operation: "reload", stage: "configuration", error, status: 400 });
       return record(400, []);
     }
   }

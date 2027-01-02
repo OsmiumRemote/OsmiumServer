@@ -797,7 +797,14 @@ const publicListHeaders = {
   "Cross-Origin-Resource-Policy": "cross-origin"
 };
 
-function publicListResponse(request, body) {
+function publicFailure(operation, error, headers = {}) {
+  const id = requestFailure("api", operation, 503, ERR.INTERNAL_ERROR, error, operation);
+  return errJson(503, ERR.INTERNAL_ERROR, {
+    ...headers, "X-Osmium-Request-Id": id, "Cache-Control": "private, no-store"
+  });
+}
+
+function publicListResponse(request, operation, body) {
   if (request.method === "OPTIONS") {
     return new Response(null, { status: 204, headers: publicListHeaders });
   }
@@ -810,13 +817,12 @@ function publicListResponse(request, body) {
       headers: { ...API_SECURITY_HEADERS, ...publicListHeaders }
     });
   } catch (error) {
-    console.error("[OsmiumServer] Public list response failed", error);
-    return errJson(503, ERR.INTERNAL_ERROR, publicListHeaders);
+    return publicFailure(operation, error, publicListHeaders);
   }
 }
 
 function publicRelayNodesResponse(request, relay) {
-  return publicListResponse(request, () => {
+  return publicListResponse(request, "relay-nodes", () => {
     const now = relay.clock();
     const second = Math.floor(now / 1000);
     let cached = publicRelayLists.get(relay);
@@ -834,7 +840,7 @@ function updateManifests(config, updates) {
 }
 
 function publicDownloadsResponse(request, env) {
-  return publicListResponse(request, () => {
+  return publicListResponse(request, "downloads", () => {
     const updates = env.RELEASE_UPDATES;
     const config = env.OSMIUM_UPDATE_MANIFEST_JSON;
     const source = updates ? updates.manifests : config;
@@ -882,8 +888,7 @@ function updateManifestResponse(request, url, config, updates) {
       downloads
     }, 200, { Vary: "X-Client-Version, Accept-Language" });
   } catch (error) {
-    console.error("[OsmiumServer] Update manifest response failed", error);
-    return errJson(503, ERR.INTERNAL_ERROR);
+    return publicFailure("update-manifest", error);
   }
 }
 function errJson(status, code, extraHeaders = {}, data = void 0, language) {

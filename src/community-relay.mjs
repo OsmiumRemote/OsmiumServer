@@ -1,6 +1,6 @@
 import { WebSocketServer } from "ws";
 import { RelayAttemptFeedback } from "./relay-attempt-feedback.mjs";
-import { controlLatency, observeRelayNode, RelaySessionStats } from "./relay-observation.mjs";
+import { controlLatency, logFailure, observeRelayNode, RelaySessionStats } from "./relay-observation.mjs";
 import { createRelaySecurity } from "./security/relay-security.mjs";
 import { RelayAccountLimits, relayLeaseMs } from "./relay-account-limits.mjs";
 import { RelayRoutingHealth, relayNetwork } from "./relay-routing-health.mjs";
@@ -67,7 +67,7 @@ function loadRelayUpdate(path, targeted = false) {
     }
     return release;
   } catch (error) {
-    console.error("[community-relay] Release unavailable", error);
+    logFailure({ module: "community-relay", operation: "load-update", stage: "configuration", error });
     return null;
   }
 }
@@ -428,7 +428,9 @@ export class CommunityRelay {
           relay.routingDecisions = { compared: 0, different: 0, applied: 0 };
         }
       }
-    } catch (error) { console.error("[community-relay] Maintenance failed", error); }
+    } catch (error) {
+      logFailure({ module: "community-relay", operation: "maintain", stage: "maintenance", error });
+    }
   }
 
   setRoutingIpv4(ws, value) {
@@ -1386,7 +1388,7 @@ export class CommunityRelay {
         return;
       }
     } catch (error) {
-      console.error("[community-relay] Route allocation failed", error);
+      logFailure({ module: "community-relay", operation: "allocate-route", stage: "allocation", error });
       if (this.routes.get(route.id) === route) this.finishUnavailable(route);
       return;
     }
@@ -1614,7 +1616,7 @@ export class CommunityRelay {
     try {
       this.flushTelemetry(this.clock(), true);
     } catch (error) {
-      console.error("[community-relay] Final telemetry write failed", error);
+      logFailure({ module: "community-relay", operation: "flush-telemetry", stage: "shutdown", error });
     }
     for (const ws of new Set([...this.pendingNodes.values(), ...Array.from(this.nodes.values(), state => state.ws)])) this.closeControlSocket(ws, 1012);
     return Promise.all([new Promise(resolve => this.wss.close(resolve)), this.lifecycle.noticeJob]);

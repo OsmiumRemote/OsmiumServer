@@ -1,3 +1,4 @@
+import { logFailure } from "../relay-observation.mjs";
 import { createHash, createPrivateKey, createPublicKey, sign } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { requireRelease } from "./data.mjs";
@@ -270,7 +271,9 @@ function approvedInstallers(store) {
 function installerSigner(env) {
   if (!env.OSMIUM_WINDOWS_UPDATE_SIGNING_KEY_FILE) return null;
   const privateKey = createPrivateKey(readFileSync(env.OSMIUM_WINDOWS_UPDATE_SIGNING_KEY_FILE));
-  if (privateKey.asymmetricKeyType !== "ec" || privateKey.asymmetricKeyDetails?.namedCurve !== "prime256v1") return null;
+  if (privateKey.asymmetricKeyType !== "ec" || privateKey.asymmetricKeyDetails?.namedCurve !== "prime256v1") {
+    throw new Error("Invalid Windows release signing key");
+  }
   const spki = createPublicKey(privateKey).export({ type: "spki", format: "der" });
   const keyId = createHash("sha256").update(spki).digest("hex");
   const publicKey = spki.toString("base64url");
@@ -319,7 +322,7 @@ function installerOffers(store, signer, windows, routes) {
 export function openReleaseVersions(store, env) {
   let signer;
   try { signer = installerSigner(env); }
-  catch (error) { console.error("[Release] Windows installer signing unavailable", error); }
+  catch (error) { logFailure({ module: "release", operation: "installer-signing", stage: "configuration", error, retryable: false }); }
   const read = value => {
     try { return JSON.parse(value || "{}") ?? {}; } catch { return {}; }
   };
@@ -356,7 +359,7 @@ export function openReleaseVersions(store, env) {
     const windows = current.manifests.windows.value;
     let installerFor;
     try { installerFor = installerOffers(store, signer, windows, current.routes.value); }
-    catch (error) { console.error("[Release] Windows installer metadata unavailable", error); }
+    catch (error) { logFailure({ module: "release", operation: "installer-metadata", stage: "metadata", error, retryable: false }); }
     const updates = {
       chunkUpdates: windows?.chunkUpdates === true,
       manifests: Object.fromEntries(releasePlatforms.map(platform => [platform, current.manifests[platform].value])),
